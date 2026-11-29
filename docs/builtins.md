@@ -137,7 +137,6 @@ written by the caller.
 | Function | Description |
 |----------|-------------|
 | `(integer->float x)` | Integer to float |
-| `(integer->complex real [imag])` | Integer(s) to complex; `(integer->complex 3)` → 3+0j, `(integer->complex 1 -2)` → 1-2j |
 | `(integer->string x [radix])` | Integer to string; radix: 2, 8, 10, or 16 (default 10) |
 | `(integer-codepoint->string n)` | Unicode codepoint to single-character string |
 
@@ -253,7 +252,7 @@ All rounding functions return `float`, not `integer`. Use
 | `(float-log10 x)` | Log base 10 |
 | `(float-logn x base)` | Log base n; base must be positive and ≠ 1 |
 | `(float-log1p x)` | log(1+x), numerically stable for small x; x < -1 is error; -1.0 → -inf |
-| `(float-sqrt x)` | Square root; negative arg is error (use `complex-sqrt`) |
+| `(float-sqrt x)` | Square root; negative arg is error |
 | `(float-cbrt x)` | Cube root (works for negative x) |
 | `(float-sin x)` | Sine |
 | `(float-cos x)` | Cosine |
@@ -271,7 +270,6 @@ All rounding functions return `float`, not `integer`. Use
 | Function | Description |
 |----------|-------------|
 | `(float->integer x)` | Float to integer (truncates toward zero): `(float->integer 3.7)` → 3, `(float->integer -2.9)` → -2 |
-| `(float->complex real [imag])` | Float(s) to complex |
 | `(float->string x)` | Float to string |
 
 The constants `pi` and `e` are available as float values (not function calls):
@@ -282,46 +280,6 @@ e   → 2.718281828459045
 ```
 
 ---
-
-## Complex
-
-### Predicates and comparison
-
-| Function | Description |
-|----------|-------------|
-| `(complex? x)` | Type predicate |
-| `(complex=? a b)` | Equality |
-| `(complex!=? a b)` | Inequality |
-
-Complex numbers have no ordering. Use `complex-abs` to compare magnitudes as floats.
-
-### Arithmetic
-
-| Function | Description |
-|----------|-------------|
-| `(complex+ a b ...)` | Addition; `(complex+)` → 0+0j |
-| `(complex- a b)` | Subtraction |
-| `(complex* a b ...)` | Multiplication; `(complex*)` → 1+0j |
-| `(complex/ a b)` | Division |
-| `(complex-neg a)` | Unary negation |
-| `(complex-abs z)` | Magnitude as float: `(complex-abs 3+4j)` → 5.0 |
-| `(complex-real z)` | Real part as float |
-| `(complex-imag z)` | Imaginary part as float |
-| `(complex-exp z)` | e^z |
-| `(complex-expn base exp)` | base^exp |
-| `(complex-log z)` | Natural log |
-| `(complex-log10 z)` | Log base 10 |
-| `(complex-logn z base)` | Log base n (both args complex) |
-| `(complex-sin z)` | Sine |
-| `(complex-cos z)` | Cosine |
-| `(complex-tan z)` | Tangent |
-| `(complex-sqrt z)` | Square root |
-
-### Conversion
-
-| Function | Description |
-|----------|-------------|
-| `(complex->string z)` | Complex to string: `(complex->string 3+4j)` → "3+4j" |
 
 ---
 
@@ -382,23 +340,20 @@ has `lo` greater than `hi`, or names a value outside `0`–`1114111` raises an e
 
 | Function | Description |
 |----------|-------------|
-| `(string->number s)` | Parse to number (integer, float, or complex); `→ #none` if unparseable |
+| `(string->number s)` | Parse to number (integer or float); `→ #none` if unparseable |
 | `(string->float s)` | Parse to float; `→ #none` if unparseable |
-| `(string->complex s)` | Parse to complex (e.g. `1+2j`, `3j`); `→ #none` if unparseable |
 | `(string->integer s [radix])` | Parse to integer; radix: 2, 8, 10, 16 (default 10); `→ #none` if unparseable |
 | `(string->list s [delimiter])` | Split into list of strings |
 | `(integer-codepoint->string n)` | (See integer section) |
-| `(number->string n)` | Any number (integer, float, or complex) to string; type error if not a number |
+| `(number->string n)` | Any number (integer or float) to string; type error if not a number |
 | `(string->integer-codepoint s)` | Single-character string to Unicode codepoint integer |
 
 ```menai
 (string->number "42")      → 42
 (string->number "3.14")    → 3.14
-(string->number "1+2j")    → 1+2j
 (string->number "hello")   → #none
 
 (string->float "3.14")     → 3.14
-(string->complex "1+2j")   → 1+2j
 
 (string->integer "ff" 16)  → 255
 (string->integer "FF" 16)  → 255   ; case-insensitive
@@ -415,7 +370,6 @@ has `lo` greater than `hi`, or names a value outside `0`–`1114111` raises an e
 
 (number->string 42)       → "42"
 (number->string 3.14)     → "3.14"
-(number->string 1+2j)     → "1+2j"
 (number->string -5)       → "-5"
 (number->string 0)        → "0"
 ```

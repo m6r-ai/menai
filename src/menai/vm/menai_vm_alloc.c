@@ -182,9 +182,6 @@ _type_name(MenaiType t)
     case MENAITYPE_FLOAT:
         return "float";
 
-    case MENAITYPE_COMPLEX:
-        return "complex";
-
     case MENAITYPE_LIST:
         return "list";
 

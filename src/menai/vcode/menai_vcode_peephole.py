@@ -249,7 +249,6 @@ from menai.vcode.menai_vcode import (
 from menai.menai_value import (
     MenaiBoolean,
     MenaiBytes,
-    MenaiComplex,
     MenaiFloat,
     MenaiInteger,
     MenaiString,
@@ -263,7 +262,7 @@ def _const_key(value: MenaiValue) -> tuple:
     """
     Return a hashable key identifying a constant value for deduplication.
 
-    Scalar types (integer, float, complex, boolean, string, bytes) are keyed
+    Scalar types (integer, float, boolean, string, bytes) are keyed
     by (type_name, value) so that distinct values of the same type compare
     correctly.  Struct type descriptors are keyed by (type_name, tag) because
     they are logically identified by their tag and each constructor call site
@@ -271,7 +270,7 @@ def _const_key(value: MenaiValue) -> tuple:
     keyed by object identity, matching the bytecode builder's add_constant
     logic.
     """
-    if isinstance(value, (MenaiInteger, MenaiFloat, MenaiComplex, MenaiBoolean, MenaiString, MenaiBytes)):
+    if isinstance(value, (MenaiInteger, MenaiFloat, MenaiBoolean, MenaiString, MenaiBytes)):
         return (type(value).__name__, value.value)
 
     if isinstance(value, MenaiStructType):

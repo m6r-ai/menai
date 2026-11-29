@@ -1,7 +1,6 @@
-"""Tests for float-log2, float-logn, and complex-logn builtins."""
+"""Tests for float-log2 and float-logn builtins."""
 
 import math
-import cmath
 import pytest
 
 from menai import MenaiEvalError, VMErrorCode
@@ -169,64 +168,3 @@ class TestFloatLogn:
         assert abs(result - 81.0) < 1e-11
 
 
-class TestComplexLogn:
-    """Tests for complex-logn (log base n for complex numbers)."""
-
-    def test_complex_logn_base10(self, menai):
-        """complex-logn with base 10 should match complex-log10."""
-        result_logn = menai.evaluate("(complex-logn 100+0j 10+0j)")
-        result_log10 = menai.evaluate("(complex-log10 100+0j)")
-        assert abs(result_logn - result_log10) < 1e-14
-
-    def test_complex_logn_base_e(self, menai):
-        """complex-logn with base e should match complex-log."""
-        import math
-        e_complex = complex(math.e, 0)
-        result_logn = menai.evaluate(
-            "(complex-logn (float->complex 1.0 1.0) (float->complex e 0.0))"
-        )
-        result_log = menai.evaluate("(complex-log (float->complex 1.0 1.0))")
-        assert abs(result_logn - result_log) < 1e-14
-
-    def test_complex_logn_negative_real(self, menai):
-        """complex-logn of -1 in base 2 should give i*pi/ln(2)."""
-        result = menai.evaluate("(complex-logn -1+0j 2+0j)")
-        expected = cmath.log(-1+0j, 2+0j)
-        assert abs(result - expected) < 1e-14
-
-    def test_complex_logn_pure_imaginary(self, menai):
-        """complex-logn of i in base 10."""
-        result = menai.evaluate("(complex-logn 1j 10+0j)")
-        expected = cmath.log(1j, 10+0j)
-        assert abs(result - expected) < 1e-14
-
-    def test_complex_logn_zero_base_raises_error(self, menai):
-        """complex-logn with zero base should raise an error."""
-        with pytest.raises(MenaiEvalError) as exc_info:
-            menai.evaluate("(complex-logn 1+0j 0+0j)")
-
-        assert exc_info.value.error_code == VMErrorCode.INVALID_LOG_BASE
-
-    def test_complex_logn_type_errors(self, menai):
-        """complex-logn requires two complex arguments."""
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(complex-logn 8.0 2+0j)")
-
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(complex-logn 8+0j 2.0)")
-
-    def test_complex_logn_constant_folding(self, menai):
-        """Constant folding should evaluate complex-logn at compile time."""
-        result = menai.evaluate("(complex-logn 100+0j 10+0j)")
-        expected = cmath.log(100+0j, 10+0j)
-        assert abs(result - expected) < 1e-14
-
-    def test_complex_logn_first_class(self, menai):
-        """complex-logn can be used as a first-class function."""
-        result = menai.evaluate(
-            "(map-list (lambda (z) (complex-logn z 10+0j)) (list 1+0j 10+0j 100+0j))"
-        )
-        assert len(result) == 3
-        assert abs(result[0] - cmath.log(1+0j, 10+0j)) < 1e-14
-        assert abs(result[1] - cmath.log(10+0j, 10+0j)) < 1e-14
-        assert abs(result[2] - cmath.log(100+0j, 10+0j)) < 1e-14

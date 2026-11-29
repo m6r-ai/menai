@@ -150,4 +150,4 @@ What costs, risks, or constraints does this decision impose?
 | [0071](0071-phi-chain-collapse-must-bypass-its-block.md) | A phi chain is collapsed only through a bypassed block, never through a loop-carried phi | Accepted |
 | [0072](0072-bytes-element-access-verbs.md) | Bytes element access uses `-nth` and `-with` | Superseded by ADR-0073 |
 | [0073](0073-uniform-element-access-verbs.md) | Uniform element-access verbs across every container | Accepted |
-| [0072](0072-bytes-element-access-verbs.md) | Bytes element access uses `-nth` and `-with` | Accepted |
+| [0074](0074-complex-is-a-standard-library-capability.md) | Complex numbers are a standard library capability, not a language type | Accepted |

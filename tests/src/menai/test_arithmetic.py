@@ -2,7 +2,6 @@
 
 import pytest
 import math
-import cmath
 
 from menai import MenaiEvalError, VMErrorCode
 
@@ -36,14 +35,6 @@ class TestArithmetic:
         assert menai.evaluate_and_format(expression) == expected
 
     @pytest.mark.parametrize("expression,expected", [
-        # Complex addition
-        ("(complex+ (integer->complex 1 2) (integer->complex 3 4))", "4+6j"),
-    ])
-    def test_complex_addition(self, menai, expression, expected):
-        """Test complex addition operation."""
-        assert menai.evaluate_and_format(expression) == expected
-
-    @pytest.mark.parametrize("expression,expected", [
         # Basic integer subtraction
         ("(integer- 5 3)", "2"),
         ("(integer- 10 3 2)", "5"),  # Left associative: ((10 - 3) - 2)
@@ -62,14 +53,6 @@ class TestArithmetic:
     ])
     def test_float_subtraction(self, menai, expression, expected):
         """Test float subtraction operation."""
-        assert menai.evaluate_and_format(expression) == expected
-
-    @pytest.mark.parametrize("expression,expected", [
-        # Complex subtraction
-        ("(complex- (integer->complex 5 3) (integer->complex 2 1))", "3+2j"),
-    ])
-    def test_complex_subtraction(self, menai, expression, expected):
-        """Test complex subtraction operation."""
         assert menai.evaluate_and_format(expression) == expected
 
     @pytest.mark.parametrize("expression,expected", [
@@ -97,14 +80,6 @@ class TestArithmetic:
     ])
     def test_float_multiplication(self, menai, expression, expected):
         """Test float multiplication operation."""
-        assert menai.evaluate_and_format(expression) == expected
-
-    @pytest.mark.parametrize("expression,expected", [
-        # Complex multiplication
-        ("(complex* (integer->complex 2 3) (integer->complex 1 4))", "-10+11j"),
-    ])
-    def test_complex_multiplication(self, menai, expression, expected):
-        """Test complex multiplication operation."""
         assert menai.evaluate_and_format(expression) == expected
 
     @pytest.mark.parametrize("expression,expected", [
@@ -237,13 +212,6 @@ class TestArithmetic:
         result = menai.evaluate(expression)
         assert abs(result - expected_approx) < 1e-10
 
-    def test_trigonometric_with_complex(self, menai):
-        """Test trigonometric functions with complex arguments."""
-        # sin(i) = i*sinh(1)
-        result = menai.evaluate("(complex-sin 1j)")
-        expected = 1j * math.sinh(1)
-        assert abs(result - expected) < 1e-10
-
     @pytest.mark.parametrize("expression,expected_approx", [
         # Logarithmic functions
         ("(float-log e)", 1.0),
@@ -258,13 +226,6 @@ class TestArithmetic:
         """Test logarithmic and exponential functions."""
         result = menai.evaluate(expression)
         assert abs(result - expected_approx) < 1e-10
-
-    def test_logarithmic_with_complex(self, menai):
-        """Test logarithmic functions with complex arguments."""
-        # log(-1) = i*pi
-        result = menai.evaluate("(complex-log -1+0j)")
-        expected = 1j * math.pi
-        assert abs(result - expected) < 1e-10
 
     @pytest.mark.parametrize("expression,expected", [
         # Square root
@@ -293,10 +254,6 @@ class TestArithmetic:
         ("(float-abs 0.0)", "0.0"),
         ("(float-abs 3.14)", "3.14"),
         ("(float-abs -3.14)", "3.14"),
-
-        # Complex absolute value (magnitude)
-        ("(complex-abs (integer->complex 3 4))", "5.0"),  # |3+4i| = 5, abs of complex returns float
-        ("(complex-abs 1j)", "1.0"),  # |i| = 1, abs of complex returns float
     ])
     def test_abs_function(self, menai, expression, expected):
         """Test absolute value function."""
@@ -349,17 +306,6 @@ class TestArithmetic:
         with pytest.raises(MenaiEvalError) as exc_info:
             menai.evaluate("((lambda (x) (integer+ (float-round x) 1)) 2.5)")
         assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
-    def test_rounding_functions_reject_complex(self, menai):
-        """Test that rounding functions reject complex numbers."""
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(round (integer->complex 1 2))")
-
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(floor 1j)")
-
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(ceil (integer->complex 3 4))")
 
     @pytest.mark.parametrize("expression,expected", [
         # Min function
@@ -437,29 +383,7 @@ class TestArithmetic:
             menai.evaluate("(integer-bit-and 1 2.5)")
 
         with pytest.raises(MenaiEvalError):
-            menai.evaluate("(integer-bit-xor (integer->complex 1 2) 3)")
-
-        with pytest.raises(MenaiEvalError):
             menai.evaluate("(integer-bit-not 3.14)")
-
-    @pytest.mark.parametrize("expression,expected", [
-        # Complex number construction
-        ("(float->complex 3.0 4.0)", "3+4j"),
-        ("(float->complex 0.0 1.0)", "1j"),
-        ("(float->complex 5.0)", "5+0j"),
-        ("(float->complex -2.0 -3.0)", "-2-3j"),
-
-        # Real part extraction
-        ("(complex-real (integer->complex 3 4))", "3.0"),
-        ("(complex-real 1j)", "0.0"),
-
-        # Imaginary part extraction
-        ("(complex-imag (integer->complex 3 4))", "4.0"),
-        ("(complex-imag 1j)", "1.0"),
-    ])
-    def test_complex_number_functions(self, menai, expression, expected):
-        """Test complex number construction and component extraction."""
-        assert menai.evaluate_and_format(expression) == expected
 
     @pytest.mark.parametrize("number_format,expected", [
         # Hexadecimal literals
@@ -504,70 +428,10 @@ class TestArithmetic:
         with pytest.raises(MenaiEvalError):
             menai.evaluate("(integer-abs 1 2)")  # abs takes only 1 arg
 
-    def test_complex_trigonometric_edge_cases(self, menai):
-        """Test trigonometric functions with pure imaginary numbers."""
-        # Test tan with complex numbers to hit the complex branch
-        result = menai.evaluate("(complex-tan 1j)")
-        expected = cmath.tan(1j)
-        assert abs(result - expected) < 1e-10
-
-    def test_logarithm_negative_numbers_return_complex(self, menai):
-        """Test that logarithms of negative numbers return complex results."""
-        # Test log with negative real numbers
-        result = menai.evaluate("(complex-log -2+0j)")
-        expected = cmath.log(-2)
-        assert abs(result - expected) < 1e-10
-
-        # Test log10 with negative real numbers
-        result = menai.evaluate("(complex-log10 -10+0j)")
-        expected = cmath.log10(-10)
-        assert abs(result - expected) < 1e-10
-
-    def test_sqrt_negative_and_complex_numbers(self, menai):
-        """Test sqrt with negative and complex numbers."""
-        # Test sqrt with negative numbers
+    def test_sqrt_of_negative_is_an_error(self, menai):
+        """float-sqrt of a negative number raises rather than returning a value."""
         with pytest.raises(MenaiEvalError):
-            menai.evaluate("(floor-sqrt -9.0)")
-
-        # Test sqrt with complex numbers
-        result = menai.evaluate("(complex-sqrt (integer->complex 0 4))")
-        expected = cmath.sqrt(4j)
-        assert abs(result - expected) < 1e-10
-
-    def test_exponential_with_complex_numbers(self, menai):
-        """Test exponential function with complex arguments."""
-        # Test exp with complex numbers
-        result = menai.evaluate("(complex-exp (integer->complex 1 2))")
-        expected = cmath.exp(1+2j)
-        assert abs(result - expected) < 1e-10
-
-        # Test exp with pure imaginary
-        result = menai.evaluate("(complex-exp 1j)")
-        expected = cmath.exp(1j)
-        assert abs(result - expected) < 1e-10
-
-    def test_rounding_with_near_zero_complex_parts(self, menai):
-        """Test rounding functions with complex numbers having tiny imaginary parts."""
-        # Create a complex number with a very small but non-zero imaginary part
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(round (complex+ (float->complex 3.5 0.0) (complex* 1j (float->complex 1e-5 0.0))))")
-
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(floor (complex+ (float->complex 2.7 0.0) (complex* 1j (float->complex 1e-8 0.0))))")
-
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(ceil (complex+ (float->complex 4.1 0.0) (complex* 1j (float->complex 1e-6 0.0))))")
-
-    def test_real_imag_with_integer_results(self, menai):
-        """Test real/imag functions that return integers."""
-        # Test cases where real/imag parts are whole numbers
-        result = menai.evaluate("(complex-real (float->complex 5.0 3.0))")
-        assert result == 5.0
-        assert isinstance(result, float)
-
-        result = menai.evaluate("(complex-imag (float->complex 2.0 7.0))")
-        assert result == 7.0
-        assert isinstance(result, float)
+            menai.evaluate("(float-sqrt -9.0)")
 
 
 class TestBigintArithmetic:

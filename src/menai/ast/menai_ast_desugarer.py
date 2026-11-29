@@ -18,7 +18,7 @@ from typing import Any, cast
 
 from menai.ast.menai_ast import (
     MenaiASTNode, MenaiASTSymbol, MenaiASTList, MenaiASTInteger,
-    MenaiASTFloat, MenaiASTComplex, MenaiASTString, MenaiASTBoolean, MenaiASTNone,
+    MenaiASTFloat, MenaiASTString, MenaiASTBoolean, MenaiASTNone,
     MenaiASTStruct, MenaiASTEnum, MenaiASTBytes, MenaiASTNamespace,
     MenaiASTConstant,
 )
@@ -35,7 +35,6 @@ from menai.menai_value import MenaiEnum
 _VARIADIC_ARITHMETIC = frozenset({
     'integer+', 'integer-', 'integer*', 'integer/',
     'float+', 'float-', 'float*', 'float/',
-    'complex+', 'complex-', 'complex*', 'complex/',
 })
 
 _FOLD_VARIADIC = frozenset({
@@ -55,11 +54,11 @@ _COMPARISON_CHAIN = frozenset({
 })
 
 _STRICT_EQUALITY = frozenset({
-    'boolean=?', 'integer=?', 'float=?', 'complex=?', 'string=?', 'list=?', 'dict=?', 'bytes=?',
+    'boolean=?', 'integer=?', 'float=?', 'string=?', 'list=?', 'dict=?', 'bytes=?',
 })
 
 _STRICT_INEQUALITY = frozenset({
-    'boolean!=?', 'integer!=?', 'float!=?', 'complex!=?', 'string!=?', 'list!=?', 'dict!=?', 'bytes!=?',
+    'boolean!=?', 'integer!=?', 'float!=?', 'string!=?', 'list!=?', 'dict!=?', 'bytes!=?',
 })
 
 # Slice builtins whose end index defaults to the collection's length.
@@ -96,9 +95,7 @@ def _constant_default(cls: type, value: Any, *, has_value: bool = True) -> Any:
 # constant default.  Maps the builtin name to a factory that builds the default
 # node at the call site's position.
 _CONSTANT_DEFAULTS = {
-    'integer->complex': _constant_default(MenaiASTInteger, 0),
     'integer->string': _constant_default(MenaiASTInteger, 10),
-    'float->complex': _constant_default(MenaiASTFloat, 0.0),
     'string->integer': _constant_default(MenaiASTInteger, 10),
     'string->list': _constant_default(MenaiASTString, ""),
     'list->string': _constant_default(MenaiASTString, ""),
@@ -597,9 +594,7 @@ class MenaiASTDesugarer:
             # so that the $-prefixed opcode call is always fully saturated:
             #
             #   Constant defaults (1-arg min, 2-arg opcode):
-            #     (integer->complex n)     → ($integer->complex n 0)
             #     (integer->string n)      → ($integer->string n 10)
-            #     (float->complex x)       → ($float->complex x 0.0)
             #     (string->integer s)      → ($string->integer s 10)
             #     (string->list s)         → ($string->list s "")
             #     (list->string l)         → ($list->string l "")
@@ -1094,24 +1089,20 @@ class MenaiASTDesugarer:
             zero = MenaiASTFloat(0.0, line=expr.line, column=expr.column, source_file=expr.source_file)
             one = MenaiASTFloat(1.0, line=expr.line, column=expr.column, source_file=expr.source_file)
 
-        elif op_name in ('complex+', 'complex-', 'complex*', 'complex/'):
-            zero = MenaiASTComplex(0+0j, line=expr.line, column=expr.column, source_file=expr.source_file)
-            one = MenaiASTComplex(1+0j, line=expr.line, column=expr.column, source_file=expr.source_file)
-
         else:
             assert False, f"Unexpected operator in _desugar_variadic_arithmetic: {op_name!r}"
 
-        is_add = op_name in ('integer+', 'float+', 'complex+')
-        is_mul = op_name in ('integer*', 'float*', 'complex*')
+        is_add = op_name in ('integer+', 'float+')
+        is_mul = op_name in ('integer*', 'float*')
 
         # Handle zero-argument cases
         if len(args) == 0:
             if is_add:
-                # (+) / (integer+) / (float+) / (complex+) → identity element
+                # (+) / (integer+) / (float+) → identity element
                 return zero
 
             if is_mul:
-                # (*) / (integer*) / (float*) / (complex*) → identity element
+                # (*) / (integer*) / (float*) → identity element
                 return one
 
             # subtraction/division with no args are errors — fall through to runtime
@@ -1425,7 +1416,7 @@ class MenaiASTDesugarer:
         """
         # Partition clauses into groups.  A group is either:
         #   - A maximal contiguous run of literal arms sharing the same type
-        #     (integer, float, complex, boolean, string).  These can share a
+        #     (integer, float, boolean, string).  These can share a
         #     single hoisted type guard, with bare equality checks per arm.
         #   - A maximal contiguous run of enum variant arms naming the same enum
         #     type.  These likewise share a single hoisted enum guard, with bare
@@ -1528,12 +1519,12 @@ class MenaiASTDesugarer:
         predicate pattern, or list/cons pattern).
 
         Only the types that have a safe typed equality operator are included:
-        boolean, integer, float, complex, string.  MenaiASTNone is excluded
+        boolean, integer, float, string.  MenaiASTNone is excluded
         because (none? tmp) is already a singleton predicate with no equality
         check needed — grouping adds no benefit there.
         """
         if isinstance(pattern, (MenaiASTBoolean, MenaiASTInteger,
-                                MenaiASTFloat, MenaiASTComplex, MenaiASTString, MenaiASTBytes)):
+                                MenaiASTFloat, MenaiASTString, MenaiASTBytes)):
             return type(pattern)
 
         return None
@@ -1597,7 +1588,6 @@ class MenaiASTDesugarer:
             MenaiASTBoolean: ('$boolean?', '$boolean=?'),
             MenaiASTInteger: ('$integer?', '$integer=?'),
             MenaiASTFloat: ('$float?', '$float=?'),
-            MenaiASTComplex: ('$complex?', '$complex=?'),
             MenaiASTString: ('$string?', '$string=?'),
             MenaiASTBytes: ('$bytes?', '$bytes=?'),
         }
@@ -1877,14 +1867,6 @@ class MenaiASTDesugarer:
             test_expr = self._make_and([
                 MenaiASTList((MenaiASTSymbol('$float?'), MenaiASTSymbol(temp_var))),
                 MenaiASTList((MenaiASTSymbol('$float=?'), MenaiASTSymbol(temp_var), pattern)),
-            ], pattern)
-            return (test_expr, [])
-
-        if isinstance(pattern, MenaiASTComplex):
-            # (and ($complex? tmp) ($complex=? tmp literal))
-            test_expr = self._make_and([
-                MenaiASTList((MenaiASTSymbol('$complex?'), MenaiASTSymbol(temp_var))),
-                MenaiASTList((MenaiASTSymbol('$complex=?'), MenaiASTSymbol(temp_var), pattern)),
             ], pattern)
             return (test_expr, [])
 

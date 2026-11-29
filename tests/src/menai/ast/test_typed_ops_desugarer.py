@@ -3,7 +3,6 @@
 Covers the variadic desugaring of:
     integer+  integer-  integer*  integer/
     float+    float-    float*    float/
-    complex+  complex-  complex*  complex/
 
 Tests are organised into three layers:
   1. Desugarer structure — verify the AST shape produced by the desugarer.
@@ -11,15 +10,11 @@ Tests are organised into three layers:
   3. Error cases — verify that ill-formed calls are rejected appropriately.
 """
 
-import cmath
-import math
-
 import pytest
 
 from menai import Menai, MenaiEvalError, VMErrorCode
 from menai.ast.menai_ast import (
     MenaiASTBoolean,
-    MenaiASTComplex,
     MenaiASTFloat,
     MenaiASTInteger,
     MenaiASTList,
@@ -83,16 +78,6 @@ class TestDesugarerZeroArgs:
         assert isinstance(result, MenaiASTFloat)
         assert result.value == 1.0
 
-    def test_complex_add_zero_args(self):
-        result = desugar("(complex+)")
-        assert isinstance(result, MenaiASTComplex)
-        assert result.value == 0+0j
-
-    def test_complex_mul_zero_args(self):
-        result = desugar("(complex*)")
-        assert isinstance(result, MenaiASTComplex)
-        assert result.value == 1+0j
-
 
 class TestDesugarerOneArg:
     """Single-argument cases: identity for +/*, negation for -, reciprocal for /."""
@@ -108,12 +93,6 @@ class TestDesugarerOneArg:
         result = desugar("(float+ 3.5)")
         assert isinstance(result, MenaiASTFloat)
         assert result.value == 3.5
-
-    def test_complex_add_one_arg_is_identity(self):
-        result = desugar("(complex+ (float->complex 1 2))")
-        # The inner (float->complex 1 2) call is a regular function call, not a literal,
-        # so the desugarer returns it as-is (a list node).
-        assert isinstance(result, MenaiASTList)
 
     # --- multiplication: single arg is the identity, return arg unchanged ---
 
@@ -137,17 +116,9 @@ class TestDesugarerOneArg:
         with pytest.raises(MenaiEvalError):
             desugar("(float- 4.0)")
 
-    def test_complex_sub_one_arg_negation(self):
-        with pytest.raises(MenaiEvalError):
-            desugar("(complex- (float->complex 1 2))")
-
     def test_float_div_one_arg_falls_through(self):
         with pytest.raises(MenaiEvalError):
             desugar("(float/ 4.0)")
-
-    def test_complex_div_one_arg_falls_through(self):
-        with pytest.raises(MenaiEvalError):
-            desugar("(complex/ (float->complex 2 0))")
 
     def test_integer_div_one_arg_falls_through(self):
         with pytest.raises(MenaiEvalError):
@@ -165,11 +136,6 @@ class TestDesugarerTwoArgs:
     def test_float_sub_two_args(self):
         result = desugar("(float- 5.0 2.0)")
         assert op_name(result) == "$float-"
-        assert len(result.elements) == 3
-
-    def test_complex_mul_two_args(self):
-        result = desugar("(complex* (float->complex 1 2) (float->complex 3 4))")
-        assert op_name(result) == "$complex*"
         assert len(result.elements) == 3
 
     def test_integer_div_two_args(self):
@@ -207,10 +173,6 @@ class TestDesugarerVariadic:
         result = desugar("(float* 2.0 3.0 4.0)")
         self._assert_left_fold(result, "$float*", 2)
 
-    def test_complex_add_three_args(self):
-        result = desugar("(complex+ (float->complex 1 0) (float->complex 2 0) (float->complex 3 0))")
-        self._assert_left_fold(result, "$complex+", 2)
-
     def test_integer_sub_three_args(self):
         # (integer- 10 3 2) → (integer- (integer- 10 3) 2)
         result = desugar("(integer- 10 3 2)")
@@ -225,10 +187,6 @@ class TestDesugarerVariadic:
         # (integer/ 24 4 3) → (integer/ (integer/ 24 4) 3)
         result = desugar("(integer/ 24 4 3)")
         self._assert_left_fold(result, "$integer/", 2)
-
-    def test_complex_mul_three_args(self):
-        result = desugar("(complex* (float->complex 1 1) (float->complex 2 0) (float->complex 0 1))")
-        self._assert_left_fold(result, "$complex*", 2)
 
 
 # ---------------------------------------------------------------------------
@@ -275,10 +233,6 @@ class TestIntegerOpsEval:
         with pytest.raises(MenaiEvalError):
             menai.evaluate("(integer+ 1 2.0)")
 
-    def test_integer_ops_reject_complex(self, menai):
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(integer* 2 1j)")
-
     def test_integer_div_one_arg_is_error(self, menai):
         """(integer/ x) should be a runtime arity error, not a reciprocal."""
         with pytest.raises(MenaiEvalError):
@@ -318,48 +272,6 @@ class TestFloatOpsEval:
         with pytest.raises(MenaiEvalError):
             menai.evaluate("(float+ 1.0 2)")
 
-    def test_float_ops_reject_complex(self, menai):
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(float* 2.0 1j)")
-
-
-class TestComplexOpsEval:
-    """complex+  complex-  complex*  complex/  evaluated end-to-end."""
-
-    @pytest.mark.parametrize("expr,expected", [
-        # zero-arg identity
-        ("(complex+)", "0+0j"),
-        ("(complex*)", "1+0j"),
-        # one-arg identity
-        ("(complex+ (integer->complex 3 4))", "3+4j"),
-        ("(complex* (integer->complex 2 1))", "2+1j"),
-        # binary
-        ("(complex+ (integer->complex 1 2) (integer->complex 3 4))", "4+6j"),
-        ("(complex- (integer->complex 5 3) (integer->complex 2 1))", "3+2j"),
-        ("(complex* (float->complex 1.0 2.0) (float->complex 3.0 4.0))", "-5+10j"),
-        ("(complex/ (float->complex 4.0 2.0) (float->complex 1.0 1.0))", "3-1j"),
-        # variadic fold
-        ("(complex+ (integer->complex 1 0) (integer->complex 2 0) (integer->complex 3 0))", "6+0j"),
-        ("(complex- (integer->complex 10 0) (integer->complex 3 0) (integer->complex 2 0))", "5+0j"),
-        ("(complex* (integer->complex 1 1) (integer->complex 1 1) (integer->complex 1 0))", "2j"),
-    ])
-    def test_complex_ops(self, menai, expr, expected):
-        assert menai.evaluate_and_format(expr) == expected
-
-    def test_complex_div_by_zero(self, menai):
-        with pytest.raises(MenaiEvalError) as exc_info:
-            menai.evaluate("(complex/ (integer->complex 1) (integer->complex 0))")
-        assert exc_info.value.error_code == VMErrorCode.DIVISION_BY_ZERO
-
-    def test_complex_ops_reject_integer(self, menai):
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(complex+ (integer->complex 1 2) 3)")
-
-    def test_complex_ops_reject_float(self, menai):
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(complex* (integer->complex 1 2) 3.0)")
-
-
 class TestFirstClassUse:
     """Typed operators work as first-class values (fold-list, map, etc.)."""
 
@@ -370,12 +282,6 @@ class TestFirstClassUse:
     def test_fold_float_mul(self, menai):
         result = menai.evaluate_and_format("(fold-list float* 1.0 (list 2.0 3.0 4.0))")
         assert result == "24.0"
-
-    def test_fold_complex_add(self, menai):
-        result = menai.evaluate_and_format(
-            "(fold-list complex+ (integer->complex 0 0) (list (integer->complex 1 0) (integer->complex 0 1) (integer->complex 1 1)))"
-        )
-        assert result == "2+2j"
 
 
 # ---------------------------------------------------------------------------
@@ -390,8 +296,6 @@ class TestZeroArgErrors:
         "(integer/)",
         "(float-)",
         "(float/)",
-        "(complex-)",
-        "(complex/)",
     ])
     def test_zero_arg_sub_div_errors(self, menai, expr):
         with pytest.raises(MenaiEvalError):
@@ -404,21 +308,11 @@ class TestTypeEnforcement:
     @pytest.mark.parametrize("expr", [
         # integer ops with wrong types
         "(integer+ 1 1.0)",
-        "(integer+ 1 1j)",
-        "(integer* 1 1j)",
         "(integer/ 4 2.0)",
         # float ops with wrong types
         "(float+ 1.0 1)",
-        "(float+ 1.0 1j)",
         "(float- 1.0 1)",
-        "(float* 1.0 1j)",
         "(float/ 4.0 2)",
-        # complex ops with wrong types
-        "(complex+ (integer->complex 1 0) 1)",
-        "(complex+ (integer->complex 1 0) 1.0)",
-        "(complex- (integer->complex 1 0) 1)",
-        "(complex* (integer->complex 1 0) 1.0)",
-        "(complex/ (integer->complex 4 0) 2)",
     ])
     def test_type_errors(self, menai, expr):
         with pytest.raises(MenaiEvalError):

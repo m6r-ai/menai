@@ -1,7 +1,6 @@
 """Tests for Menai mathematical operations edge cases."""
 
 import math
-import cmath
 import pytest
 
 from menai import MenaiEvalError, VMErrorCode
@@ -110,14 +109,6 @@ class TestMenaiMathEdgeCases:
         result = menai.evaluate("(float-expn 10.0 10.0)")
         assert result == 10000000000.0
 
-        # Complex exponentiation via expt
-        result = menai.evaluate("(complex-expn 1j 2+0j)")
-        assert abs(result - (-1)) < 1e-10
-
-        result = menai.evaluate("(complex-expn (float->complex 1.0 1.0) 2+0j)")
-        expected = (1+1j)**2
-        assert abs(result - expected) < 1e-10
-
     def test_root_operations_edge_cases(self, menai):
         """Test root operations edge cases."""
         # Basic square roots
@@ -133,18 +124,8 @@ class TestMenaiMathEdgeCases:
         result = menai.evaluate("(float-sqrt 3.0)")
         assert abs(result - math.sqrt(3)) < 1e-10
 
-        # Square root of complex negative numbers (should return complex)
-        result = menai.evaluate("(complex-sqrt -4+0j)")
-        assert isinstance(result, complex)
-        assert abs(result - 2j) < 1e-10
-
         with pytest.raises(MenaiEvalError):
             menai.evaluate("(float-sqrt -1.0)")
-
-        # Square root of complex numbers
-        result = menai.evaluate("(complex-sqrt (integer->complex 3 4))")
-        expected = cmath.sqrt(3+4j)
-        assert abs(result - expected) < 1e-10
 
     def test_trigonometric_edge_cases(self, menai):
         """Test trigonometric function edge cases."""
@@ -191,26 +172,6 @@ class TestMenaiMathEdgeCases:
         result = menai.evaluate("(float-cos (float* 2.0 pi))")
         assert abs(result - 1) < 1e-10
 
-    def test_trigonometric_with_complex_numbers(self, menai):
-        """Test trigonometric functions with complex arguments."""
-        # sin(i) = i*sinh(1)
-        result = menai.evaluate("(complex-sin 1j)")
-        expected = 1j * math.sinh(1)
-        assert abs(result - expected) < 1e-10
-
-        # cos(i) = cosh(1)
-        result = menai.evaluate("(complex-cos 1j)")
-        expected = math.cosh(1)
-        assert abs(result - expected) < 1e-10
-
-        # Complex trigonometric identities
-        # sin^2 + cos^2 = 1 should hold for complex numbers too
-        z = 1 + 2j
-        result_sin = menai.evaluate("(complex-sin (float->complex 1.0 2.0))")
-        result_cos = menai.evaluate("(complex-cos (float->complex 1.0 2.0))")
-        identity_result = result_sin**2 + result_cos**2
-        assert abs(identity_result - 1) < 1e-10
-
     def test_logarithmic_edge_cases(self, menai):
         """Test logarithmic function edge cases."""
         # Natural logarithm edge cases
@@ -244,23 +205,6 @@ class TestMenaiMathEdgeCases:
         result = menai.evaluate("(float-log 1e-10)")
         assert abs(result - math.log(1e-10)) < 1e-10
 
-    def test_logarithmic_with_complex_numbers(self, menai):
-        """Test logarithmic functions with complex arguments."""
-        # log(-1) = i*pi
-        result = menai.evaluate("(complex-log -1+0j)")
-        expected = 1j * math.pi
-        assert abs(result - expected) < 1e-10
-
-        # log(i) = i*pi/2
-        result = menai.evaluate("(complex-log 1j)")
-        expected = 1j * math.pi / 2
-        assert abs(result - expected) < 1e-10
-
-        # log of complex number
-        result = menai.evaluate("(complex-log (integer->complex 1 1))")
-        expected = cmath.log(1+1j)
-        assert abs(result - expected) < 1e-10
-
     def test_logarithmic_domain_errors(self, menai):
         """Test logarithmic function domain errors."""
         # Logarithm of zero should raise error or return -inf
@@ -277,16 +221,6 @@ class TestMenaiMathEdgeCases:
             result = menai.evaluate("(float-log10 0.0)")
             assert math.isinf(result) and result < 0
         except MenaiEvalError:
-            pass
-
-        # Logarithm of negative real numbers (should return complex or error)
-        try:
-            result = menai.evaluate("(complex-log -2.0)")
-            # Should either be complex or raise error
-            if not isinstance(result, complex):
-                pytest.fail("log of negative number should return complex")
-        except MenaiEvalError:
-            # Error is also acceptable for real-only implementations
             pass
 
     def test_exponential_edge_cases(self, menai):
@@ -310,20 +244,8 @@ class TestMenaiMathEdgeCases:
         result = menai.evaluate("(float-exp -10.0)")
         assert abs(result - math.exp(-10)) < 1e-15
 
-        # exp(i*pi) = -1 (Euler's identity)
-        result = menai.evaluate("(complex-exp (complex* 1j (float->complex pi 0.0)))")
-        assert abs(result - (-1)) < 1e-10
-
-        # exp(i*pi/2) = i
-        result = menai.evaluate("(complex-exp (complex* 1j (float->complex (float* pi 0.5) 0.0)))")
-        assert abs(result - 1j) < 1e-10
-
     def test_absolute_value_edge_cases(self, menai):
         """Test absolute value edge cases."""
-        assert menai.evaluate("(complex-abs (float->complex 3.0 4.0))") == 5.0
-        assert menai.evaluate("(complex-abs 1j)") == 1.0
-        assert menai.evaluate("(complex-abs (float->complex -3.0 -4.0))") == 5.0
-
         # Very small numbers
         result = menai.evaluate("(float-abs -1e-100)")
         assert result == 1e-100
@@ -368,33 +290,6 @@ class TestMenaiMathEdgeCases:
         assert menai.evaluate("(float-ceil 1e-10)") == 1.0
         assert menai.evaluate("(float-ceil -1e-10)") == 0.0
         assert menai.evaluate("(float-floor -1e-10)") == -1.0
-
-        # Complex numbers that we deem to be real
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(float-round (float->complex 2.0 0.00000000000001))")
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(float-ceil (float->complex 2.0 0.00000000000001))")
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate("(float-floor (float->complex 2.0 0.00000000000001))")
-
-    def test_rounding_functions_reject_complex(self, menai):
-        """Test that rounding functions reject complex numbers."""
-        complex_values = [
-            "(float->complex 1 2)",
-            "1j",
-            "(float->complex 3 4)",
-            "(complex+ (float->complex 5 0) (float->complex 0 1))",
-        ]
-
-        for value in complex_values:
-            with pytest.raises(MenaiEvalError):
-                menai.evaluate(f"(round {value})")
-
-            with pytest.raises(MenaiEvalError):
-                menai.evaluate(f"(floor {value})")
-
-            with pytest.raises(MenaiEvalError):
-                menai.evaluate(f"(ceil {value})")
 
     def test_min_max_edge_cases(self, menai):
         """Test min/max function edge cases."""
@@ -500,7 +395,7 @@ class TestMenaiMathEdgeCases:
 
     def test_bitwise_operations_require_integers(self, menai):
         """Test that bitwise operations require integer arguments."""
-        non_integer_values = ["1.5", "2.5", "(float->complex 1 2)", "3.14"]
+        non_integer_values = ["1.5", "2.5", "3.14"]
 
         for value in non_integer_values:
             with pytest.raises(MenaiEvalError):
@@ -521,38 +416,6 @@ class TestMenaiMathEdgeCases:
             with pytest.raises(MenaiEvalError):
                 menai.evaluate(f"(integer-bit-shift-right 8 {value})")
 
-    def test_complex_number_operations_edge_cases(self, menai):
-        """Test complex number operations edge cases."""
-        # Complex number construction edge cases
-        result = menai.evaluate("(integer->complex 0 0)")
-        assert result == 0+0j
-
-        # Pure real complex (should simplify)
-        result = menai.evaluate("(integer->complex 5 0)")
-        assert result == 5+0j
-        assert isinstance(result, complex)
-
-        # Pure imaginary complex
-        result = menai.evaluate("(integer->complex 0 3)")
-        assert result == 3j
-
-        # Real/imaginary part extraction edge cases
-        assert menai.evaluate("(complex-real (integer->complex 3 4))") == 3
-        assert menai.evaluate("(complex-imag (integer->complex 3 4))") == 4
-        assert menai.evaluate("(complex-real 1j)") == 0
-        assert menai.evaluate("(complex-imag 1j)") == 1
-
-        # Complex arithmetic edge cases
-        result = menai.evaluate("(complex+ (integer->complex 1 2) (integer->complex 3 4))")
-        assert result == 4+6j
-
-        result = menai.evaluate("(complex* (integer->complex 1 2) (integer->complex 3 4))")
-        assert result == (1+2j)*(3+4j)
-
-        result = menai.evaluate("(complex/ (integer->complex 4 2) (integer->complex 1 1))")
-        expected = (4+2j)/(1+1j)
-        assert abs(result - expected) < 1e-10
-
     def test_mathematical_constants_edge_cases(self, menai):
         """Test mathematical constants edge cases."""
         # Pi constant
@@ -563,19 +426,12 @@ class TestMenaiMathEdgeCases:
         e_value = menai.evaluate("e")
         assert abs(e_value - math.e) < 1e-10
 
-        # Imaginary unit
-        j_value = menai.evaluate("1j")
-        assert j_value == 1j
-
         # Use constants in expressions
         result = menai.evaluate("(float* 2.0 pi)")
         assert abs(result - (2 * math.pi)) < 1e-10
 
         result = menai.evaluate("(float-expn e 2.0)")
         assert abs(result - (math.e ** 2)) < 1e-10
-
-        result = menai.evaluate("(complex* 1j 1j)")
-        assert abs(result - (-1)) < 1e-10
 
     def test_infinity_and_nan_edge_cases(self, menai):
         """Test handling of infinity and NaN values."""

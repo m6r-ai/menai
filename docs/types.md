@@ -56,36 +56,6 @@ pi  → 3.141592653589793
 e   → 2.718281828459045
 ```
 
-## complex
-
-Complex numbers with float real and imaginary parts.
-
-```menai
-3+4j      ; real 3, imaginary 4
-5j        ; real 0, imaginary 5
-1j        ; the imaginary unit
-1.5e2j    ; real 0, imaginary 150.0
-0j        ; zero complex
-```
-
-Complex numbers are constructed with literals or via conversion from integers or
-floats:
-
-```menai
-(integer->complex 3 4)  → 3+4j
-(float->complex 3.0 4.0) → 3+4j
-```
-
-Complex numbers have no ordering — you cannot use `<` or `>` on them. Use
-`complex-abs` to get the magnitude as a float for comparison.
-
-Type predicate:
-
-```menai
-(complex? 3+4j)  → #t
-(complex? 42)    → #f
-```
-
 ## string
 
 Immutable sequences of Unicode characters.
@@ -283,7 +253,7 @@ Immutable unordered collections of unique values with O(1) membership testing.
 The display format `#{...}` is for display only — construction always uses
 `(set ...)`.
 
-Valid element types (hashable): `string`, `integer`, `float`, `complex`, `boolean`,
+Valid element types (hashable): `string`, `integer`, `float`, `boolean`,
 `symbol`, `bytes`, `structtype`, `struct` (if all fields are hashable scalars),
 `enumtype`, `enum`.
 Lists, dicts, functions, and `#none` are not hashable and cannot be set members.

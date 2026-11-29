@@ -464,15 +464,14 @@ class TestMenaiPatternMatchingEdgeCases:
         ''')
         assert result == "float"
 
-        # Complex should match number but not integer or float
+        # A string matches none of the numeric predicates
         result = menai.evaluate('''
-        (match (integer->complex 1 2)
+        (match "hello"
           ((? integer? i) "integer")
           ((? float? f) "float")
-          ((? complex? n) "complex")
           (_ "other"))
         ''')
-        assert result == "complex"
+        assert result == "other"
 
     def test_pattern_matching_edge_case_combinations(self, menai):
         """Test pattern matching with edge case combinations."""

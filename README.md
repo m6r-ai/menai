@@ -50,7 +50,7 @@ to focus on making Menai fast enough to do these things natively.
 ## The language
 
 Menai has a rich but strict type system.  Integers are arbitrary precision, and there
-are floats, complex numbers, strings, booleans, symbols, bytes, structs, and enums.  An
+are floats, strings, booleans, symbols, bytes, structs, and enums.  An
 enum is a closed set of named variants, compared for identity only — the shape of a
 state machine or an option argument.  Menai has a useful set of containers including
 lists, dictionaries, and sets.  It also has vectors for index-heavy code where a list's
@@ -172,7 +172,7 @@ differently to a human-focused language.
 
 The guiding question is always "what would you, as an AI, want in a language, as
 opposed to what would a human want?"  The answer, repeatedly, was precision over
-convenience.  Explicit `integer+`, `float+`, and `complex+` operators instead of one
+convenience.  Explicit `integer+` and `float+` operators instead of one
 overloaded `+`, no implicit coercion, proper lists only, etc.
 
 The AI-facing language reference lives in

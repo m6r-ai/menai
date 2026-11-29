@@ -24,7 +24,6 @@ from typing import TypeGuard
 
 from menai.ast.menai_ast import (
     MenaiASTBoolean,
-    MenaiASTComplex,
     MenaiASTFloat,
     MenaiASTInteger,
     MenaiASTList,
@@ -1410,8 +1409,5 @@ def _constant_key_id(node: MenaiASTNode) -> tuple[str, object] | None:
 
     if isinstance(node, MenaiASTFloat):
         return ('float', node.value)
-
-    if isinstance(node, MenaiASTComplex):
-        return ('complex', node.value)
 
     return None

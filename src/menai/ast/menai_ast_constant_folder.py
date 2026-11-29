@@ -6,11 +6,10 @@ desugaring but before bytecode compilation. Optimizations transform the AST
 while preserving runtime semantics.
 """
 
-import cmath
 import math
 
 from menai.ast.menai_ast import (
-    MenaiASTNode, MenaiASTInteger, MenaiASTFloat, MenaiASTComplex,
+    MenaiASTNode, MenaiASTInteger, MenaiASTFloat,
     MenaiASTBoolean, MenaiASTSymbol, MenaiASTList, MenaiASTListLiteral, MenaiASTString,
     MenaiASTDict, MenaiASTSet, MenaiASTVector, MenaiASTBytes, MenaiASTNone,
 )
@@ -99,7 +98,6 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         '$integer-max',
         '$integer-gcd',
         '$integer-lcm',
-        '$integer->complex',
         '$integer-codepoint->string',
         '$float=?',
         '$float!=?',
@@ -150,26 +148,6 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         '$float-modf',
         '$float-frexp',
         '$float-ldexp',
-        '$float->complex',
-        '$complex=?',
-        '$complex!=?',
-        '$complex-real',
-        '$complex-imag',
-        '$complex-abs',
-        '$complex+',
-        '$complex-',
-        '$complex*',
-        '$complex/',
-        '$complex-neg',
-        '$complex-exp',
-        '$complex-expn',
-        '$complex-log',
-        '$complex-log10',
-        '$complex-logn',
-        '$complex-sin',
-        '$complex-cos',
-        '$complex-tan',
-        '$complex-sqrt',
         '$string=?',
         '$string!=?',
         '$string->integer-codepoint',
@@ -187,7 +165,6 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         '$string-replace',
         '$string->integer',
         '$string->float',
-        '$string->complex',
         '$string->bytes',
         '$string-hex->bytes',
         '$string-upcase',
@@ -234,7 +211,6 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
             '$integer-max': self._fold_integer_max,
             '$integer-gcd': self._fold_integer_gcd,
             '$integer-lcm': self._fold_integer_lcm,
-            '$integer->complex': self._fold_integer_to_complex,
             '$integer-codepoint->string': self._fold_integer_codepoint_to_string,
             '$float=?': self._fold_float_eq,
             '$float!=?': self._fold_float_neq,
@@ -285,26 +261,6 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
             '$float-modf': self._fold_float_modf,
             '$float-frexp': self._fold_float_frexp,
             '$float-ldexp': self._fold_float_ldexp,
-            '$float->complex': self._fold_float_to_complex,
-            '$complex=?': self._fold_complex_eq,
-            '$complex!=?': self._fold_complex_neq,
-            '$complex-abs': self._fold_complex_abs,
-            '$complex+': self._fold_complex_add,
-            '$complex-': self._fold_complex_sub,
-            '$complex*': self._fold_complex_mul,
-            '$complex/': self._fold_complex_div,
-            '$complex-real': self._fold_complex_real,
-            '$complex-imag': self._fold_complex_imag,
-            '$complex-neg': self._fold_complex_neg,
-            '$complex-exp': self._fold_complex_exp,
-            '$complex-expn': self._fold_complex_expn,
-            '$complex-log': self._fold_complex_log,
-            '$complex-log10': self._fold_complex_log10,
-            '$complex-logn': self._fold_complex_logn,
-            '$complex-sin': self._fold_complex_sin,
-            '$complex-cos': self._fold_complex_cos,
-            '$complex-tan': self._fold_complex_tan,
-            '$complex-sqrt': self._fold_complex_sqrt,
             '$string=?': self._fold_string_eq,
             '$string!=?': self._fold_string_neq,
             '$string->integer-codepoint': self._fold_string_to_integer_codepoint,
@@ -322,7 +278,6 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
             '$string-replace': self._fold_string_replace,
             '$string->integer': self._fold_string_to_integer,
             '$string->float': self._fold_string_to_float,
-            '$string->complex': self._fold_string_to_complex,
             '$string->bytes': self._fold_string_to_bytes,
             '$string-hex->bytes': self._fold_string_hex_to_bytes,
             '$string-upcase': self._fold_string_upcase,
@@ -933,25 +888,6 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
 
         return MenaiASTInteger(math.lcm(args[0].value, args[1].value))
 
-    def _fold_integer_to_complex(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold integer->complex: (integer->complex real [imag]) → complex number"""
-        if not isinstance(args[0], MenaiASTInteger):
-            return None
-
-        real = args[0].value
-
-        if len(args) == 1:
-            imag = 0.0
-
-        else:
-            if not isinstance(args[1], MenaiASTInteger):
-                return None
-
-            imag = args[1].value
-
-        result = complex(real, imag)
-        return MenaiASTComplex(result)
-
     def _fold_float_eq(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float=?: all args must be floats."""
         if not all(isinstance(arg, MenaiASTFloat) for arg in args):
@@ -1196,208 +1132,6 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
             return None  # Negative arg is a runtime error — don't fold
 
         return MenaiASTFloat(math.sqrt(val))
-
-    def _fold_float_to_complex(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold float->complex: (float->complex real [imag]) → complex number"""
-        if not isinstance(args[0], MenaiASTFloat):
-            return None
-
-        real = args[0].value
-
-        if len(args) == 1:
-            imag = 0.0
-
-        else:
-            if not isinstance(args[1], MenaiASTFloat):
-                return None
-
-            imag = args[1].value
-
-        result = complex(real, imag)
-        return MenaiASTComplex(result)
-
-    def _fold_complex_eq(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex=?: all args must be complex."""
-        # Check all are complex - if not, can't fold (will error at runtime)
-        if not all(isinstance(arg, MenaiASTComplex) for arg in args):
-            return None
-
-        first = args[0]
-        return MenaiASTBoolean(all(first == arg for arg in args[1:]))
-
-    def _fold_complex_neq(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """
-        Fold inequality: (complex!= a b c ...) → boolean
-
-        Semantics: "not all arguments are equal" — True if any pair differs.
-        This is equivalent to (not (= a b c ...)).
-        """
-        if not all(isinstance(arg, MenaiASTComplex) for arg in args):
-            return None
-
-        first = args[0]
-        return MenaiASTBoolean(not all(first == arg for arg in args[1:]))
-
-    def _fold_complex_real(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex-real: (complex-real a) → real part"""
-        if not isinstance(args[0], MenaiASTComplex):
-            return None
-
-        val = args[0].value
-        return MenaiASTFloat(val.real)
-
-    def _fold_complex_imag(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex-imag: (complex-imag a) → imaginary part"""
-        if not isinstance(args[0], MenaiASTComplex):
-            return None
-
-        val = args[0].value
-        return MenaiASTFloat(val.imag)
-
-    def _fold_complex_abs(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex-abs: arg must be complex, returns float (magnitude)."""
-        if not isinstance(args[0], MenaiASTComplex):
-            return None
-
-        return MenaiASTFloat(abs(args[0].value))
-
-    def _fold_complex_add(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex+: all args must be complex, returns complex."""
-        result = complex(0, 0)
-        for a in args:
-            if not isinstance(a, MenaiASTComplex):
-                return None
-
-            result += a.value
-
-        return MenaiASTComplex(result)
-
-    def _fold_complex_sub(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex-: all args must be complex, returns complex."""
-        if not isinstance(args[0], MenaiASTComplex):
-            return None
-
-        result = args[0].value
-        for a in args[1:]:
-            if not isinstance(a, MenaiASTComplex):
-                return None
-
-            result -= a.value  # type: ignore[union-attr]
-
-        return MenaiASTComplex(result)
-
-    def _fold_complex_mul(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex*: all args must be complex, returns complex."""
-        result = complex(1, 0)
-        for a in args:
-            if not isinstance(a, MenaiASTComplex):
-                return None
-
-            result *= a.value  # type: ignore[union-attr]
-
-        return MenaiASTComplex(result)
-
-    def _fold_complex_div(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex/: all args must be complex, returns complex."""
-        if not isinstance(args[0], MenaiASTComplex):
-            return None
-
-        result = args[0].value
-        for a in args[1:]:
-            if not isinstance(a, MenaiASTComplex):
-                return None
-
-            divisor = a.value
-            if divisor == 0j:
-                return None  # Division by zero — let runtime raise the error
-
-            result /= divisor
-
-        return MenaiASTComplex(result)
-
-    def _fold_complex_neg(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex-neg: arg must be complex, returns complex."""
-        if not isinstance(args[0], MenaiASTComplex):
-            return None
-
-        return MenaiASTComplex(-args[0].value)
-
-    def _fold_complex_exp(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex-exp: arg must be complex, returns complex."""
-        if not isinstance(args[0], MenaiASTComplex):
-            return None
-
-        return MenaiASTComplex(cmath.exp(args[0].value))
-
-    def _fold_complex_expn(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex-expn: all args must be complex, left-associative reduction, returns complex."""
-        if len(args) < 2:
-            return None
-
-        if not isinstance(args[0], MenaiASTComplex):
-            return None
-
-        result = args[0].value
-        for a in args[1:]:
-            if not isinstance(a, MenaiASTComplex):
-                return None
-
-            result = result ** a.value
-
-        return MenaiASTComplex(result)
-
-    def _fold_complex_log(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex-log: arg must be complex, returns complex."""
-        if not isinstance(args[0], MenaiASTComplex):
-            return None
-
-        return MenaiASTComplex(cmath.log(args[0].value))
-
-    def _fold_complex_log10(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex-log10: arg must be complex, returns complex."""
-        if not isinstance(args[0], MenaiASTComplex):
-            return None
-
-        return MenaiASTComplex(cmath.log10(args[0].value))
-
-    def _fold_complex_logn(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex-logn: (complex-logn x base) → complex. Zero base → don't fold."""
-        if not isinstance(args[0], MenaiASTComplex) or not isinstance(args[1], MenaiASTComplex):
-            return None
-
-        base = args[1].value
-        if base == 0j:
-            return None  # Zero base is a runtime error — don't fold
-
-        return MenaiASTComplex(cmath.log(args[0].value, base))
-
-    def _fold_complex_sin(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex-sin: arg must be complex, returns complex."""
-        if not isinstance(args[0], MenaiASTComplex):
-            return None
-
-        return MenaiASTComplex(cmath.sin(args[0].value))
-
-    def _fold_complex_cos(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex-cos: arg must be complex, returns complex."""
-        if not isinstance(args[0], MenaiASTComplex):
-            return None
-
-        return MenaiASTComplex(cmath.cos(args[0].value))
-
-    def _fold_complex_tan(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex-tan: arg must be complex, returns complex."""
-        if not isinstance(args[0], MenaiASTComplex):
-            return None
-
-        return MenaiASTComplex(cmath.tan(args[0].value))
-
-    def _fold_complex_sqrt(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold complex-sqrt: arg must be complex, returns complex."""
-        if not isinstance(args[0], MenaiASTComplex):
-            return None
-
-        return MenaiASTComplex(cmath.sqrt(args[0].value))
 
     def _fold_string_eq(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold string=?: all args must be strings."""
@@ -1868,78 +1602,6 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
             return MenaiASTNone()
 
         return MenaiASTFloat(result)
-
-    def _fold_string_to_complex(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """
-        Fold string->complex: arg0=string, returns complex or #none.
-
-        Replicates the C VM's parse_complex_string grammar:
-          complex := float | imag | float imag
-          imag    := sign? coefficient? ('j'|'J')
-        A bare 'j'/'+j'/'-j' with no coefficient means 1j/-1j.
-        """
-        if not isinstance(args[0], MenaiASTString):
-            return None
-
-        s = args[0].value.strip()
-        if not s or any(ord(c) > 0x7F for c in s):
-            return MenaiASTNone()
-
-        try:
-            result = self._parse_complex_literal(s)
-
-        except ValueError:
-            return MenaiASTNone()
-
-        return MenaiASTComplex(result)
-
-    @staticmethod
-    def _parse_complex_literal(s: str) -> complex:
-        """Parse a string matching the C VM's parse_complex_string grammar."""
-        p = 0
-        n = len(s)
-
-        # Try to parse a leading float via Python's float(), which
-        # matches strtod for the cases the C parser accepts.
-        first = 0.0
-        has_first = False
-        for i in range(n, 0, -1):
-            try:
-                first = float(s[:i])
-                p = i
-                has_first = True
-                break
-
-            except ValueError:
-                continue
-
-        if p == n:
-            return complex(first, 0.0)
-
-        if s[p] in 'jJ':
-            if p + 1 != n:
-                raise ValueError()
-
-            imag = first if has_first else 1.0
-            return complex(0.0, imag)
-
-        if s[p] not in '+-':
-            raise ValueError()
-
-        real = first
-
-        # Bare +j or -j (coefficient 1)
-        if p + 2 == n and s[p + 1] in 'jJ':
-            imag = -1.0 if s[p] == '-' else 1.0
-            return complex(real, imag)
-
-        # Parse imaginary coefficient
-        rest = s[p:]
-        coeff = float(rest[:-1])
-        if rest[-1] not in 'jJ':
-            raise ValueError()
-
-        return complex(real, coeff)
 
     def _get_vm_state(self) -> object:
         """Lazily allocate a C VM state for C-backed string folds."""

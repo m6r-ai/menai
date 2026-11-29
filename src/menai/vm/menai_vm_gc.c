@@ -41,7 +41,6 @@ gc_mark_value(MenaiValue *val)
     switch (ph->ob_type) {
     case MENAITYPE_INTEGER:
     case MENAITYPE_FLOAT:
-    case MENAITYPE_COMPLEX:
     case MENAITYPE_STRING:
     case MENAITYPE_DICT_ELEMENT:
     case MENAITYPE_SET_ELEMENT:

@@ -214,57 +214,6 @@ class MenaiFloat(MenaiValue):
 
 
 @dataclass(slots=True, unsafe_hash=True)
-class MenaiComplex(MenaiValue):
-    """Represents complex number values."""
-    value: complex
-
-    def to_python(self) -> complex:
-        return self.value
-
-    def type_name(self) -> str:
-        return "complex"
-
-    def describe(self) -> str:
-        r = self.value.real
-        i = self.value.imag
-        def _fmt_float(x: float) -> str:
-            """Format a float component: use integer notation when exact, else full float."""
-            try:
-                as_int = int(x)
-                if x == as_int:
-                    return str(as_int)
-
-            except (ValueError, OverflowError):
-                pass
-
-            return str(x)
-
-        if r == 0.0 and i == 0.0:
-            return "0+0j"
-
-        if r == 0.0:
-            # Pure imaginary: omit the real part entirely
-            return f"{_fmt_float(i)}j"
-
-        # General case: always show both parts with explicit sign on imaginary
-        real_str = _fmt_float(r)
-        if i >= 0.0:
-            imag_str = f"+{_fmt_float(i)}j"
-
-        else:
-            imag_str = f"{_fmt_float(i)}j"
-
-        return f"{real_str}{imag_str}"
-
-    def __eq__(self, other: Any) -> bool:
-        """Compare numeric values."""
-        if not isinstance(other, MenaiComplex):
-            return False
-
-        return self.value == other.value
-
-
-@dataclass(slots=True, unsafe_hash=True)
 class MenaiString(MenaiValue):
     """Represents string values."""
     value: str
@@ -528,9 +477,6 @@ class MenaiDict(MenaiValue):
         if type(key) is MenaiFloat:  # pylint: disable=unidiomatic-typecheck
             return ('flt', key.value)
 
-        if type(key) is MenaiComplex:  # pylint: disable=unidiomatic-typecheck
-            return ('cplx', key.value)
-
         if type(key) is MenaiBoolean:  # pylint: disable=unidiomatic-typecheck
             return ('bool', key.value)
 
@@ -697,7 +643,7 @@ class MenaiStruct(MenaiValue):
         return self.struct_type.tag == other.struct_type.tag and self.fields == other.fields
 
     def __hash__(self) -> int:
-        _hashable_types = {'integer', 'float', 'complex', 'string', 'boolean', 'symbol'}
+        _hashable_types = {'integer', 'float', 'string', 'boolean', 'symbol'}
         if all(f.type_name() in _hashable_types for f in self.fields):
             return hash((self.struct_type.tag, self.fields))
 

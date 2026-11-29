@@ -33,9 +33,6 @@ class TestPatternMatching:
         ('(match #t (#t "true") (#f "false"))', '"true"'),
         ('(match #f (#t "true") (#f "false"))', '"false"'),
         ('(match #t (#f "wrong") (#t "right"))', '"right"'),
-
-        # Complex number literal patterns
-        ('(match 1j (1j "imaginary unit") (_ "other"))', '"imaginary unit"'),
     ])
     def test_literal_pattern_matching(self, menai, expression, expected):
         """Test basic literal pattern matching for all Menai types."""
@@ -142,10 +139,6 @@ class TestPatternMatching:
         # Float type patterns
         ('(match 3.14 ((? float? f) (float-round f)) (_ "not float"))', '3.0'),
         ('(match 42 ((? float? f) (float-round f)) (_ "not float"))', '"not float"'),
-
-        # Complex type patterns
-        ('(match (integer->complex 1 2) ((? complex? c) (complex-real c)) (_ "not complex"))', '1.0'),
-        ('(match 42 ((? complex? c) (complex-real c)) (_ "not complex"))', '"not complex"'),
 
         # String type patterns
         ('(match "hello" ((? string? s) (string-length s)) (_ "not string"))', '5'),

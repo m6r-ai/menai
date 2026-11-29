@@ -405,7 +405,7 @@ class MenaiLexer:
         )
 
     def _handle_number(self) -> None:
-        """Handle number literals (including complex, scientific notation)."""
+        """Handle number literals, including scientific notation."""
         start_line = self._line
         start_col = self._column
 
@@ -730,9 +730,9 @@ class MenaiLexer:
         start: int,
         start_line: int,
         start_col: int
-    ) -> tuple[int | float | complex, int, MenaiTokenType]:
+    ) -> tuple[int | float, int, MenaiTokenType]:
         """
-        Read a number literal (including complex) from the expression.
+        Read a number literal from the expression.
 
         Returns:
             Tuple of (number_value, length_consumed, token_type)
@@ -793,11 +793,20 @@ class MenaiLexer:
 
                     return value, len(complete_token), token_type
 
-        # Check if this is a complex number literal - must have 'j' or 'J' at the end
+        # A trailing 'j' or 'J' is the complex-literal spelling, which the language no
+        # longer has: a complex number is a struct provided by the 'complex' module.
         last_char = complete_token[-1]
         if last_char in ('j', 'J'):
-            complex_value = self._parse_complex_literal(complete_token, start_line, start_col)
-            return complex_value, len(complete_token), MenaiTokenType.COMPLEX
+            raise MenaiTokenError(
+                message=f"Complex literals are not supported: {complete_token}",
+                line=start_line,
+                column=start_col,
+                received=f"Complex literal: {complete_token}",
+                expected="A number literal, or a call that constructs a complex value",
+                suggestion="Import the 'complex' module and construct the value with its type, "
+                    "e.g. ((:: complex complex) 3.0 4.0)",
+                context="Complex numbers are a standard library capability, not a language type"
+            )
 
         # Validate that this token is a valid real number
         try:
@@ -813,7 +822,7 @@ class MenaiLexer:
                 expected="Valid number format",
                 suggestion=f"Fix the number format: {complete_token}",
                 context="Token appears to be a number but contains invalid characters",
-                example="Valid: 1.23, .5, 42, 1e-10, 3+4j. For hex/binary/octal use: #xFF, #b1010, #o755"
+                example="Valid: 1.23, .5, 42, 1e-10. For hex/binary/octal use: #xFF, #b1010, #o755"
             ) from None
 
         # Parse the valid number
@@ -831,84 +840,3 @@ class MenaiLexer:
     def _is_delimiter(self, char: str) -> bool:
         """Check if character is a token delimiter."""
         return char in _DELIMITER_CHARS or char.isspace()
-
-    def _parse_complex_literal(self, token: str, start_line: int, start_col: int) -> complex:
-        """
-        Parse a complex number literal.
-
-        Supported formats:
-        - 4j → 4j
-        - -5j → -5j
-        - 3+4j → (3+4j)
-        - 3-4j → (3-4j)
-        - 1.5e2+3.7e-1j → (150+0.37j)
-
-        Args:
-            token: The complete token string
-            start_line: Line number where token starts
-            start_col: Column number where token starts
-
-        Returns:
-            Complex number value
-
-        Raises:
-            MenaiTokenError: If the complex literal is malformed
-        """
-        token_without_j = token[:-1]
-
-        # Try to find the + or - that separates real and imaginary parts
-        separator_pos = -1
-        i = 0
-        if token and token[0] in '+-':
-            i = 1  # Skip leading sign
-
-        while i < len(token):
-            char = token[i]
-
-            # Check if this is a separator (not part of scientific notation)
-            if char in '+-':
-                # It's a separator if it's not immediately after 'e' or 'E'
-                if i > 0 and token[i-1].lower() != 'e':
-                    separator_pos = i
-                    break
-
-            i += 1
-
-        if separator_pos == -1:
-            # Pure imaginary number (e.g., "4j", "-5j")
-            try:
-                imag_part = float(token_without_j)
-                return complex(0, imag_part)
-
-            except ValueError as e:
-                raise MenaiTokenError(
-                    message=f"Invalid imaginary part: {token_without_j}",
-                    line=start_line,
-                    column=start_col,
-                    received=f"Imaginary part: {token_without_j}",
-                    expected="Valid number format",
-                    example="Valid: 4j, -5j, 1.5e2j",
-                    suggestion="Check the number format before 'j'",
-                    context="The imaginary part must be a valid number"
-                ) from e
-
-        # Complex number with both real and imaginary parts
-        real_part_str = token_without_j[:separator_pos]
-        imag_part_str = token_without_j[separator_pos:]  # Includes the +/- sign
-
-        try:
-            real_part = float(real_part_str) if real_part_str else 0
-            imag_part = float(imag_part_str)
-            return complex(real_part, imag_part)
-
-        except ValueError as e:
-            raise MenaiTokenError(
-                message=f"Invalid complex literal: {token}",
-                line=start_line,
-                column=start_col,
-                received=f"Token: {token}",
-                expected="Valid complex number format",
-                example="Valid: 3+4j, 2-5j, 1.5e2+3.7e-1j",
-                suggestion="Check both real and imaginary parts are valid numbers",
-                context=f"Parse error: {str(e)}"
-            ) from e

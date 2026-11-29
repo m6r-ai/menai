@@ -1632,35 +1632,6 @@ shortest_double(double v, char *buf, size_t bufsz)
 }
 
 /*
- * format_component — write a complex component value into buf.
- *
- * Integer-valued components (finite, within long range, and equal to their
- * floor) are formatted as integers — matching Python's complex str() which
- * produces "1+2j" rather than "1.0+2.0j".  All other finite values use the
- * shortest round-trip representation.  inf and nan are written literally.
- */
-static void
-format_component(double v, char *buf, size_t bufsz)
-{
-    if (isinf(v)) {
-        snprintf(buf, bufsz, "%s", v > 0.0 ? "inf" : "-inf");
-        return;
-    }
-
-    if (isnan(v)) {
-        snprintf(buf, bufsz, "nan");
-        return;
-    }
-
-    if (v >= (double)LONG_MIN && v <= (double)LONG_MAX && v == (double)(long)v) {
-        snprintf(buf, bufsz, "%ld", (long)v);
-        return;
-    }
-
-    shortest_double(v, buf, bufsz);
-}
-
-/*
  * alloc_menai_string_from_float — format a double as a Menai string, matching Python's
  * str(float) output exactly.
  *
@@ -1682,35 +1653,4 @@ alloc_menai_string_from_float(MenaiVMState *vs, double v)
     }
 
     return alloc_menai_string_from_utf8(vs, buf, (ssize_t)strlen(buf));
-}
-
-/*
- * alloc_menai_string_from_complex — format a complex number as a Menai string, matching
- * Python's str(complex).strip('()') output exactly.
- *
- * Returns a new MenaiValue * (MenaiString), or NULL on allocation failure.
- */
-MenaiString *
-alloc_menai_string_from_complex(MenaiVMState *vs, double real, double imag)
-{
-    char rbuf[32];
-    char ibuf[32];
-    char out[128];
-
-    format_component(real, rbuf, sizeof(rbuf));
-    format_component(imag, ibuf, sizeof(ibuf));
-
-    int show_real = !(real == 0.0 && !signbit(real));
-
-    if (show_real) {
-        if (imag >= 0.0 || isnan(imag)) {
-            snprintf(out, sizeof(out), "%s+%sj", rbuf, ibuf);
-        } else {
-            snprintf(out, sizeof(out), "%s%sj", rbuf, ibuf);
-        }
-    } else {
-        snprintf(out, sizeof(out), "%sj", ibuf);
-    }
-
-    return alloc_menai_string_from_utf8(vs, out, (ssize_t)strlen(out));
 }

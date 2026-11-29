@@ -2,7 +2,7 @@
 
 This module tests:
 - Type-specific not-equals predicates (!=?) for all typed equality types:
-    boolean!=?, integer!=?, float!=?, complex!=?, string!=?, list!=?, dict!=?
+    boolean!=?, integer!=?, float!=?, string!=?, list!=?, dict!=?
 - Type-specific ordered comparison predicates for integer, float, and string:
     integer<?, integer>?, integer<=?, integer>=?
     float<?,   float>?,   float<=?,   float>=?
@@ -75,11 +75,6 @@ class TestIntegerNeqP:
             menai.evaluate('(integer!=? 1.0 1)')
         assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
 
-    def test_rejects_complex(self, menai):
-        with pytest.raises(MenaiEvalError) as exc_info:
-            menai.evaluate('(integer!=? 1 1+0j)')
-        assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
     def test_rejects_non_number(self, menai):
         with pytest.raises(MenaiEvalError) as exc_info:
             menai.evaluate('(integer!=? 1 "1")')
@@ -113,46 +108,12 @@ class TestFloatNeqP:
             menai.evaluate('(float!=? 1 1.0)')
         assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
 
-    def test_rejects_complex(self, menai):
-        with pytest.raises(MenaiEvalError) as exc_info:
-            menai.evaluate('(float!=? 1.0 1+0j)')
-        assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
     def test_wrong_arity(self, menai):
         with pytest.raises(MenaiEvalError, match="float!=.*has wrong number of arguments"):
             menai.evaluate('(float!=?)')
 
         with pytest.raises(MenaiEvalError, match="float!=.*has wrong number of arguments"):
             menai.evaluate('(float!=? 1.0)')
-
-
-class TestComplexNeqP:
-    """Tests for complex!=?"""
-
-    def test_unequal_complex(self, menai):
-        assert menai.evaluate('(complex!=? 1+2j 1+3j)') is True
-        assert menai.evaluate('(complex!=? 0+1j 0+0j)') is True
-
-    def test_equal_complex(self, menai):
-        assert menai.evaluate('(complex!=? 1+2j 1+2j)') is False
-        assert menai.evaluate('(complex!=? 0+0j 0+0j)') is False
-
-    def test_rejects_integer(self, menai):
-        with pytest.raises(MenaiEvalError) as exc_info:
-            menai.evaluate('(complex!=? 1+0j 1)')
-        assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
-    def test_rejects_float(self, menai):
-        with pytest.raises(MenaiEvalError) as exc_info:
-            menai.evaluate('(complex!=? 1+0j 1.0)')
-        assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
-    def test_wrong_arity(self, menai):
-        with pytest.raises(MenaiEvalError, match="complex!=.*has wrong number of arguments"):
-            menai.evaluate('(complex!=?)')
-
-        with pytest.raises(MenaiEvalError, match="complex!=.*has wrong number of arguments"):
-            menai.evaluate('(complex!=? 1+2j)')
 
 
 class TestStringNeqP:
@@ -295,12 +256,6 @@ class TestIntegerOrderedComparisons:
                 menai.evaluate(f'({op} 1.0 2)')
             assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
 
-    def test_integer_comparisons_reject_complex(self, menai):
-        for op in ('integer<?', 'integer>?', 'integer<=?', 'integer>=?'):
-            with pytest.raises(MenaiEvalError) as exc_info:
-                menai.evaluate(f'({op} 1 1+0j)')
-            assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
     def test_integer_comparisons_reject_non_number(self, menai):
         for op in ('integer<?', 'integer>?', 'integer<=?', 'integer>=?'):
             with pytest.raises(MenaiEvalError) as exc_info:
@@ -389,12 +344,6 @@ class TestFloatOrderedComparisons:
 
             with pytest.raises(MenaiEvalError) as exc_info:
                 menai.evaluate(f'({op} 1 2.0)')
-            assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
-    def test_float_comparisons_reject_complex(self, menai):
-        for op in ('float<?', 'float>?', 'float<=?', 'float>=?'):
-            with pytest.raises(MenaiEvalError) as exc_info:
-                menai.evaluate(f'({op} 1.0 1+0j)')
             assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
 
     def test_float_comparisons_reject_non_number(self, menai):
@@ -542,13 +491,6 @@ class TestNeqPConsistencyWithEqP:
             eq = menai.evaluate(f'(float=? {a} {b})')
             neq = menai.evaluate(f'(float!=? {a} {b})')
             assert eq != neq, f"float=? and float!=? agree on ({a}, {b})"
-
-    def test_complex_neq_is_negation_of_eq(self, menai):
-        cases = [('1+2j', '1+2j'), ('1+2j', '1+3j')]
-        for a, b in cases:
-            eq = menai.evaluate(f'(complex=? {a} {b})')
-            neq = menai.evaluate(f'(complex!=? {a} {b})')
-            assert eq != neq, f"complex=? and complex!=? agree on ({a}, {b})"
 
     def test_boolean_neq_is_negation_of_eq(self, menai):
         cases = [('#t', '#t'), ('#t', '#f'), ('#f', '#f')]

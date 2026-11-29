@@ -111,7 +111,7 @@ class Menai:
         result = self.vm.execute(code)
         return result
 
-    def evaluate(self, expression: str) -> int | float | complex | str | bool | list | MenaiFunction:
+    def evaluate(self, expression: str) -> int | float | str | bool | list | MenaiFunction:
         """
         Evaluate an Menai expression with comprehensive enhanced error reporting.
 

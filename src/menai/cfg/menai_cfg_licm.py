@@ -167,7 +167,6 @@ from menai.cfg.menai_cfg_optimization_pass import (
 from menai.menai_value import (
     MenaiBoolean,
     MenaiBytes,
-    MenaiComplex,
     MenaiDict,
     MenaiFloat,
     MenaiFunction,
@@ -215,7 +214,6 @@ _VALUE_TYPE_MAP = {
     MenaiBoolean: 'boolean',
     MenaiInteger: 'integer',
     MenaiFloat: 'float',
-    MenaiComplex: 'complex',
     MenaiString: 'string',
     MenaiSymbol: 'symbol',
     MenaiList: 'list',

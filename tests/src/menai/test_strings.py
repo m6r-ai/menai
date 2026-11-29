@@ -545,10 +545,6 @@ class TestStrings:
         ('(string->number " 42 ")', '42'),
         ('(string->number "  3.14  ")', '3.14'),
 
-        # Complex numbers
-        ('(string->number "1+2j")', '1+2j'),
-        ('(string->number "3j")', '3j'),
-
         # Base-prefixed literals are no longer supported — return #none
         ('(string->number "#xff")', '#none'),
         ('(string->number "#b1010")', '#none'),
@@ -631,49 +627,10 @@ class TestStrings:
             f"Expected STRING_TO_FLOAT in bytecode for {expression!r}"
         assert menai.evaluate_and_format(expression) == expected
 
-    @pytest.mark.parametrize("expression,expected", [
-        (_opaque('s "1+2j"', '($string->complex s)'), '1+2j'),
-        (_opaque('s "3j"', '($string->complex s)'), '3j'),
-        (_opaque('s "2.5-0.5j"', '($string->complex s)'), '2.5-0.5j'),
-        (_opaque('s " 1+2j "', '($string->complex s)'), '1+2j'),
-        (_opaque('s "1.5"', '($string->complex s)'), '1.5+0j'),
-        (_opaque('s "hello"', '($string->complex s)'), '#none'),
-        (_opaque('s ""', '($string->complex s)'), '#none'),
-        (_opaque('s "junk+2j"', '($string->complex s)'), '#none'),
-    ])
-    def test_string_to_complex_runtime(self, menai, expression, expected):
-        """Test the $string->complex opcode directly (not constant-folded)."""
-        code = menai.compile(expression)
-        ops = [unpack_instruction(w).opcode for w in code.instructions]
-        assert Opcode.STRING_TO_COMPLEX in ops, \
-            f"Expected STRING_TO_COMPLEX in bytecode for {expression!r}"
-        assert menai.evaluate_and_format(expression) == expected
-
     def test_string_to_float_type_error(self, menai):
         """Test string->float raises on non-string argument (type error, not parse failure)."""
         with pytest.raises(MenaiEvalError):
             menai.evaluate('(string->float 42)')
-
-    @pytest.mark.parametrize("expression,expected", [
-        ('(string->complex "1+2j")', '1+2j'),
-        ('(string->complex "3j")', '3j'),
-        ('(string->complex "2.5-0.5j")', '2.5-0.5j'),
-        ('(string->complex " 1+2j ")', '1+2j'),
-        ('(string->complex "1.5")', '1.5+0j'),
-
-        # Strings that are not complex numbers return #none
-        ('(string->complex "hello")', '#none'),
-        ('(string->complex "")', '#none'),
-        ('(string->complex "junk+2j")', '#none'),
-    ])
-    def test_string_to_complex(self, menai, expression, expected):
-        """Test string->complex conversion."""
-        assert menai.evaluate_and_format(expression) == expected
-
-    def test_string_to_complex_type_error(self, menai):
-        """Test string->complex raises on non-string argument (type error, not parse failure)."""
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate('(string->complex 42)')
 
     def test_string_to_number_type_error(self, menai):
         """Test string->number raises on non-string argument (type error, not parse failure)."""
@@ -693,14 +650,9 @@ class TestStrings:
         ('(integer->string -5)', '"-5"'),
         ('(integer->string 0)', '"0"'),
 
-        # Complex numbers
-        ('(complex->string (float->complex 1.0 2.0))', '"1+2j"'),
-        ('(complex->string 1j)', '"1j"'),
-
         # number->string dispatches on type
         ('(number->string 42)', '"42"'),
         ('(number->string 3.14)', '"3.14"'),
-        ('(number->string (float->complex 1.0 2.0))', '"1+2j"'),
         ('(number->string -5)', '"-5"'),
         ('(number->string 0)', '"0"'),
     ])
@@ -896,10 +848,6 @@ class TestStrings:
         with pytest.raises(MenaiEvalError):
             menai.evaluate('(float->string "hello")')
 
-        # complex->string requires number
-        with pytest.raises(MenaiEvalError):
-            menai.evaluate('(complex->string "hello")')
-
         # string->list requires string
         with pytest.raises(MenaiEvalError):
             menai.evaluate('(string->list 42)')
@@ -960,10 +908,10 @@ class TestStrings:
             result = menai.evaluate_and_format(round_trip)
             assert result == menai.evaluate_and_format(string_expr)
 
-    def test_complex_string_operations(self, menai, helpers):
-        """Test complex combinations of string operations."""
+    def test_combined_string_operations(self, menai, helpers):
+        """Test combinations of string operations."""
         # Split, process, and rejoin
-        complex_expr = '''
+        split_expr = '''
         (list->string
           (map (lambda (s) (string-upcase s))
                (string->list "hello,world,test" ","))

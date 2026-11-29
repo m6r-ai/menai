@@ -6,6 +6,7 @@
       (assert-equal (:: t assert-equal))
       (expect-pass (:: t expect-pass))
       (expect-fail (:: t expect-fail))
+      (pair (struct (x y)))
 
       ; #none encodes to null.
       (test-scalar-null
@@ -162,10 +163,10 @@
        (lambda ()
          (encode (set 1 2 3))))
 
-      ; A complex value has no JSON representation.
-      (test-rejects-complex
+      ; A struct has no JSON representation.
+      (test-rejects-struct
        (lambda ()
-         (encode (float->complex 1.0 2.0))))
+         (encode (pair 1 2))))
 
       ; A dict with a non-string key is rejected.
       (test-rejects-non-string-key
@@ -223,7 +224,7 @@
              (expect-fail "symbol has no JSON representation" test-rejects-symbol "no JSON representation")
              (expect-fail "vector has no JSON representation" test-rejects-vector "no JSON representation")
              (expect-fail "set has no JSON representation" test-rejects-set "no JSON representation")
-             (expect-fail "complex has no JSON representation" test-rejects-complex "no JSON representation")
+             (expect-fail "struct has no JSON representation" test-rejects-struct "no JSON representation")
              (expect-fail "non-string dict key" test-rejects-non-string-key "expects a string"))))))
 
   (export tests))

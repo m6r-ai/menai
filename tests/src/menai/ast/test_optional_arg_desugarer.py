@@ -5,9 +5,7 @@ the full argument count.  The desugarer synthesises the missing default so the
 $-prefixed opcode call is always fully saturated:
 
   Constant defaults (1-arg min, 2-arg opcode):
-    (integer->complex n)   → ($integer->complex n 0)
     (integer->string  n)   → ($integer->string  n 10)
-    (float->complex   x)   → ($float->complex   x 0.0)
     (string->integer  s)   → ($string->integer  s 10)
     (string->list     s)   → ($string->list     s "")
     (list->string     l)   → ($list->string     l "")
@@ -133,26 +131,6 @@ class TestRangeDesugarerStructure:
         assert step_node.column >= 0
 
 
-class TestIntegerToComplexDesugarerStructure:
-    """Verify the AST shape produced for integer->complex calls."""
-
-    def test_one_arg_becomes_dollar_form_with_zero_imag(self):
-        """(integer->complex n) → ($integer->complex n 0)"""
-        result = desugar('(integer->complex 3)')
-        assert op_name(result) == '$integer->complex'
-        assert len(result.elements) == 3
-        assert isinstance(result.elements[2], MenaiASTInteger)
-        assert result.elements[2].value == 0
-
-    def test_two_arg_passes_through(self):
-        """(integer->complex n imag) → ($integer->complex n imag)"""
-        result = desugar('(integer->complex 3 4)')
-        assert op_name(result) == '$integer->complex'
-        assert len(result.elements) == 3
-        assert isinstance(result.elements[2], MenaiASTInteger)
-        assert result.elements[2].value == 4
-
-
 class TestIntegerToStringDesugarerStructure:
     """Verify the AST shape produced for integer->string calls."""
 
@@ -171,26 +149,6 @@ class TestIntegerToStringDesugarerStructure:
         assert len(result.elements) == 3
         assert isinstance(result.elements[2], MenaiASTInteger)
         assert result.elements[2].value == 16
-
-
-class TestFloatToComplexDesugarerStructure:
-    """Verify the AST shape produced for float->complex calls."""
-
-    def test_one_arg_becomes_dollar_form_with_zero_imag(self):
-        """(float->complex x) → ($float->complex x 0.0)"""
-        result = desugar('(float->complex 1.5)')
-        assert op_name(result) == '$float->complex'
-        assert len(result.elements) == 3
-        assert isinstance(result.elements[2], MenaiASTFloat)
-        assert result.elements[2].value == 0.0
-
-    def test_two_arg_passes_through(self):
-        """(float->complex x y) → ($float->complex x y)"""
-        result = desugar('(float->complex 1.5 2.5)')
-        assert op_name(result) == '$float->complex'
-        assert len(result.elements) == 3
-        assert isinstance(result.elements[2], MenaiASTFloat)
-        assert result.elements[2].value == 2.5
 
 
 class TestStringToIntegerDesugarerStructure:
@@ -394,18 +352,6 @@ class TestRangeEval:
         assert menai.evaluate('(list-length (range 0 10))') == 10
 
 
-class TestIntegerToComplexEval:
-    """integer->complex evaluated end-to-end."""
-
-    def test_one_arg_real_only(self, menai):
-        result = menai.evaluate_and_format('(integer->complex 3)')
-        assert result == '3+0j'
-
-    def test_two_arg_real_and_imag(self, menai):
-        result = menai.evaluate_and_format('(integer->complex 3 4)')
-        assert result == '3+4j'
-
-
 class TestIntegerToStringEval:
     """integer->string evaluated end-to-end."""
 
@@ -417,18 +363,6 @@ class TestIntegerToStringEval:
 
     def test_two_arg_binary(self, menai):
         assert menai.evaluate('(integer->string 10 2)') == '1010'
-
-
-class TestFloatToComplexEval:
-    """float->complex evaluated end-to-end."""
-
-    def test_one_arg_real_only(self, menai):
-        result = menai.evaluate_and_format('(float->complex 1.5)')
-        assert result == '1.5+0j'
-
-    def test_two_arg_real_and_imag(self, menai):
-        result = menai.evaluate_and_format('(float->complex 1.5 2.5)')
-        assert result == '1.5+2.5j'
 
 
 class TestStringToIntegerEval:
@@ -542,16 +476,6 @@ class TestRangeErrors:
     def test_zero_step_raises(self, menai):
         with pytest.raises(MenaiEvalError, match="[Ss]tep cannot be zero"):
             menai.evaluate('(range 0 10 0)')
-
-
-class TestIntegerToComplexErrors:
-    def test_too_few_args_rejected(self, menai):
-        with pytest.raises(MenaiEvalError, match="wrong number of arguments"):
-            menai.evaluate('(integer->complex)')
-
-    def test_too_many_args_rejected(self, menai):
-        with pytest.raises(MenaiEvalError, match="wrong number of arguments"):
-            menai.evaluate('(integer->complex 1 2 3)')
 
 
 class TestIntegerToStringErrors:

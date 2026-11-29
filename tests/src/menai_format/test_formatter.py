@@ -573,7 +573,7 @@ class TestLiteralPreservation:
 
     @pytest.mark.parametrize('literal', [
         '#xffffffff', '#o755', '#b1010', '#d42',
-        '3.140', '43.0e9', '1e10', '0.5', '1+2j',
+        '3.140', '43.0e9', '1e10', '0.5',
         '#t', '#f', '#none',
     ])
     def test_literal_text_preserved(self, literal):

@@ -296,7 +296,7 @@ carries the alternatives that were rejected.
   See [ADR-0073](docs/adr/0073-uniform-element-access-verbs.md), which supersedes
   [ADR-0037](docs/adr/0037-collection-access-verbs.md) and
   [ADR-0072](docs/adr/0072-bytes-element-access-verbs.md).
-- **Strict numeric typing.** No implicit coercion between `integer`, `float` and `complex`;
+- **Strict numeric typing.** No implicit coercion between `integer` and `float`;
   every arithmetic operator is type-specific.
   See [ADR-0004](docs/adr/0004-strict-numeric-typing.md).
 - **Slices raise.** All four slice operations raise on a negative, out-of-range or

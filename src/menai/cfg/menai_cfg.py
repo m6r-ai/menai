@@ -50,7 +50,7 @@ class MenaiCFGConstInstr:
     """
     %result = <literal value>
 
-    Covers all constant types: integer, float, complex, string, boolean,
+    Covers all constant types: integer, float, string, boolean,
     none, empty list, and quoted values.
     """
     result: MenaiCFGValue
@@ -95,7 +95,7 @@ class MenaiCFGBuiltinInstr:
     The VM codegen maps `op` to the corresponding Opcode.
 
     Also covers the variadic BUILD_OPS ('list', 'dict') and the special-cased
-    builtins with optional arguments ('range', 'integer->complex', etc.).
+    builtins with optional arguments ('range', 'dict-get', etc.).
     """
     result: MenaiCFGValue
     op: str

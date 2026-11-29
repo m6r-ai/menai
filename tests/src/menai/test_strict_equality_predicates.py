@@ -2,7 +2,7 @@
 
 This module tests the strict equality predicates that require all arguments
 to be of a specific type and raise errors on type mismatches:
-- integer=?, float=?, complex=?
+- integer=?, float=?
 - string=? (already existed, but tested here for completeness)
 - boolean=?, list=?, dict=?
 """
@@ -39,12 +39,6 @@ class TestStrictEqualityPredicates:
 
         # 3-arg: bad type in second pair, first pair is false → short-circuits → no error.
         assert menai.evaluate('(integer=? 1 2 3.0)') is False
-
-    def test_integer_eq_rejects_complex(self, menai):
-        """Test integer=? raises error on complex arguments."""
-        with pytest.raises(MenaiEvalError) as exc_info:
-            menai.evaluate('(integer=? 1 1+0j)')
-        assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
 
     def test_integer_eq_rejects_non_numbers(self, menai):
         """Test integer=? raises error on non-numeric arguments."""
@@ -85,12 +79,6 @@ class TestStrictEqualityPredicates:
         assert menai.evaluate('(float=? 1.0 2.0 3)') is False
 
 
-    def test_float_eq_rejects_complex(self, menai):
-        """Test float=? raises error on complex arguments."""
-        with pytest.raises(MenaiEvalError) as exc_info:
-            menai.evaluate('(float=? 1.0 1+0j)')
-        assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
     def test_float_eq_requires_minimum_args(self, menai):
         """Test float=? requires at least 2 arguments."""
         with pytest.raises(MenaiEvalError, match="float=.*has wrong number of arguments"):
@@ -98,35 +86,6 @@ class TestStrictEqualityPredicates:
 
         with pytest.raises(MenaiEvalError, match="float=.*has wrong number of arguments"):
             menai.evaluate('(float=? 42.0)')
-
-    # ========== complex=? tests ==========
-
-    def test_complex_eq_with_complex(self, menai):
-        """Test complex=? with complex arguments."""
-        assert menai.evaluate('(complex=? 1+2j 1+2j)') is True
-        assert menai.evaluate('(complex=? 1+2j 1+3j)') is False
-        assert menai.evaluate('(complex=? 1j 1j 1j)') is True
-        assert menai.evaluate('(complex=? 0+0j 0+0j)') is True
-
-    def test_complex_eq_rejects_integers(self, menai):
-        """Test complex=? raises error on integer arguments."""
-        with pytest.raises(MenaiEvalError) as exc_info:
-            menai.evaluate('(complex=? 1+0j 1)')
-        assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
-    def test_complex_eq_rejects_floats(self, menai):
-        """Test complex=? raises error on float arguments."""
-        with pytest.raises(MenaiEvalError) as exc_info:
-            menai.evaluate('(complex=? 1+0j 1.0)')
-        assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
-    def test_complex_eq_requires_minimum_args(self, menai):
-        """Test complex=? requires at least 2 arguments."""
-        with pytest.raises(MenaiEvalError, match="complex=.*has wrong number of arguments"):
-            menai.evaluate('(complex=?)')
-
-        with pytest.raises(MenaiEvalError, match="complex=.*has wrong number of arguments"):
-            menai.evaluate('(complex=? 1+0j)')
 
     # ========== string=? tests ==========
 
@@ -306,7 +265,6 @@ class TestStrictEqualityPredicates:
         """Test all strict predicates work with more than 2 arguments."""
         assert menai.evaluate('(integer=? 1 1 1 1)') is True
         assert menai.evaluate('(float=? 1.0 1.0 1.0)') is True
-        assert menai.evaluate('(complex=? 1j 1j 1j)') is True
         assert menai.evaluate('(string=? "a" "a" "a" "a")') is True
         assert menai.evaluate('(boolean=? #t #t #t)') is True
         assert menai.evaluate('(list=? (list) (list) (list))') is True

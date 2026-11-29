@@ -39,42 +39,6 @@ class TestComparisonEdgeCases:
         result = menai.evaluate('(string!=? "a" "b" "a")')
         assert result is True
 
-    def test_comparison_operators_complex_rejection(self, menai):
-        """Test that typed ordered comparison operators reject complex numbers."""
-        complex_expressions = [
-            "(integer->complex 1 2)",
-            "1j",
-            "(complex+ (float->complex 1.0 0.0) 1j)",
-            "(complex* (float->complex 2.0 0.0) 1j)"
-        ]
-
-        integer_ops = ["integer<?", "integer>?", "integer<=?", "integer>=?"]
-        float_ops   = ["float<?",   "float>?",   "float<=?",   "float>=?"]
-
-        for op in integer_ops:
-            for complex_expr in complex_expressions:
-                with pytest.raises(MenaiEvalError) as exc_info:
-                    menai.evaluate(f"({op} {complex_expr} 5)")
-
-                assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
-                with pytest.raises(MenaiEvalError) as exc_info:
-                    menai.evaluate(f"({op} 5 {complex_expr})")
-
-                assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
-        for op in float_ops:
-            for complex_expr in complex_expressions:
-                with pytest.raises(MenaiEvalError) as exc_info:
-                    menai.evaluate(f"({op} {complex_expr} 1.0)")
-
-                assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
-                with pytest.raises(MenaiEvalError) as exc_info:
-                    menai.evaluate(f"({op} 1.0 {complex_expr})")
-
-                assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
     def test_comparison_operators_type_errors(self, menai):
         """Test that typed ordered comparison operators reject wrong types."""
         # integer ops reject floats, strings, and booleans

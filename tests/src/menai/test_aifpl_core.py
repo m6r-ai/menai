@@ -92,10 +92,6 @@ class TestMenaiCore:
         result = menai.evaluate("e")
         assert abs(result - 2.71828182) < 1e-6
 
-        # Test imaginary unit
-        result = menai.evaluate("1j")
-        assert result == 1j
-
         # Test boolean constants
         assert menai.evaluate("#t") is True
         assert menai.evaluate("#f") is False
@@ -145,7 +141,6 @@ class TestMenaiCore:
     @pytest.mark.parametrize("expression,expected_type", [
         ("42", int),
         ("3.14", float),
-        ("(integer->complex 1 2)", complex),
         ('"hello"', str),
         ("#t", bool),
         ("#f", bool),

@@ -12,13 +12,13 @@ from menai.menai_error import (
 
 # AST types
 from menai.ast.menai_ast import (
-    MenaiASTNode, MenaiASTInteger, MenaiASTFloat, MenaiASTComplex,
+    MenaiASTNode, MenaiASTInteger, MenaiASTFloat,
     MenaiASTString, MenaiASTBoolean, MenaiASTSymbol, MenaiASTList, MenaiASTStruct
 )
 
 # Value types
 from menai.menai_value import (
-    MenaiValue, MenaiInteger, MenaiFloat, MenaiComplex,
+    MenaiValue, MenaiInteger, MenaiFloat,
     MenaiString, MenaiBoolean, MenaiSymbol, MenaiBytes, MenaiList, MenaiDict, MenaiFunction,
     MenaiSet, MenaiStructType, MenaiStruct, MenaiVector,
 )
@@ -49,11 +49,11 @@ __all__ = [
     "MenaiEvalError", "MenaiCancelledException", "MenaiInternalError",
 
     # AST node types
-    "MenaiASTNode", "MenaiASTInteger", "MenaiASTFloat", "MenaiASTComplex",
+    "MenaiASTNode", "MenaiASTInteger", "MenaiASTFloat",
     "MenaiASTString", "MenaiASTBoolean", "MenaiASTSymbol", "MenaiASTList", "MenaiASTStruct",
 
     # Value types
-    "MenaiValue", "MenaiInteger", "MenaiFloat", "MenaiComplex",
+    "MenaiValue", "MenaiInteger", "MenaiFloat",
     "MenaiString", "MenaiBoolean", "MenaiSymbol", "MenaiBytes", "MenaiList", "MenaiDict", "MenaiFunction",
     "MenaiSet", "MenaiStructType", "MenaiStruct", "MenaiVector",
 

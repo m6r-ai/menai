@@ -216,9 +216,6 @@ class TestConditionals:
         ('(list=? (list 1 2) (list 2 1))', '#f'),
         ('(list=? (list) (list))', '#t'),
 
-        # Complex number equality
-        ('(complex=? (integer->complex 1 2) (integer->complex 1 2))', '#t'),
-        ('(complex=? (integer->complex 1 2) (integer->complex 2 1))', '#f'),
     ])
     def test_equality_comparison(self, menai, expression, expected):
         """Test equality comparison operator."""

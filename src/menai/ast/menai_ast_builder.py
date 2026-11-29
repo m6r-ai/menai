@@ -8,7 +8,7 @@ from menai.ast.menai_paren_diagnostic import (
     ParenDiagnosis, diagnose_parens, format_depth_table,
 )
 from menai.ast.menai_ast import (
-    MenaiASTNode, MenaiASTInteger, MenaiASTFloat, MenaiASTComplex, MenaiASTString,
+    MenaiASTNode, MenaiASTInteger, MenaiASTFloat, MenaiASTString,
     MenaiASTBoolean, MenaiASTNone, MenaiASTSymbol, MenaiASTList
 )
 
@@ -280,10 +280,6 @@ class MenaiASTBuilder:
         if token.type == MenaiTokenType.FLOAT:
             self._advance()
             return MenaiASTFloat(token.value, line=token.line, column=token.column, source_file=self.source_file)
-
-        if token.type == MenaiTokenType.COMPLEX:
-            self._advance()
-            return MenaiASTComplex(token.value, line=token.line, column=token.column, source_file=self.source_file)
 
         if token.type == MenaiTokenType.QUOTE:
             return self._parse_quoted_expression()

@@ -61,7 +61,7 @@ programmatically.
 
 ### Strict numeric typing
 
-There is no implicit coercion between `integer`, `float`, and `complex`. All
+There is no implicit coercion between `integer` and `float`. All
 arithmetic operators are type-specific (e.g. `integer+`, `float*`). This prevents
 a class of bugs that arise from silent coercion and makes the type system more
 predictable for both AIs and humans.

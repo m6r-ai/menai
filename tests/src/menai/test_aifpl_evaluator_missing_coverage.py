@@ -98,12 +98,6 @@ class TestEvaluatorMissingCoverage:
             menai.evaluate("(range 1.5 5)")
         assert "type mismatch" in str(exc_info.value)
 
-    def test_range_complex_arguments(self, menai):
-        """Test range with complex number arguments."""
-        with pytest.raises(MenaiEvalError) as exc_info:
-            menai.evaluate("(range (integer->complex 1 2) 5)")
-        assert "type mismatch" in str(exc_info.value)
-
     # ========== Builtin Function Display Tests ==========
 
     def test_builtin_function_formatting(self, menai):
@@ -243,7 +237,7 @@ class TestEvaluatorMissingCoverage:
         result2 = menai.evaluate("((lambda (x) (integer* x 2)) 5)")
         assert result2 == 10
 
-    # ========== Complex Integration Tests ==========
+    # ========== Integration Tests ==========
 
     def test_deeply_nested_tail_calls(self, menai):
         """Test deeply nested expressions that use tail call optimization."""

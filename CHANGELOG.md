@@ -2,6 +2,15 @@
 
 ## v0.13.0 (2026-xx-xx)
 
+Breaking changes:
+
+- Complex numbers are no longer a language type.  There is no complex value, no
+  dedicated arithmetic and no `3+4j` literal — a trailing `j` now raises a
+  compile-time error that points at the standard library as the place to construct
+  one.  The numeric types are `integer` and `float`: `number->string` and
+  `string->number` handle those two only, and `string->number` returns `#none` for
+  `"1+2j"`.  See ADR-0074.
+
 New features:
 
 - `jpeg-encode` writes a pixel dict as a baseline sequential JPEG file, so

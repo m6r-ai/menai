@@ -33,7 +33,6 @@ from menai.menai_error import MenaiCodegenError
 from menai.menai_value import (
     MenaiBytes,
     MenaiBoolean,
-    MenaiComplex,
     MenaiDict,
     MenaiFloat,
     MenaiFunction,
@@ -103,7 +102,6 @@ _GUARD_OPCODES: dict[str, Opcode] = {
     'boolean': Opcode.ASSERT_BOOLEAN,
     'integer': Opcode.ASSERT_INTEGER,
     'float': Opcode.ASSERT_FLOAT,
-    'complex': Opcode.ASSERT_COMPLEX,
     'string': Opcode.ASSERT_STRING,
     'symbol': Opcode.ASSERT_SYMBOL,
     'list': Opcode.ASSERT_LIST,
@@ -207,7 +205,7 @@ class _EmitContext:
 
     def add_constant(self, value: MenaiValue) -> int:
         """Add value to the constant pool if not already present, and return its index."""
-        if isinstance(value, (MenaiInteger, MenaiFloat, MenaiComplex, MenaiBoolean, MenaiString, MenaiBytes)):
+        if isinstance(value, (MenaiInteger, MenaiFloat, MenaiBoolean, MenaiString, MenaiBytes)):
             key: tuple = (type(value).__name__, value.value)
 
         elif isinstance(value, MenaiStructType):

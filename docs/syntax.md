@@ -19,7 +19,6 @@ An atom is a single value that is not a list. Menai has the following atom types
 |------|---------|------|
 | Integer | `42`, `#xff`, `#o755`, `#b1010` | `integer` |
 | Float | `3.14`, `1.0e10`, `-9.28` | `float` |
-| Complex | `3+4j`, `5j`, `1j` | `complex` |
 | String | `"hello"`, `"with\nnewline"` | `string` |
 | Boolean | `#t`, `#f` | `boolean` |
 | None | `#none` | `none` |

@@ -25,10 +25,6 @@ menai_value_free(MenaiVMState *vs, MenaiValue *v)
         menai_bytes_final(vs, (MenaiBytes *)v);
         break;
 
-    case MENAITYPE_COMPLEX:
-        menai_complex_final(vs, (MenaiComplex *)v);
-        break;
-
     case MENAITYPE_DICT:
         menai_dict_final(vs, (MenaiDict *)v);
         break;

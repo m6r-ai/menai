@@ -1,20 +1,17 @@
-"""Tests for float-expn and complex-expn prelude lambdas.
+"""Tests for the float-expn prelude lambda.
 
-The underlying opcodes (FLOAT_EXPN, COMPLEX_EXPN) work correctly for direct
+The underlying opcode (FLOAT_EXPN) works correctly for direct
 2-argument calls, which are inlined by the codegen.  The prelude lambdas are
 exercised when:
 
   1. The function is passed as a first-class value (e.g. to apply/map/fold).
   2. The function is called with more than 2 arguments (variadic fold path).
 
-A naming bug in the prelude source caused the lambdas to be registered under
-'float-expt' / 'complex-expt' instead of 'float-expn' / 'complex-expn',
-making the variadic/first-class paths fail at runtime.  These tests pin the
-correct behaviour so the bug is visible before the fix and passes after it.
+A naming bug in the prelude source caused the lambda to be registered under
+'float-expt' instead of 'float-expn', making the variadic/first-class paths
+fail at runtime.  These tests pin the correct behaviour so the bug is visible
+before the fix and passes after it.
 """
-
-import cmath
-import math
 
 import pytest
 
@@ -82,60 +79,3 @@ class TestFloatExpnPrelude:
         assert result == pytest.approx(64.0)
 
 
-class TestComplexExpnPrelude:
-    """Tests for complex-expn that exercise the prelude lambda path."""
-
-    # ------------------------------------------------------------------
-    # Direct 2-arg calls — baseline / regression guard.
-    # ------------------------------------------------------------------
-
-    def test_direct_two_arg_basic(self, menai):
-        """Direct 2-arg call: uses opcode inline, not the prelude lambda."""
-        result = menai.evaluate("(complex-expn 2+0j 10+0j)")
-        assert abs(result - 1024 + 0j) < 1e-9
-
-    def test_direct_two_arg_imaginary_exponent(self, menai):
-        """e^(i*pi) ≈ -1 (Euler's identity via complex-expn)."""
-        # complex-expn base exponent: base^exponent  →  e^(i*pi)
-        # (complex-expn (float->complex e 0.0) (float->complex 0.0 pi))
-        result = menai.evaluate(
-            "(complex-expn (float->complex e 0.0) (float->complex 0.0 pi))"
-        )
-        expected = cmath.exp(1j * math.pi)
-        assert abs(result - expected) < 1e-9
-
-    # ------------------------------------------------------------------
-    # First-class / apply path — exercises the prelude lambda.
-    # These fail before the fix.
-    # ------------------------------------------------------------------
-
-    def test_apply_complex_expn(self, menai):
-        """complex-expn passed to apply: goes through the prelude lambda."""
-        result = menai.evaluate("(apply complex-expn (list 2+0j 8+0j))")
-        assert abs(result - 256 + 0j) < 1e-9
-
-    def test_map_with_complex_expn(self, menai):
-        """complex-expn used as a first-class value inside map (partial via lambda)."""
-        # Square each element: map (lambda (z) (complex-expn z 2+0j)) over list
-        result = menai.evaluate(
-            "(map-list (lambda (z) (complex-expn z 2+0j)) (list 1+0j 2+0j 3+0j))"
-        )
-        assert len(result) == 3
-        assert abs(result[0] - 1 + 0j) < 1e-9
-        assert abs(result[1] - 4 + 0j) < 1e-9
-        assert abs(result[2] - 9 + 0j) < 1e-9
-
-    def test_function_predicate_on_complex_expn(self, menai):
-        """complex-expn is a function? — verifies it resolves as a first-class value."""
-        result = menai.evaluate("(function? complex-expn)")
-        assert result is True
-
-    def test_function_min_arity_complex_expn(self, menai):
-        """complex-expn is a variadic prelude lambda: min arity is 0 (lambda (. args) ...)."""
-        result = menai.evaluate("(function-min-arity complex-expn)")
-        assert result == 0
-
-    def test_variadic_three_args(self, menai):
-        """complex-expn with 3 args folds left: ((2+0j ^ 3+0j) ^ 2+0j) = 64+0j."""
-        result = menai.evaluate("(complex-expn 2+0j 3+0j 2+0j)")
-        assert abs(result - (64 + 0j)) < 1e-9

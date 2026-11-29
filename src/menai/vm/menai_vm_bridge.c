@@ -157,7 +157,6 @@ static PyTypeObject *Slow_NoneType = NULL;
 static PyTypeObject *Slow_BooleanType = NULL;
 static PyTypeObject *Slow_IntegerType = NULL;
 static PyTypeObject *Slow_FloatType = NULL;
-static PyTypeObject *Slow_ComplexType = NULL;
 static PyTypeObject *Slow_StringType = NULL;
 static PyTypeObject *Slow_SymbolType = NULL;
 static PyTypeObject *Slow_ListType = NULL;
@@ -780,20 +779,6 @@ slow_float_to_fast(MenaiVMState *vs, PyObject *src)
 }
 
 static inline MenaiValue *
-slow_complex_to_fast(MenaiVMState *vs, PyObject *src)
-{
-    PyObject *v = PyObject_GetAttrString(src, "value");
-    if (!v) {
-        return NULL;
-    }
-
-    double real = PyComplex_RealAsDouble(v);
-    double imag = PyComplex_ImagAsDouble(v);
-    Py_DECREF(v);
-    return (MenaiValue *)alloc_menai_complex(vs, real, imag);
-}
-
-static inline MenaiValue *
 slow_string_to_fast(MenaiVMState *vs, PyObject *src)
 {
     PyObject *v = PyObject_GetAttrString(src, "value");
@@ -1411,10 +1396,6 @@ slow_value_to_menai_value(MenaiVMState *vs, PyObject *src, ConversionContext *ct
         return slow_float_to_fast(vs, src);
     }
 
-    if (t == Slow_ComplexType) {
-        return slow_complex_to_fast(vs, src);
-    }
-
     if (t == Slow_StringType) {
         return slow_string_to_fast(vs, src);
     }
@@ -1551,20 +1532,6 @@ fast_float_to_slow(MenaiVMState *vs, MenaiValue *val)
 
     PyObject *result = PyObject_CallOneArg((PyObject *)Slow_FloatType, py_float);
     Py_DECREF(py_float);
-    return result;
-}
-
-static inline PyObject *
-fast_complex_to_slow(MenaiVMState *vs, MenaiValue *val)
-{
-    MenaiComplex *c = (MenaiComplex *)val;
-    PyObject *py_complex = PyComplex_FromDoubles(c->real, c->imag);
-    if (!py_complex) {
-        return NULL;
-    }
-
-    PyObject *result = PyObject_CallOneArg((PyObject *)Slow_ComplexType, py_complex);
-    Py_DECREF(py_complex);
     return result;
 }
 
@@ -1946,10 +1913,6 @@ menai_value_to_slow_value(MenaiVMState *vs, MenaiValue *val)
 
     if (t == MENAITYPE_FLOAT) {
         return fast_float_to_slow(vs, val);
-    }
-
-    if (t == MENAITYPE_COMPLEX) {
-        return fast_complex_to_slow(vs, val);
     }
 
     if (t == MENAITYPE_STRING) {
@@ -2422,13 +2385,6 @@ menai_vm_bridge_init(void)
     }
 
     Slow_FloatType = (PyTypeObject *)float_type;
-
-    PyObject *complex_type = PyObject_GetAttrString(slow_mod, "MenaiComplex");
-    if (!complex_type) {
-        goto fail;
-    }
-
-    Slow_ComplexType = (PyTypeObject *)complex_type;
 
     PyObject *string_type = PyObject_GetAttrString(slow_mod, "MenaiString");
     if (!string_type) {

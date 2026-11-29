@@ -145,7 +145,6 @@ from menai.cfg.menai_cfg_optimization_pass import (
 from menai.menai_value import (
     MenaiBoolean,
     MenaiBytes,
-    MenaiComplex,
     MenaiDict,
     MenaiFloat,
     MenaiFunction,
@@ -678,7 +677,6 @@ _TYPE_PREDICATES: dict[str, tuple[type[MenaiValue], ...]] = {
     'boolean?': (MenaiBoolean,),
     'integer?': (MenaiInteger,),
     'float?': (MenaiFloat,),
-    'complex?': (MenaiComplex,),
     'string?': (MenaiString,),
     'bytes?': (MenaiBytes,),
     'list?': (MenaiList,),

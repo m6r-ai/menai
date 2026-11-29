@@ -3,7 +3,7 @@ Type signatures for Menai builtin operations.
 
 Each entry maps a builtin name (as it appears in the builtin registry) to a
 tuple of (arg_types, result_type), where types are represented as strings
-matching the Menai type names: 'integer', 'float', 'complex', 'string',
+matching the Menai type names: 'integer', 'float', 'string',
 'boolean', 'symbol', 'list', 'dict', 'set', 'function', 'bytes', 'none',
 'struct', 'structtype'.
 
@@ -75,7 +75,6 @@ BUILTIN_TYPE_SIGNATURES: dict[str, TypeSignature] = {
     'integer-gcd': (['integer', 'integer'], 'integer'),
     'integer-lcm': (['integer', 'integer'], 'integer'),
     'integer->float': (['integer'], 'float'),
-    'integer->complex': (['integer', 'integer'], 'complex'),
     'integer->string': (['integer', 'integer'], 'string'),
     'integer-codepoint->string': (['integer'], 'string'),
 
@@ -106,7 +105,6 @@ BUILTIN_TYPE_SIGNATURES: dict[str, TypeSignature] = {
     'float-sqrt': (['float'], 'float'),
     'float-abs': (['float'], 'float'),
     'float->integer': (['float'], 'integer'),
-    'float->complex': (['float', 'float'], 'complex'),
     'float->string': (['float'], 'string'),
     'float-floor': (['float'], 'float'),
     'float-ceil': (['float'], 'float'),
@@ -134,29 +132,6 @@ BUILTIN_TYPE_SIGNATURES: dict[str, TypeSignature] = {
     'float-frexp': (['float'], 'list'),
     'float-ldexp': (['float', 'integer'], 'float'),
 
-    # Complex operations
-    'complex?': (['any'], 'boolean'),
-    'complex=?': (['complex', 'complex'], 'boolean'),
-    'complex!=?': (['complex', 'complex'], 'boolean'),
-    'complex-real': (['complex'], 'float'),
-    'complex-imag': (['complex'], 'float'),
-    'complex-abs': (['complex'], 'float'),
-    'complex+': (['complex', 'complex'], 'complex'),
-    'complex-': (['complex', 'complex'], 'complex'),
-    'complex*': (['complex', 'complex'], 'complex'),
-    'complex/': (['complex', 'complex'], 'complex'),
-    'complex-neg': (['complex'], 'complex'),
-    'complex-exp': (['complex'], 'complex'),
-    'complex-expn': (['complex', 'complex'], 'complex'),
-    'complex-log': (['complex'], 'complex'),
-    'complex-log10': (['complex'], 'complex'),
-    'complex-logn': (['complex', 'complex'], 'complex'),
-    'complex-sin': (['complex'], 'complex'),
-    'complex-cos': (['complex'], 'complex'),
-    'complex-tan': (['complex'], 'complex'),
-    'complex-sqrt': (['complex'], 'complex'),
-    'complex->string': (['complex'], 'string'),
-
     # String operations
     'string?': (['any'], 'boolean'),
     'string=?': (['string', 'string'], 'boolean'),
@@ -173,7 +148,6 @@ BUILTIN_TYPE_SIGNATURES: dict[str, TypeSignature] = {
     'string-trim-right': (['string'], 'string'),
     'string->integer': (['string', 'integer'], None),
     'string->float': (['string'], None),
-    'string->complex': (['string'], None),
     'string->list': (['string', 'string'], 'list'),
     'string-nth': (['string', 'integer'], 'string'),
     'string-index': (['string', 'string'], None),
@@ -387,7 +361,6 @@ TYPE_PREDICATES: dict[str, str] = {
     'boolean?': 'boolean',
     'integer?': 'integer',
     'float?': 'float',
-    'complex?': 'complex',
     'string?': 'string',
     'bytes?': 'bytes',
     'list?': 'list',

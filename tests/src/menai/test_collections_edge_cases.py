@@ -639,13 +639,6 @@ class TestMenaiCollectionEdgeCases:
         with pytest.raises(MenaiEvalError, match="wrong number of arguments"):
             menai.evaluate("(float? 1.0 2.0)")
 
-        # complex? requires exactly 1 argument
-        with pytest.raises(MenaiEvalError, match="wrong number of arguments"):
-            menai.evaluate("(complex?)")
-
-        with pytest.raises(MenaiEvalError, match="wrong number of arguments"):
-            menai.evaluate("(complex? (+ 1 1j) (+ 2 1j))")
-
         # string? requires exactly 1 argument
         with pytest.raises(MenaiEvalError, match="wrong number of arguments"):
             menai.evaluate("(string?)")

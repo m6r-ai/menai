@@ -50,9 +50,6 @@ menai_value_hash(MenaiValue *val)
     case MENAITYPE_BYTES:
         return menai_bytes_hash((MenaiBytes *)val);
 
-    case MENAITYPE_COMPLEX:
-        return menai_complex_hash((MenaiComplex *)val);
-
     case MENAITYPE_ENUM:
         return menai_enum_hash((MenaiEnum *)val);
 
@@ -111,9 +108,6 @@ menai_value_equal(MenaiValue *a, MenaiValue *b)
     switch (ta) {
     case MENAITYPE_BYTES:
         return menai_bytes_equal((MenaiBytes *)a, (MenaiBytes *)b);
-
-    case MENAITYPE_COMPLEX:
-        return menai_complex_equal((MenaiComplex *)a, (MenaiComplex *)b);
 
     case MENAITYPE_DICT:
         return menai_dict_equal((MenaiDict *)a, (MenaiDict *)b);

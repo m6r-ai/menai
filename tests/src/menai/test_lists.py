@@ -22,9 +22,6 @@ class TestLists:
         # Nested lists
         ('(list (list 1 2) (list 3 4))', '((1 2) (3 4))'),
         ('(list 1 (list 2 3) 4)', '(1 (2 3) 4)'),
-
-        # Lists with complex numbers
-        ('(list (integer->complex 1 2) 1j)', '(1+2j 1j)'),
     ])
     def test_list_construction(self, menai, expression, expected):
         """Test list construction with various element types."""
@@ -317,7 +314,6 @@ class TestLists:
         ('(list? "hello")', '#f'),
         ('(list? 42)', '#f'),
         ('(list? #t)', '#f'),
-        ('(list? (integer->complex 1 2))', '#f'),
     ])
     def test_list_predicate(self, menai, expression, expected):
         """Test list? predicate for checking if value is a list."""
@@ -569,11 +565,10 @@ class TestLists:
 
     def test_list_with_all_data_types(self, menai, helpers):
         """Test lists containing all supported data types."""
-        complex_list = '''
+        mixed_list = '''
         (list 
           42 
           3.14 
-          (integer->complex 1 2) 
           "hello" 
           #t 
           #f 
@@ -581,26 +576,26 @@ class TestLists:
         )
         '''
 
-        result = menai.evaluate_and_format(complex_list)
-        expected = '(42 3.14 1+2j "hello" #t #f (1 2 3))'
+        result = menai.evaluate_and_format(mixed_list)
+        expected = '(42 3.14 "hello" #t #f (1 2 3))'
         assert result == expected
 
-        # Test operations on this complex list
+        # Test operations on this mixed list
         helpers.assert_evaluates_to(
             menai,
-            f'(list-length {complex_list})',
-            '7'
+            f'(list-length {mixed_list})',
+            '6'
         )
 
         helpers.assert_evaluates_to(
             menai,
-            f'(list-first {complex_list})',
+            f'(list-first {mixed_list})',
             '42'
         )
 
         helpers.assert_evaluates_to(
             menai,
-            f'(list-nth {complex_list} 3)',
+            f'(list-nth {mixed_list} 2)',
             '"hello"'
         )
 

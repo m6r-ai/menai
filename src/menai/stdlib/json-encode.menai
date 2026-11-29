@@ -168,7 +168,7 @@
       ;   #t / #f         -> JSON true / false
       ;   #none           -> JSON null
       ;
-      ; Values with no JSON representation (bytes, symbol, vector, set, complex, and
+      ; Values with no JSON representation (bytes, symbol, vector, set, struct and
       ; functions) raise a runtime error, as does a dict with a non-string key.
       (encode
        (lambda (v)

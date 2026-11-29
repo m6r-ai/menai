@@ -13,7 +13,6 @@ class MenaiTokenType(Enum):
     SYMBOL = "SYMBOL"
     INTEGER = "INTEGER"
     FLOAT = "FLOAT"
-    COMPLEX = "COMPLEX"
     STRING = "STRING"
     BOOLEAN = "BOOLEAN"
     COMMENT = "COMMENT"

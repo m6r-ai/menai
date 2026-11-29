@@ -66,7 +66,7 @@ Syntax: (operator arg1 arg2 ...)
 - Syntax is similar to Scheme, but it is NOT Scheme.
 - Homoiconic: code and data use same representation (s-expressions)
 - Tail call optimization prevents stack overflow
-- Strict type system: no implicit coercion between numeric types; use typed operators (integer+, float*, complex/) to enforce types explicitly
+- Strict type system: no implicit coercion between numeric types; use typed operators (integer+, float*, float/) to enforce types explicitly
 - Mixed-type lists supported: (list 1 "hi" #t)
 - Comments: use semicolon (;) for single-line comments, e.g., ; This is a comment
 
@@ -75,7 +75,7 @@ Syntax: (operator arg1 arg2 ...)
 - Represents the absence of a value — distinct from #f (boolean false)
 - Literal: #none
 - Type predicate: (none? x) → #t if x is #none, #f otherwise
-- Returned by: dict-get (missing key, no default), find-list (not found), list-index (not found), string-index (not found), string-index-any (not found), string->number (unparseable), string->integer (unparseable), string->float (unparseable), string->complex (unparseable)
+- Returned by: dict-get (missing key, no default), find-list (not found), list-index (not found), string-index (not found), string-index-any (not found), string->number (unparseable), string->integer (unparseable), string->float (unparseable)
 - Pattern matching: (match x (#none "absent") (_ "present"))
 - #none is not a boolean; (if #none ...) is a type error
 - Can be stored in lists and dicts as a value
@@ -112,7 +112,6 @@ Syntax: (operator arg1 arg2 ...)
 - (integer-gcd a b) → greatest common divisor, always non-negative: (integer-gcd 12 8) → 4, (integer-gcd -4 6) → 2, (integer-gcd 0 5) → 5, (integer-gcd 0 0) → 0
 - (integer-lcm a b) → least common multiple, always non-negative: (integer-lcm 4 6) → 12, (integer-lcm -4 6) → 12, (integer-lcm 0 5) → 0
 - (integer->float x) → convert integer to float: (integer->float 42) → 42.0, (integer->float 3) → 3.0
-- (integer->complex real [imag]) → construct complex from one or two integers: (integer->complex 3) → 3+0j, (integer->complex 1 -2) → 1-2j
 - (integer->string 42) → "42", (integer->string 255 16) → "ff", (integer->string 255 2) → "11111111", (integer->string 255 8) → "377" (optional radix: 2, 8, 10, or 16; defaults to 10)
 - (integer-codepoint->string 65) → "A", (integer-codepoint->string 960) → "π", (integer-codepoint->string 128512) → "😀" (converts a Unicode scalar value to a single-character string; raises an error for surrogates 0xD800–0xDFFF or values outside 0–0x10FFFF)
 
@@ -164,7 +163,7 @@ Syntax: (operator arg1 arg2 ...)
 - NaN and infinity are produced by arithmetic (e.g. (float-log 0.0) → -inf, and subtracting two infinities → NaN); there is no literal syntax for either
 - (float-hypot 3.0 4.0) → 5.0 (sqrt(a²+b²) without intermediate overflow/underflow)
 - (float-sqrt 4.0) → 2.0
-- float-sqrt of negative → runtime error (use complex-sqrt instead)
+- float-sqrt of negative → runtime error
 - (float-cbrt 27.0) → 3.0 (cube root; works for negative x)
 - Transcendentals: (float-sin 0.0) → 0.0, (float-cos 0.0) → 1.0, (float-tan 0.0) → 0.0
 - Inverse trig: (float-asin 1.0) → 1.5707963267948966, (float-acos 1.0) → 0.0, (float-atan 1.0) → 0.7853981633974483
@@ -172,32 +171,7 @@ Syntax: (operator arg1 arg2 ...)
 - (float-atan2 y x) → four-quadrant inverse tangent: (float-atan2 1.0 1.0) → 0.7853981633974483
 - Hyperbolic: (float-sinh 1.0), (float-cosh 1.0), (float-tanh 1.0)
 - (float->integer x) → convert float to integer (truncates toward zero): (float->integer 3.7) → 3, (float->integer -2.9) → -2
-- (float->complex real [imag]) → construct complex from one or two floats: (float->complex 3.0 4.0) → 3+4j, (float->complex 3.0) → 3+0j
 - (float->string 3.14) → "3.14"
-
-## Complex number operations
-
-- All args must be complex; type error otherwise
-- Literals: 3+4j, 5j, 1j, 1.5e2j, 0j
-- Type predicate: (complex? (float->complex 1.0 1.0)) → #t, (complex? 42) → #f
-- Equality: (complex=? 1+2j 1+2j), (complex!=? 1+2j 1+3j)
-- Complex numbers have no ordering; use (complex-abs z) to compare magnitudes as floats
-- (complex+ (float->complex 1.0 2.0) 3+4j) → 4+6j
-- (complex+) → 0+0j
-- (complex- (float->complex 5.0 3.0) (float->complex 2.0 1.0)) → 3+2j
-- (complex* 1+2j (float->complex 3.0 4.0)) → -5+10j
-- (complex*) → 1+0j (zero-arg identities)
-- (complex/ (float->complex 4.0 2.0) (float->complex 1.0 1.0)) → 3-1j
-- (complex-real z) → float real part, (complex-imag z) → float imaginary part (complex args only)
-- (complex-abs (float->complex 3.0 4.0)) → 5.0 (returns magnitude as float, not complex)
-- (complex-neg 3.0+4.0j) → -3-4j
-- (complex-exp z) → e^z
-- (complex-expn base exp) → base^exp: (complex-expn 2+0j 10+0j) → 1024+0j
-- (complex-log z) → log base e of z
-- (complex-log10 z) → log base 10 of z
-- (complex-logn z base) → log base n of complex z (both args must be complex)
-- Transcendentals: complex-sin, complex-cos, complex-tan, complex-sqrt
-- (complex->string 3+4j) → "3+4j"
 
 ## String operations
 
@@ -215,10 +189,10 @@ Syntax: (operator arg1 arg2 ...)
 - Search predicates: (string-prefix? "hello" "he"), (string-suffix? "hello" "lo")
 - Search index: (string-index "hello" "l") → 2, (string-index "hello" "z") → #none (not found)
 - Character-set search index: (string-index-any "hello world" (vector 32 32)) → 5, (string-index-any "hello" (vector 48 57)) → #none (not found) — the index of the first character inside any of the ranges, which are flat inclusive codepoint pairs (lo hi) in any order and may overlap; complement the ranges to search for a character outside a set, e.g. [^0-9] → (vector 0 47 58 1114111); an empty, odd-length, descending or out-of-range set raises an error
-- Conversion: (string->number "42") → 42, (string->number "3.14") → 3.14, (string->number "1+2j") → 1+2j, (string->number "hello") → #none (returns #none for any unparseable string; raises a type error if argument is not a string)
-- Typed conversion: (string->float "3.14") → 3.14, (string->complex "1+2j") → 1+2j (each returns #none for unparseable strings; raises a type error if the argument is not a string)
+- Conversion: (string->number "42") → 42, (string->number "3.14") → 3.14, (string->number "hello") → #none (returns #none for any unparseable string; raises a type error if argument is not a string)
+- Typed conversion: (string->float "3.14") → 3.14 (returns #none for unparseable strings; raises a type error if the argument is not a string)
 - (string->integer "ff" 16) → 255, (string->integer "1010" 2) → 10, (string->integer "377" 8) → 255, (string->integer "42") → 42 (optional radix: 2, 8, 10, or 16; defaults to 10; returns #none for unparseable strings; invalid radix raises an error)
-- (number->string 42) → "42", (number->string 3.14) → "3.14", (number->string 1+2j) → "1+2j" (converts any integer, float, or complex to its string representation; raises a type error if the argument is not a number)
+- (number->string 42) → "42", (number->string 3.14) → "3.14" (converts an integer or float to its string representation; raises a type error if the argument is not a number)
 - Note: (string->integer "ff" 16) and (string->integer "FF" 16) both → 255 (case-insensitive); surrounding whitespace is accepted
 - (string->list "hello") → ("h" "e" "l" "l" "o") (no delimiter: splits into individual characters)
 - (string->list "a,b,c" ",") → ("a" "b" "c") (delimiter splits on every occurrence; consecutive delimiters produce empty strings: (string->list "a,,b" ",") → ("a" "" "b"))
@@ -281,7 +255,7 @@ Syntax: (operator arg1 arg2 ...)
 ## Sets:
 
 - Immutable unordered collections of unique hashable values with O(1) membership testing
-- Valid element types: string, integer, float, complex, boolean, symbol, bytes (lists, dicts, functions, #none are not hashable)
+- Valid element types: string, integer, float, boolean, symbol, bytes (lists, dicts, functions, #none are not hashable)
 - Type predicate: (set? x) → #t
 - Equality: (set=? s1 s2), (set!=? s1 s2) — order-insensitive; two sets are equal if they contain the same elements
 - Output format: sets display as #{1 2 3} — this is display-only; construction always uses (set ...)

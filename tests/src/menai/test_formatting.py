@@ -39,30 +39,6 @@ class TestFormatting:
         assert menai.evaluate_and_format(expression) == expected_format
 
     @pytest.mark.parametrize("expression,expected_format", [
-        # Complex number formatting
-        ("(integer->complex 1 2)", "1+2j"),
-        ("(integer->complex 0 1)", "1j"),
-        ("(integer->complex 3 0)", "3+0j"),
-        ("(integer->complex -1 -2)", "-1-2j"),
-        ("1j", "1j"),
-        ("(complex* (integer->complex 2 0) 1j)", "2j"),
-        ("(complex+ (integer->complex 1 0) 1j)", "1+1j"),
-    ])
-    def test_complex_number_formatting(self, menai, expression, expected_format):
-        """Test complex number formatting in LISP output."""
-        assert menai.evaluate_and_format(expression) == expected_format
-
-    def test_complex_number_simplification(self, menai):
-        """Test that complex numbers with negligible imaginary parts are simplified."""
-        # Very small imaginary part should be simplified
-        result = menai.evaluate_and_format("(complex+ (integer->complex 5 0) (complex* (float->complex 1e-15 0.0) 1j))")
-        assert result == "5+1e-15j"  # Should be simplified to float (complex-real part of complex)
-
-        # Larger imaginary part should be preserved
-        result = menai.evaluate_and_format("(complex+ (integer->complex 5 0) (complex* (float->complex 1e-5 0.0) 1j))")
-        assert "5+1" in result and "j" in result  # Should remain complex
-
-    @pytest.mark.parametrize("expression,expected_format", [
         # String formatting (quoted in LISP output)
         ('"hello"', '"hello"'),
         ('""', '""'),  # Empty string
@@ -154,14 +130,13 @@ class TestFormatting:
             '(3 4)'
         )
 
-    def test_complex_data_structure_formatting(self, menai, helpers):
-        """Test formatting of complex data structures."""
+    def test_mixed_data_structure_formatting(self, menai, helpers):
+        """Test formatting of a list holding every data type."""
         # List containing all data types
-        complex_list = '''
+        mixed_list = '''
         (list 
           42 
           3.14 
-          (float->complex 1.0 2.0) 
           "hello" 
           #t 
           #f 
@@ -169,8 +144,8 @@ class TestFormatting:
           (list "nested" "strings"))
         '''
 
-        expected = '(42 3.14 1+2j "hello" #t #f (1 2 3) ("nested" "strings"))'
-        helpers.assert_evaluates_to(menai, complex_list, expected)
+        expected = '(42 3.14 "hello" #t #f (1 2 3) ("nested" "strings"))'
+        helpers.assert_evaluates_to(menai, mixed_list, expected)
 
     def test_arithmetic_result_formatting(self, menai, helpers):
         """Test that arithmetic operations produce properly formatted results."""
@@ -181,10 +156,6 @@ class TestFormatting:
         # Float results
         helpers.assert_evaluates_to(menai, '(float/ 7.0 2.0)', '3.5')
         helpers.assert_evaluates_to(menai, '(float+ 1.5 2.5)', '4.0')  # Preserves float type
-
-        # Complex results
-        helpers.assert_evaluates_to(menai, '(complex+ (integer->complex 1 0) 1j)', '1+1j')
-        helpers.assert_evaluates_to(menai, '(complex* 1j 1j)', '-1+0j')  # Simplifies to float when imag is 0
 
     def test_string_operation_result_formatting(self, menai, helpers):
         """Test that string operations produce properly formatted results."""
@@ -378,15 +349,14 @@ class TestFormatting:
         # This might have floating point precision issues, but should be formatted consistently
         assert result.startswith('0.3')
 
-    def test_complex_expression_formatting(self, menai, helpers):
-        """Test formatting of results from complex expressions."""
-        # Complex functional pipeline
-        complex_result = '''
+    def test_pipeline_expression_formatting(self, menai, helpers):
+        """Test formatting of results from a functional pipeline."""
+        pipeline_result = '''
         (map-list (lambda (x) (integer+ x 1))
              (filter-list (lambda (x) (integer>? x 0))
                      (list -1 2 -3 4 5)))
         '''
-        helpers.assert_evaluates_to(menai, complex_result, '(3 5 6)')
+        helpers.assert_evaluates_to(menai, pipeline_result, '(3 5 6)')
 
         # Nested let with lambda
         nested_result = '''

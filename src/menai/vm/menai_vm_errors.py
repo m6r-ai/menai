@@ -279,7 +279,6 @@ _GUARD_EXPECTATIONS: dict[Opcode, str] = {
     Opcode.ASSERT_BOOLEAN: "a boolean",
     Opcode.ASSERT_INTEGER: "an integer",
     Opcode.ASSERT_FLOAT: "a float",
-    Opcode.ASSERT_COMPLEX: "a complex number",
     Opcode.ASSERT_STRING: "a string",
     Opcode.ASSERT_SYMBOL: "a symbol",
     Opcode.ASSERT_LIST: "a list",

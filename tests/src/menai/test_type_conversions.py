@@ -45,12 +45,6 @@ class TestIntegerConversion:
             menai.evaluate("(float->integer 5)")
         assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
 
-    def test_integer_from_complex_error(self, menai):
-        """Test that integer conversion from complex raises error (requires float argument)."""
-        with pytest.raises(MenaiEvalError) as exc_info:
-            menai.evaluate("(float->integer (float->complex 3.0 0.0))")
-        assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
-
     def test_integer_from_string_error(self, menai):
         """Test integer conversion from string raises error."""
         with pytest.raises(MenaiEvalError) as exc_info:
@@ -117,10 +111,6 @@ class TestFloatConversion:
             menai.evaluate("(integer->float 3.14)")
         assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
 
-    def test_float_from_complex_error(self, menai):
-        """Test that float conversion from complex raises error (requires integer argument)."""
-        with pytest.raises(MenaiEvalError) as exc_info:
-            menai.evaluate("(integer->float (integer->complex 3 0))")
         assert exc_info.value.error_code == VMErrorCode.TYPE_MISMATCH
 
     def test_float_from_string_error(self, menai):

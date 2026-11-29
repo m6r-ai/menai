@@ -453,7 +453,6 @@ typedef struct {
 #define MENAITYPE_STRING 0x0005
 #define MENAITYPE_INTEGER 0x0006
 #define MENAITYPE_FLOAT 0x0007
-#define MENAITYPE_COMPLEX 0x0008
 #define MENAITYPE_LIST 0x0009
 #define MENAITYPE_DICT 0x000a
 #define MENAITYPE_SET 0x000b
@@ -531,7 +530,6 @@ struct MenaiJumpTable {
     int count;
     int *targets;
 };
-typedef struct MenaiComplex MenaiComplex;
 typedef struct MenaiDict MenaiDict;
 typedef struct MenaiDictElement MenaiDictElement;
 typedef struct MenaiEnum MenaiEnum;
@@ -727,12 +725,6 @@ struct MenaiBytes {
     MenaiBytes *owner;                  /* non-NULL when this is a slice view */
     uint8_t *data;                      /* points to inline_data for owners, into owner for views */
     uint8_t inline_data[];              /* FAM — storage for owning bytes */
-};
-
-struct MenaiComplex {
-    MENAI_MAGIC_FIELD
-    double real;
-    double imag;
 };
 
 struct MenaiDict {
@@ -1129,7 +1121,6 @@ int menai_validate(MenaiCodeObject *co, MenaiValidationError *out_err);
 #define IS_MENAI_BOOLEAN(o) (menai_tag(o) == MENAI_TAG_TRUE || menai_tag(o) == MENAI_TAG_FALSE)
 #define IS_MENAI_INTEGER(o) (menai_tag(o) == MENAI_TAG_FIXNUM || (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_INTEGER))
 #define IS_MENAI_FLOAT(o) (menai_tag(o) == MENAI_TAG_FLOAT || (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_FLOAT))
-#define IS_MENAI_COMPLEX(o) (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_COMPLEX)
 #define IS_MENAI_STRING(o) (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_STRING)
 #define IS_MENAI_SYMBOL(o) (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_SYMBOL)
 #define IS_MENAI_LIST(o) (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_LIST)
@@ -1696,29 +1687,6 @@ void menai_sha2_512_256(const uint8_t *data, size_t len, uint8_t *out);
 void menai_sha3_256(const uint8_t *data, size_t len, uint8_t *out);
 uint32_t menai_crc32(const uint8_t *data, size_t len);
 
-MenaiComplex *alloc_menai_complex(MenaiVMState *vs, double real, double imag);
-
-static inline void
-menai_complex_final(MenaiVMState *vs, MenaiComplex *self)
-{
-}
-
-static inline hash_t
-menai_complex_hash(MenaiComplex *c)
-{
-    hash_t hr = menai_hash_double(c->real);
-    hash_t hi = menai_hash_double(c->imag);
-    uhash_t acc = (uhash_t)hr * 1000003UL ^ (uhash_t)hi;
-    hash_t h = (hash_t)(acc & (uhash_t)PTRDIFF_MAX);
-    return h == -1 ? -2 : h;
-}
-
-static inline int
-menai_complex_equal(MenaiComplex *a, MenaiComplex *b)
-{
-    return a->real == b->real && a->imag == b->imag;
-}
-
 MenaiDict *alloc_menai_dict(MenaiVMState *vs, ssize_t cap);
 
 MenaiDictElement *alloc_menai_dict_element(MenaiVMState *vs, MenaiValue *key, MenaiValue *value, hash_t hash);
@@ -2161,7 +2129,6 @@ MenaiString *alloc_menai_string_from_trim_right(MenaiVMState *vs, MenaiString *s
 ssize_t menai_string_find(MenaiString *haystack, MenaiString *needle);
 MenaiString *alloc_menai_string_from_replace(MenaiVMState *vs, MenaiString *s, MenaiString *from, MenaiString *to);
 MenaiString *alloc_menai_string_from_float(MenaiVMState *vs, double v);
-MenaiString *alloc_menai_string_from_complex(MenaiVMState *vs, double real, double imag);
 
 static inline int
 menai_string_equal(MenaiString *a, MenaiString *b)

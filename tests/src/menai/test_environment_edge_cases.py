@@ -17,9 +17,6 @@ class TestMenaiEnvironmentEdgeCases:
         e_value = menai.evaluate("e")
         assert abs(e_value - 2.71828182) < 1e-6
 
-        j_value = menai.evaluate("1j")
-        assert j_value == 1j
-
     def test_global_environment_functions(self, menai):
         """Test that global environment contains expected functions."""
         # Arithmetic functions should be available
@@ -29,12 +26,12 @@ class TestMenaiEnvironmentEdgeCases:
             try:
                 # Test that function exists by calling it
                 result = menai.evaluate(f"({func} 6 2)")
-                assert isinstance(result, (int, float, complex))
+                assert isinstance(result, (int, float))
             except MenaiEvalError:
                 # Some functions might have different arity requirements
                 try:
                     result = menai.evaluate(f"({func} 6)")
-                    assert isinstance(result, (int, float, complex))
+                    assert isinstance(result, (int, float))
                 except MenaiEvalError:
                     # Function might require specific arguments
                     pass
@@ -44,7 +41,7 @@ class TestMenaiEnvironmentEdgeCases:
 
         for func in math_functions:
             result = menai.evaluate(f"({func} 1.0)")
-            assert isinstance(result, (int, float, complex))
+            assert isinstance(result, (int, float))
 
         # List functions
         list_functions = ["list", "list-first", "list-rest", "list-last", "list-length", "list-reverse", "list-concat"]

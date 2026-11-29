@@ -340,14 +340,6 @@
        (lambda (a b)
          ($integer-lcm a b)))
 
-      (integer->complex
-       (lambda (real . rest)
-         ($integer->complex
-           real
-           (if ($list-null? rest)
-               0
-               ($list-first rest)))))
-
       (integer->string
        (lambda (n . rest)
          (if ($list-null? rest)
@@ -582,14 +574,6 @@
        (lambda (n)
          ($float->integer n)))
 
-      (float->complex
-       (lambda (real . rest)
-         ($float->complex
-           real
-           (if ($list-null? rest)
-               0
-               ($list-first rest)))))
-
       (float->string
        (lambda (n)
          ($float->string n)))
@@ -712,171 +696,13 @@
        (lambda (a b)
          ($float-ldexp a b)))
 
-      (complex?
-       (lambda (x)
-         ($complex? x)))
-
-      (complex=?
-       (lambda (. args)
-         (if ($integer=? ($list-length args) 2)
-             ($complex=? ($list-first args) ($list-last args))
-             (if ($integer<? ($list-length args) 2)
-                 (error "Function 'complex=?' requires at least 2 arguments")
-                 (let ((loop
-                        (lambda (lst prev)
-                          (if ($list-null? lst)
-                              #t
-                              (if ($complex=? prev ($list-first lst))
-                                  (loop ($list-rest lst) ($list-first lst))
-                                  #f)))))
-                   (loop ($list-rest args) ($list-first args)))))))
-
-      (complex!=?
-       (lambda (. args)
-         (if ($integer=? ($list-length args) 2)
-             ($complex!=? ($list-first args) ($list-last args))
-             (if ($integer<? ($list-length args) 2)
-                 (error "Function 'complex!=?' requires at least 2 arguments")
-                 (let ((outer
-                        (lambda (lst)
-                          (if ($list-null? lst)
-                              #t
-                              (let ((inner
-                                     (lambda (rest-lst)
-                                       (if ($list-null? rest-lst)
-                                           (outer ($list-rest lst))
-                                           (if ($complex!=? ($list-first lst) ($list-first rest-lst))
-                                               (inner ($list-rest rest-lst))
-                                               #f)))))
-                                (inner ($list-rest lst)))))))
-                   (outer args))))))
-
-      (complex+
-       (lambda (. args)
-         (if ($integer=? ($list-length args) 2)
-             ($complex+ ($list-first args) ($list-last args))
-             (if ($list-null? args)
-                 ($float->complex 0.0 0.0)
-                 (let ((loop
-                        (lambda (lst acc)
-                          (if ($list-null? lst)
-                              acc
-                              (loop ($list-rest lst) ($complex+ acc ($list-first lst)))))))
-                   (loop ($list-rest args) ($list-first args)))))))
-
-      (complex-
-       (lambda (. args)
-         (if ($integer=? ($list-length args) 2)
-             ($complex- ($list-first args) ($list-last args))
-             (if ($integer<? ($list-length args) 2)
-                 (error "Function 'complex-' requires at least 2 arguments")
-                 (let ((loop
-                        (lambda (lst acc)
-                          (if ($list-null? lst)
-                              acc
-                              (loop ($list-rest lst) ($complex- acc ($list-first lst)))))))
-                   (loop ($list-rest args) ($list-first args)))))))
-
-      (complex*
-       (lambda (. args)
-         (if ($integer=? ($list-length args) 2)
-             ($complex* ($list-first args) ($list-last args))
-             (if ($list-null? args)
-                 ($float->complex 1.0 0.0)
-                 (let ((loop
-                        (lambda (lst acc)
-                          (if ($list-null? lst)
-                              acc
-                              (loop ($list-rest lst) ($complex* acc ($list-first lst)))))))
-                   (loop ($list-rest args) ($list-first args)))))))
-
-      (complex/
-       (lambda (. args)
-         (if ($integer=? ($list-length args) 2)
-             ($complex/ ($list-first args) ($list-last args))
-             (if ($integer<? ($list-length args) 2)
-                 (error "Function 'complex/' requires at least 2 arguments")
-                 (let ((loop
-                        (lambda (lst acc)
-                          (if ($list-null? lst)
-                              acc
-                              (loop ($list-rest lst) ($complex/ acc ($list-first lst)))))))
-                   (loop ($list-rest args) ($list-first args)))))))
-
-      (complex-neg
-       (lambda (a)
-         ($complex-neg a)))
-
-      (complex-real
-       (lambda (a)
-         ($complex-real a)))
-
-      (complex-imag
-       (lambda (a)
-         ($complex-imag a)))
-
-      (complex-exp
-       (lambda (a)
-         ($complex-exp a)))
-
-      (complex-expn
-       (lambda (. args)
-         (if ($integer=? ($list-length args) 2)
-             ($complex-expn ($list-first args) ($list-last args))
-             (if ($integer<? ($list-length args) 2)
-                 (error "Function 'complex-expt' requires at least 2 arguments")
-                 (let ((loop
-                        (lambda (lst acc)
-                          (if ($list-null? lst)
-                              acc
-                              (loop ($list-rest lst) ($complex-expn acc ($list-first lst)))))))
-                   (loop ($list-rest args) ($list-first args)))))))
-
-      (complex-log
-       (lambda (a)
-         ($complex-log a)))
-
-      (complex-log10
-       (lambda (a)
-         ($complex-log10 a)))
-
-      (complex-logn
-       (lambda (a b)
-         ($complex-logn a b)))
-
-      (complex-sin
-       (lambda (a)
-         ($complex-sin a)))
-
-      (complex-cos
-       (lambda (a)
-         ($complex-cos a)))
-
-      (complex-tan
-       (lambda (a)
-         ($complex-tan a)))
-
-      (complex-sqrt
-       (lambda (a)
-         ($complex-sqrt a)))
-
-      (complex-abs
-       (lambda (a)
-         ($complex-abs a)))
-
-      (complex->string
-       (lambda (c)
-         ($complex->string c)))
-
       (number->string
        (lambda (n)
          (if ($integer? n)
              ($integer->string n 10)
              (if ($float? n)
                  ($float->string n)
-                 (if ($complex? n)
-                     ($complex->string n)
-                     (error "Function 'number->string' requires a number argument"))))))
+                 (error "Function 'number->string' requires a number argument")))))
 
       (string?
        (lambda (x)
@@ -1052,19 +878,12 @@
        (lambda (s)
          ($string->float s)))
 
-      (string->complex
-       (lambda (s)
-         ($string->complex s)))
-
       (string->number
        (lambda (s)
          (let ((n ($string->integer s 10)))
            (if ($integer? n)
                n
-               (let ((f ($string->float s)))
-                 (if ($float? f)
-                     f
-                     ($string->complex s)))))))
+               ($string->float s)))))
 
       (string->integer
        (lambda (s . rest)
@@ -2384,7 +2203,6 @@
         "integer-max" integer-max
         "integer-gcd" integer-gcd
         "integer-lcm" integer-lcm
-        "integer->complex" integer->complex
         "integer->string" integer->string
         "integer->float" integer->float
         "integer-codepoint->string" integer-codepoint->string
@@ -2414,7 +2232,6 @@
         "float-sqrt" float-sqrt
         "float-abs" float-abs
         "float->integer" float->integer
-        "float->complex" float->complex
         "float->string" float->string
         "float-floor" float-floor
         "float-ceil" float-ceil
@@ -2441,27 +2258,6 @@
         "float-modf" float-modf
         "float-frexp" float-frexp
         "float-ldexp" float-ldexp
-        "complex?" complex?
-        "complex=?" complex=?
-        "complex!=?" complex!=?
-        "complex+" complex+
-        "complex-" complex-
-        "complex*" complex*
-        "complex/" complex/
-        "complex-neg" complex-neg
-        "complex-real" complex-real
-        "complex-imag" complex-imag
-        "complex-exp" complex-exp
-        "complex-expn" complex-expn
-        "complex-log" complex-log
-        "complex-log10" complex-log10
-        "complex-logn" complex-logn
-        "complex-sin" complex-sin
-        "complex-cos" complex-cos
-        "complex-tan" complex-tan
-        "complex-sqrt" complex-sqrt
-        "complex-abs" complex-abs
-        "complex->string" complex->string
         "string?" string?
         "string=?" string=?
         "string!=?" string!=?
@@ -2485,7 +2281,6 @@
         "string-with" string-with
         "string-slice" string-slice
         "string->float" string->float
-        "string->complex" string->complex
         "string->number" string->number
         "string->integer" string->integer
         "string->integer-codepoint" string->integer-codepoint

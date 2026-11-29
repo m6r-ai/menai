@@ -152,7 +152,6 @@ class Opcode(IntEnum):
     INTEGER_MIN = _op(55, 2, _FOLD_SRC01)       # r_dest = (integer-min r_src0 r_src1)
     INTEGER_MAX = _op(56, 2, _FOLD_SRC01)       # r_dest = (integer-max r_src0 r_src1)
     INTEGER_TO_FLOAT = _op(57, 1, _FOLD_SRC0)   # r_dest = (integer->float r_src0)
-    INTEGER_TO_COMPLEX = _op(58, 2, _FOLD_SRC01)  # r_dest = (integer->complex r_src0 r_src1)
     INTEGER_TO_STRING = _op(59, 2, _FOLD_SRC01)   # r_dest = (integer->string r_src0 r_src1)
     INTEGER_CODEPOINT_TO_STRING = _op(60, 1, _FOLD_SRC0)
                                         # r_dest = (integer-codepoint->string r_src0)
@@ -184,7 +183,6 @@ class Opcode(IntEnum):
     FLOAT_SQRT = _op(84, 1, _FOLD_SRC0)            # r_dest = (float-sqrt r_src0)
     FLOAT_ABS = _op(85, 1, _FOLD_SRC0)             # r_dest = (float-abs r_src0)
     FLOAT_TO_INTEGER = _op(86, 1, _FOLD_SRC0)      # r_dest = (float->integer r_src0)
-    FLOAT_TO_COMPLEX = _op(87, 2, _FOLD_SRC01)      # r_dest = (float->complex r_src0 r_src1)
     FLOAT_TO_STRING = _op(88, 1, _FOLD_SRC0)       # r_dest = (float->string r_src0)
     FLOAT_FLOOR = _op(89, 1, _FOLD_SRC0)           # r_dest = (float-floor r_src0)
     FLOAT_CEIL = _op(90, 1, _FOLD_SRC0)            # r_dest = (float-ceil r_src0)
@@ -205,29 +203,6 @@ class Opcode(IntEnum):
     FLOAT_LOG1P = _op(105, 1, _FOLD_SRC0)           # r_dest = (float-log1p r_src0)
     FLOAT_TRUNC = _op(106, 1, _FOLD_SRC0)           # r_dest = (float-trunc r_src0)
     FLOAT_COPYSIGN = _op(107, 2, _FOLD_SRC01)        # r_dest = (float-copysign r_src0 r_src1)
-
-    # Complex operations
-    COMPLEX_P = _op(108, 1, _FOLD_SRC0)             # r_dest = (complex? r_src0)
-    COMPLEX_EQ_P = _op(109, 2, _FOLD_SRC01)          # r_dest = (complex=? r_src0 r_src1)
-    COMPLEX_NEQ_P = _op(110, 2, _FOLD_SRC01)         # r_dest = (complex!=? r_src0 r_src1)
-    COMPLEX_REAL = _op(111, 1, _FOLD_SRC0)          # r_dest = (complex-real r_src0)
-    COMPLEX_IMAG = _op(112, 1, _FOLD_SRC0)          # r_dest = (complex-imag r_src0)
-    COMPLEX_ABS = _op(113, 1, _FOLD_SRC0)           # r_dest = (complex-abs r_src0)
-    COMPLEX_ADD = _op(114, 2, _FOLD_SRC01)           # r_dest = (complex+ r_src0 r_src1)
-    COMPLEX_SUB = _op(115, 2, _FOLD_SRC01)           # r_dest = (complex- r_src0 r_src1)
-    COMPLEX_MUL = _op(116, 2, _FOLD_SRC01)           # r_dest = (complex* r_src0 r_src1)
-    COMPLEX_DIV = _op(117, 2, _FOLD_SRC01)           # r_dest = (complex/ r_src0 r_src1)
-    COMPLEX_NEG = _op(118, 1, _FOLD_SRC0)           # r_dest = (complex-neg r_src0)
-    COMPLEX_EXP = _op(119, 1, _FOLD_SRC0)           # r_dest = (complex-exp r_src0)
-    COMPLEX_EXPN = _op(120, 2, _FOLD_SRC01)          # r_dest = (complex-expn r_src0 r_src1)
-    COMPLEX_LOG = _op(121, 1, _FOLD_SRC0)           # r_dest = (complex-log r_src0)
-    COMPLEX_LOG10 = _op(122, 1, _FOLD_SRC0)         # r_dest = (complex-log10 r_src0)
-    COMPLEX_LOGN = _op(123, 2, _FOLD_SRC01)          # r_dest = (complex-logn r_src0 r_src1)
-    COMPLEX_SIN = _op(124, 1, _FOLD_SRC0)           # r_dest = (complex-sin r_src0)
-    COMPLEX_COS = _op(125, 1, _FOLD_SRC0)           # r_dest = (complex-cos r_src0)
-    COMPLEX_TAN = _op(126, 1, _FOLD_SRC0)           # r_dest = (complex-tan r_src0)
-    COMPLEX_SQRT = _op(127, 1, _FOLD_SRC0)          # r_dest = (complex-sqrt r_src0)
-    COMPLEX_TO_STRING = _op(128, 1, _FOLD_SRC0)     # r_dest = (complex->string r_src0)
 
     # String operations
     STRING_P = _op(129, 1, _FOLD_SRC0)              # r_dest = (string? r_src0)
@@ -255,8 +230,6 @@ class Opcode(IntEnum):
     STRING_INDEX = _op(151, 2, _FOLD_SRC01)          # r_dest = (string-index r_src0 r_src1)
     STRING_TO_INTEGER_CODEPOINT = _op(152, 1, _FOLD_SRC0)
                                         # r_dest = (string->integer-codepoint r_src0)
-    STRING_TO_COMPLEX = _op(153, 1, _FOLD_SRC0)     # r_dest = (string->complex r_src0)
-
     # Dictionary operations
     MAKE_DICT = _op(154, 2)             # r_dest = MAKE_DICT src0, src1 — base slot of outgoing zone, pair count
     DICT_P = _op(155, 1, _FOLD_SRC0)                # r_dest = (dict? r_src0)
@@ -411,7 +384,6 @@ class Opcode(IntEnum):
     ASSERT_BOOLEAN = _op(293, 1)        # Check r_src0 — assert r_src0 is boolean
     ASSERT_INTEGER = _op(294, 1)        # Check r_src0 — assert r_src0 is integer
     ASSERT_FLOAT = _op(295, 1)          # Check r_src0 — assert r_src0 is float
-    ASSERT_COMPLEX = _op(296, 1)        # Check r_src0 — assert r_src0 is complex
     ASSERT_STRING = _op(297, 1)         # Check r_src0 — assert r_src0 is string
     ASSERT_SYMBOL = _op(298, 1)         # Check r_src0 — assert r_src0 is symbol
     ASSERT_LIST = _op(299, 1)           # Check r_src0 — assert r_src0 is list
@@ -749,7 +721,7 @@ class Instruction:
 
         if opcode in (Opcode.ASSERT_NONE, Opcode.ASSERT_BOOLEAN,
                       Opcode.ASSERT_INTEGER, Opcode.ASSERT_FLOAT,
-                      Opcode.ASSERT_COMPLEX, Opcode.ASSERT_STRING,
+                      Opcode.ASSERT_STRING,
                       Opcode.ASSERT_SYMBOL, Opcode.ASSERT_LIST,
                       Opcode.ASSERT_DICT, Opcode.ASSERT_SET,
                       Opcode.ASSERT_FUNCTION, Opcode.ASSERT_BYTES,

@@ -125,7 +125,6 @@ from collections.abc import Callable
 
 from menai.ast.menai_ast import (
     MenaiASTBoolean,
-    MenaiASTComplex,
     MenaiASTFloat,
     MenaiASTInteger,
     MenaiASTNode,
@@ -158,7 +157,6 @@ from menai.vcode.menai_vcode import (
 )
 from menai.menai_value import (
     MenaiBoolean,
-    MenaiComplex,
     MenaiFloat,
     MenaiInteger,
     MenaiString,
@@ -559,9 +557,6 @@ def _value_to_ast(value: MenaiValue) -> MenaiASTNode | None:
     if isinstance(value, MenaiFloat):
         return MenaiASTFloat(value.value)
 
-    if isinstance(value, MenaiComplex):
-        return MenaiASTComplex(value.value)
-
     if isinstance(value, MenaiBoolean):
         return MenaiASTBoolean(value.value)
 
@@ -578,9 +573,6 @@ def _ast_to_value(node: MenaiASTNode) -> MenaiValue | None:
 
     if isinstance(node, MenaiASTFloat):
         return MenaiFloat(node.value)
-
-    if isinstance(node, MenaiASTComplex):
-        return MenaiComplex(node.value)
 
     if isinstance(node, MenaiASTBoolean):
         return MenaiBoolean(node.value)

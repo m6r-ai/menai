@@ -12,7 +12,7 @@ from menai.ir.menai_ir import (
     MenaiIRBuildStruct, MenaiIRBuildEnum
 )
 from menai.ast.menai_ast import (
-    MenaiASTNode, MenaiASTInteger, MenaiASTFloat, MenaiASTComplex,
+    MenaiASTNode, MenaiASTInteger, MenaiASTFloat,
     MenaiASTString, MenaiASTBoolean, MenaiASTNone, MenaiASTSymbol, MenaiASTList, MenaiASTListLiteral,
     MenaiASTDict, MenaiASTSet, MenaiASTVector, MenaiASTStruct, MenaiASTEnum, MenaiASTBytes, MenaiASTConstant,
 )
@@ -151,7 +151,7 @@ class MenaiIRBuilder:
 
         expr_type = type(expr)
 
-        if expr_type in (MenaiASTInteger, MenaiASTFloat, MenaiASTComplex, MenaiASTString, MenaiASTBytes):
+        if expr_type in (MenaiASTInteger, MenaiASTFloat, MenaiASTString, MenaiASTBytes):
             return MenaiIRConstant(value=expr.to_runtime_value())
 
         if expr_type is MenaiASTBoolean:

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from menai.menai_value import (
-    MenaiValue, MenaiInteger, MenaiFloat, MenaiComplex,
+    MenaiValue, MenaiInteger, MenaiFloat,
     MenaiString, MenaiBoolean, MenaiSymbol, MenaiList, MenaiDict, MenaiSet, MenaiNone, Menai_NONE,
     MenaiStructType, MenaiEnumType, MenaiBytes, MenaiVector,
 )
@@ -116,25 +116,6 @@ class MenaiASTFloat(MenaiASTNode):
 
     def describe(self) -> str:
         return str(self.value)
-
-    def __eq__(self, other: Any) -> bool:
-        return self.value == other.value
-
-
-@dataclass
-class MenaiASTComplex(MenaiASTNode):
-    """Represents complex number values in AST."""
-    value: complex
-
-    def to_runtime_value(self) -> MenaiComplex:
-        """Convert to runtime complex (no metadata)."""
-        return MenaiComplex(self.value)
-
-    def type_name(self) -> str:
-        return "complex"
-
-    def describe(self) -> str:
-        return str(self.value).strip('()')
 
     def __eq__(self, other: Any) -> bool:
         return self.value == other.value

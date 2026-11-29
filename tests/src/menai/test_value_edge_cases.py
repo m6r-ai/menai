@@ -38,29 +38,6 @@ class TestMenaiValueEdgeCases:
         result = menai.evaluate("(float+ 1e20 1.0)")
         assert result == 1e20 + 1
 
-    def test_complex_number_edge_cases(self, menai):
-        """Test complex number edge cases."""
-        # Zero complex numbers
-        result = menai.evaluate("(integer->complex 0)")
-        assert result == 0+0j
-
-        # Pure real complex (should simplify to real)
-        result = menai.evaluate("(integer->complex 5)")
-        assert result == 5+0j
-
-        # Pure imaginary complex
-        result = menai.evaluate("(float->complex 0.0 3.0)")
-        assert result == 3j
-
-        # Very small imaginary parts (should simplify based on tolerance)
-        result = menai.evaluate("(float->complex 5.0 1e-15)")
-        # With default tolerance (1e-10), should simplify to real
-        assert result == 5+1e-15j
-
-        # Negative components
-        result = menai.evaluate("(integer->complex -2 -3)")
-        assert result == -2-3j
-
     def test_string_edge_cases(self, menai):
         """Test string edge cases and special characters."""
         # Empty string
@@ -124,25 +101,11 @@ class TestMenaiValueEdgeCases:
         assert result == 3.5
         assert isinstance(result, float)
 
-        # Float to complex promotion via explicit conversion
-        result = menai.evaluate("(complex+ (float->complex 2.5 0.0) (integer->complex 0 1))")
-        assert result == 2.5+1j
-        assert isinstance(result, complex)
-
-        # Integer to complex promotion via explicit conversion
-        result = menai.evaluate("(complex+ (integer->complex 1 0) (float->complex 0.0 1.0))")
-        assert result == 1+1j
-        assert isinstance(result, complex)
-
     def test_value_comparison_edge_cases(self, menai):
         """Test value comparison edge cases."""
         # Floating point comparisons
         assert menai.evaluate("(float=? 0.1 0.1)") is True
         assert menai.evaluate("(float=? 0.0 -0.0)") is True
-
-        # Complex number comparisons
-        assert menai.evaluate("(complex=? (integer->complex 1 2) (integer->complex 1 2))") is True
-        assert menai.evaluate("(complex!=? (integer->complex 1 2) (integer->complex 1 3))") is True
 
         # String comparisons
         assert menai.evaluate('(string=? "" "")') is True
@@ -160,13 +123,6 @@ class TestMenaiValueEdgeCases:
         # Menai might format very small numbers as 0 or in scientific notation
         assert result in ["0", "1e-20", "1e-020"] or "e-" in result
 
-        # Complex numbers with zero parts
-        result = menai.evaluate_and_format("(integer->complex 5 0)")
-        assert result == "5+0j"  # Should format as real
-
-        result = menai.evaluate_and_format("(integer->complex 0 3)")
-        assert result == "3j"  # Should format as pure imaginary
-
         # Empty structures
         result = menai.evaluate_and_format("()")
         assert result == "()"
@@ -181,11 +137,6 @@ class TestMenaiValueEdgeCases:
         assert menai.evaluate("(integer? 5.0)") is False
         assert menai.evaluate("(float? 5.0)") is True
         assert menai.evaluate("(float? 5)") is False
-
-        # Complex number predicates
-        assert menai.evaluate("(complex? (integer->complex 1 2))") is True
-        assert menai.evaluate("(complex? 1j)") is True
-        assert menai.evaluate("(complex? 5)") is False
 
         # String predicates with edge cases
         assert menai.evaluate('(string? "")') is True
@@ -250,9 +201,6 @@ class TestMenaiValueEdgeCases:
         """Test value equality edge cases."""
         # Numeric equality across types
         assert menai.evaluate("(integer=? -0 0)") is True
-
-        # Complex number equality
-        assert menai.evaluate("(complex=? (integer->complex 0 1) 1j)") is True
 
         # List equality
         assert menai.evaluate("(list=? (list 1 2) (list 1 2))") is True
