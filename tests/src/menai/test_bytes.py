@@ -140,7 +140,7 @@ class TestBytesLength:
         assert menai.evaluate(f'(bytes-length (string-hex->bytes "{hex_str}"))') == expected
 
 
-class TestBytesRef:
+class TestBytesNth:
     """Test bytes-nth."""
 
     @pytest.mark.parametrize("hex_str,offset,expected", [
