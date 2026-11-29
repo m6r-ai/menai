@@ -247,6 +247,15 @@ menai`. Currently it includes:
   Records are separated by CRLF with no trailing terminator, and fields are
   quoted only when necessary; the optional second argument is the
   single-character field delimiter (default `,`) (`encode`)
+- `complex.menai` — complex arithmetic over a struct of two floats, `re` and `im`.
+  A complex value is an ordinary struct, so equality, hashing, set and dict
+  membership and `(: complex re im)` destructuring are the struct rules, and
+  construction is a call of the type: `((:: complex complex) 3.0 4.0)`.  Exports
+  the `complex` type with `complex?`, `add`, `sub`, `mul`, `div`, `neg`, `abs`,
+  `real`, `imag`, `exp`, `expn`, `log`, `log10`, `logn`, `sin`, `cos`, `tan`,
+  `sqrt`, plus `to-string` and `from-string` for the `"3+4j"` text form.  `div`
+  raises on a zero divisor and `logn` on a zero base; `tan` and a base of `1+0j`
+  produce NaN rather than raising
 - `deflate-compress.menai` — compresses a bytes value to a raw DEFLATE stream
   (RFC 1951); the optional second argument is a `mode` enum value selecting the
   block encoding (`(mode 'auto)`, `(mode 'stored)`, `(mode 'fixed)`, or

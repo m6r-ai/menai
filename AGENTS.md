@@ -299,6 +299,11 @@ carries the alternatives that were rejected.
 - **Strict numeric typing.** No implicit coercion between `integer` and `float`;
   every arithmetic operator is type-specific.
   See [ADR-0004](docs/adr/0004-strict-numeric-typing.md).
+- **Complex numbers are a standard library capability, not a language type.** The
+  numeric types are `integer` and `float`; a complex value is a struct of two floats
+  supplied by the `complex` module, so there is no complex value type and no `3+4j`
+  literal. An import is what makes the capability visible.
+  See [ADR-0074](docs/adr/0074-complex-is-a-standard-library-capability.md).
 - **Slices raise.** All four slice operations raise on a negative, out-of-range or
   start-after-end index rather than clamping.
   See [ADR-0019](docs/adr/0019-slice-out-of-bounds-raises-error.md).

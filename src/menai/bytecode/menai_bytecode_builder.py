@@ -25,6 +25,7 @@ scratch slot so that the sequential bytecode MOVE instructions are correct.
 """
 
 import array
+import struct
 from dataclasses import dataclass, field
 
 from menai.bytecode.menai_bytecode import CodeObject, Opcode, pack_instruction, make_instructions_array
@@ -205,8 +206,17 @@ class _EmitContext:
 
     def add_constant(self, value: MenaiValue) -> int:
         """Add value to the constant pool if not already present, and return its index."""
-        if isinstance(value, (MenaiInteger, MenaiFloat, MenaiBoolean, MenaiString, MenaiBytes)):
-            key: tuple = (type(value).__name__, value.value)
+        key: tuple
+
+        if isinstance(value, MenaiFloat):
+            # A float is keyed by its bit pattern, not its value: 0.0 and -0.0
+            # compare and hash equal in the host language, so value keying would
+            # give them one pool entry and one literal would silently take the
+            # other's sign.
+            key = (type(value).__name__, struct.pack('<d', value.value))
+
+        elif isinstance(value, (MenaiInteger, MenaiBoolean, MenaiString, MenaiBytes)):
+            key = (type(value).__name__, value.value)
 
         elif isinstance(value, MenaiStructType):
             # Struct type descriptors are logically identified by their tag, which is

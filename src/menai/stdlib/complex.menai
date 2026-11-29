@@ -1,0 +1,458 @@
+; complex — complex arithmetic over a struct of two floats.
+;
+; A complex value is an ordinary struct with two float fields, `re` and `im`.
+; Nothing about it is special-cased in the language: equality, hashing, set and
+; dict membership and pattern destructuring `(: complex re im)` all come from the
+; struct rules, and the language's own display of a value is `(complex 3.0 4.0)`.
+; Construct one by calling the type, or alias the type first:
+;
+;   ((:: complex complex) 3.0 4.0)
+;   (let ((z (:: complex complex))) (z 3.0 4.0))
+;
+; `to-string` and `from-string` are the "3+4j" text form.  Use them for text: the
+; struct's display form is the language's generic one, not this.
+;
+; The arithmetic follows the specification the language implemented natively
+; before the capability moved here, which was Python's `complex`/`cmath`.  The
+; behaviours a caller can observe and cannot infer from the formulas:
+;
+;   - `div` raises on a zero divisor.  `tan` does not: it is sin/cos, and the
+;     specification has no check there, so a zero cosine yields NaN.
+;   - `logn` raises on a zero base, but a base of 1+0j yields NaN rather than
+;     raising, so the base test is the zero test alone and is not delegated to
+;     the logarithm.
+;   - `abs` is sqrt(re^2 + im^2), not hypot; `log` and `div` use hypot-equivalent
+;     magnitudes.
+;   - `expn` of a zero base is 0+0j for every exponent.
+;   - `from-string` accepts a bare real, a bare j/+j/-j, `inf`, `nan` and
+;     surrounding whitespace, and rejects "1+2", "1++2j", "2j3" and "".
+;   - `to-string` prints an integer-valued component as an integer when it fits in
+;     a C long, omits a real part of 0.0, and otherwise uses the shortest
+;     round-trip form.  A zero component prints as "0" whatever its sign, because
+;     the components are floats and their signs follow the float rules, so
+;     `(to-string -0j)` is "0j".
+
+(let (; The type itself: a complex value is a pair of floats.
+      (complex (struct (re im)))
+
+      ; complex? — #t when its argument is a complex value, #f otherwise.  Total: it
+      ; guards with struct? before struct-is-instance?, so a non-struct is #f rather
+      ; than an error.
+      (complex?
+       (lambda (x)
+         (and (struct? x)
+              (struct-is-instance? x complex))))
+
+      ; The positive infinity and the NaN that an unchecked float division can
+      ; produce.  The language raises on division by zero, so the two operations the
+      ; specification leaves unchecked build a non-finite result from these instead.
+      (infinity (float-neg (float-log 0.0)))
+      (not-a-number (float+ infinity (float-log 0.0)))
+
+      ; complex-arg — the value v if it is complex, otherwise a raise naming op.
+      ; Every export passes its arguments through this rather than letting struct-get
+      ; report the failure, so the error names the operation that rejected them.
+      (complex-arg
+       (lambda (op v)
+         (if (complex? v)
+             v
+             (error (string-concat "complex: " op " requires complex arguments")))))
+
+      ; complex-re, complex-im — the components of a value already known to be
+      ; complex.
+      (complex-re
+       (lambda (z)
+         (struct-get z 're)))
+
+      (complex-im
+       (lambda (z)
+         (struct-get z 'im)))
+
+      ; complex-make — a complex value from two floats.
+      (complex-make
+       (lambda (r i)
+         (complex r i)))
+
+      ; complex-zero? — #t when both components are zero, including signed zeros.
+      (complex-zero?
+       (lambda (z)
+         (and (float=? (complex-re z) 0.0)
+              (float=? (complex-im z) 0.0))))
+
+      ; complex-div-raw — the quotient of two complex values with no zero-divisor
+      ; check.  A zero divisor yields NaN components, which is what unchecked
+      ; IEEE division produces there: both numerator components are zero when the
+      ; divisor is zero, so each is 0/0.
+      (complex-div-raw
+       (lambda (x y)
+         (let ((ar (complex-re x))
+               (ai (complex-im x))
+               (br (complex-re y))
+               (bi (complex-im y)))
+           (if (and (float=? br 0.0)
+                    (float=? bi 0.0))
+               (complex-make not-a-number not-a-number)
+               (let ((denom (float+ (float* br br) (float* bi bi))))
+                 (complex-make
+                   (float/ (float+ (float* ar br) (float* ai bi)) denom)
+                   (float/ (float- (float* ai br) (float* ar bi)) denom)))))))
+
+      ; complex-add-of, complex-sub-of, complex-mul-of — the four arithmetic
+      ; operations over values already known to be complex.
+      (complex-add-of
+       (lambda (x y)
+         (complex-make (float+ (complex-re x) (complex-re y)) (float+ (complex-im x) (complex-im y)))))
+
+      (complex-sub-of
+       (lambda (x y)
+         (complex-make (float- (complex-re x) (complex-re y)) (float- (complex-im x) (complex-im y)))))
+
+      (complex-mul-of
+       (lambda (x y)
+         (let ((ar (complex-re x))
+               (ai (complex-im x))
+               (br (complex-re y))
+               (bi (complex-im y)))
+           (complex-make (float- (float* ar br) (float* ai bi)) (float+ (float* ar bi) (float* ai br))))))
+
+      ; complex-sqrt-of — the principal square root.  Each radicand is non-negative
+      ; by the formula, so a rounding error that pushes one below zero is clamped
+      ; rather than allowed to raise.
+      (complex-sqrt-of
+       (lambda (z)
+         (let ((a (complex-re z))
+               (b (complex-im z))
+               (r (float-hypot (complex-re z) (complex-im z))))
+           (complex-make
+             (float-sqrt (float-max 0.0 (float/ (float+ r a) 2.0)))
+             (float*
+               (if (float>=? b 0.0)
+                   1.0
+                   -1.0)
+               (float-sqrt (float-max 0.0 (float/ (float- r a) 2.0))))))))
+
+      ; complex-sin-of, complex-cos-of, complex-tan-of — the trigonometric
+      ; operations.  tan is sin/cos without a zero-divisor check, so a zero cosine
+      ; gives NaN rather than a raise.
+      (complex-sin-of
+       (lambda (z)
+         (let ((a (complex-re z))
+               (b (complex-im z)))
+           (complex-make (float* (float-sin a) (float-cosh b)) (float* (float-cos a) (float-sinh b))))))
+
+      (complex-cos-of
+       (lambda (z)
+         (let ((a (complex-re z))
+               (b (complex-im z)))
+           (complex-make (float* (float-cos a) (float-cosh b)) (float* (float-neg (float-sin a)) (float-sinh b))))))
+
+      (complex-tan-of
+       (lambda (z)
+         (complex-div-raw (complex-sin-of z) (complex-cos-of z))))
+
+      ; complex-exp-of — e^z.
+      (complex-exp-of
+       (lambda (z)
+         (let ((a (complex-re z))
+               (b (complex-im z))
+               (m (float-exp (complex-re z))))
+           (complex-make (float* m (float-cos b)) (float* m (float-sin b))))))
+
+      ; complex-log-of, complex-log10-of — the natural and base-10 logarithms.  The
+      ; magnitude comes from hypot and the argument from atan2, so the branch cut is
+      ; the negative real axis with the argument in (-pi, pi].
+      (complex-log-of
+       (lambda (z)
+         (complex-make
+           (float-log (float-hypot (complex-re z) (complex-im z)))
+           (float-atan2 (complex-im z) (complex-re z)))))
+
+      (complex-log10-of
+       (lambda (z)
+         (let ((l (complex-log-of z))
+               (s (float/ 1.0 (float-log 10.0))))
+           (complex-make (float* (complex-re l) s) (float* (complex-im l) s)))))
+
+      ; complex-component->string — one component in the text form.
+      ;
+      ; An integer-valued component that fits in a C long prints as an integer, so
+      ; "3+4j" rather than "3.0+4.0j".  Every other finite value uses float->string's
+      ; shortest round-trip form; inf and nan print literally, which float->string
+      ; already does.  A zero component prints "0" whatever its sign, because -0.0 is
+      ; integer-valued.
+      (complex-component->string
+       (lambda (v)
+         (if (and (float-finite? v)
+                  (float=? v (float-floor v))
+                  (float<? v 9223372036854775808.0)
+                  (float>=? v -9223372036854775808.0))
+             (integer->string (float->integer v))
+             (float->string v))))
+
+      ; complex-to-string-of — the "a+bj" text form of a value already known to be
+      ; complex.
+      ;
+      ; A real part of 0.0 is omitted.  "0.0" here means whatever float=? calls
+      ; zero, so a negative zero is omitted too: the components are floats and
+      ; their signs follow the float rules, under which a zero component prints as
+      ; "0".  The separator is "+" when the imaginary part is non-negative or NaN;
+      ; otherwise the component's own "-" is the separator.
+      (complex-to-string-of
+       (lambda (z)
+         (let ((r (complex-re z))
+               (i (complex-im z)))
+           (if (float=? r 0.0)
+               (string-concat (complex-component->string i) "j")
+               (string-concat
+                 (complex-component->string r)
+                 (if (or (float>=? i 0.0)
+                         (float-nan? i))
+                     "+"
+                     "")
+                 (complex-component->string i)
+                 "j")))))
+
+      ; complex-has-blank? — #t when s contains a space or a tab.  The text form has
+      ; no internal whitespace, and string->float accepts surrounding whitespace, so
+      ; a blank anywhere means the string is not complex text.  Testing for one is
+      ; what stops "1 +2j" from parsing as 1+2j.
+      (complex-has-blank?
+       (lambda (s)
+         (any-list?
+           (lambda (ch)
+             (or (string=? ch " ")
+                 (string=? ch "\t")))
+           (string->list s))))
+
+      ; complex-split — the index at which the real part of s ends: the index of a
+      ; 'j'/'J', or of a '+'/'-' that is not part of an exponent, or the length of s
+      ; when the whole string is real.  A leading sign belongs to the number that
+      ; follows it, so the scan starts after one.
+      (complex-split
+       (lambda (s)
+         (let ((n (string-length s))
+
+               (start
+                (if (and (integer>? (string-length s) 0)
+                         (or (string=? (string-nth s 0) "+")
+                             (string=? (string-nth s 0) "-")))
+                    1
+                    0)))
+           (let ((boundary?
+                  (lambda (i)
+                    (or (integer>=? i n)
+                        (let ((ch (string-nth s i))
+
+                              (prev
+                               (if (integer=? i 0)
+                                   ""
+                                   (string-nth s (integer- i 1)))))
+                          (or (string=? ch "j")
+                              (string=? ch "J")
+                              (and (or (string=? ch "+")
+                                       (string=? ch "-"))
+                                   (boolean-not
+                                     (or (string=? prev "e")
+                                         (string=? prev "E"))))))))))
+             (let ((walk
+                    (lambda (i)
+                      (if (boundary? i)
+                          i
+                          (walk (integer+ i 1))))))
+               (walk start))))))
+
+      ; complex-coefficient — the coefficient of an imaginary part written before the
+      ; 'j'.  An empty string or a bare "+" means 1, a bare "-" means -1, and
+      ; anything else must parse as a float.  Returns #none when it does not.
+      (complex-coefficient
+       (lambda (text)
+         (if (string=? text "")
+             1.0
+             (if (string=? text "+")
+                 1.0
+                 (if (string=? text "-")
+                     -1.0
+                     (string->float text))))))
+
+      ; complex-from-string-of — parse the text form, or #none when s is not one.
+      ;
+      ; The real part is whatever ends at the split point; then the remainder is
+      ; either "j" (a pure imaginary number whose coefficient is the real part, or
+      ; ±1 when that was a bare sign or absent), or a signed imaginary part ending in
+      ; 'j' that must be the end of the string.
+      (complex-from-string-of
+       (lambda (s)
+         (let ((t (string-trim s)))
+           (if (or (integer=? (string-length t) 0)
+                   (complex-has-blank? t))
+               #none
+               (let ((split (complex-split t))
+                     (n (string-length t)))
+                 (if (integer=? split n)
+                     (let ((r (string->float t)))
+                       (if (float? r)
+                           (complex-make r 0.0)
+                           #none))
+                     (let ((ch (string-nth t split)))
+                       (if (or (string=? ch "j")
+                               (string=? ch "J"))
+                           (let ((i (complex-coefficient (string-slice t 0 split))))
+                             (if (and (integer=? (integer+ split 1) n)
+                                      (float? i))
+                                 (complex-make 0.0 i)
+                                 #none))
+                           (let ((real (string->float (string-slice t 0 split)))
+                                 (tail (string-slice t split))
+                                 (tail-length (integer- n split)))
+                             (if (boolean-not (float? real))
+                                 #none
+                                 (if (string=? tail "+j")
+                                     (complex-make real 1.0)
+                                     (if (string=? tail "-j")
+                                         (complex-make real -1.0)
+                                         (let ((last-ch (string-nth tail (integer- tail-length 1))))
+                                           (if (or (string=? last-ch "j")
+                                                   (string=? last-ch "J"))
+                                               (let ((i (string->float (string-slice tail 0 (integer- tail-length 1)))))
+                                                 (if (float? i)
+                                                     (complex-make real i)
+                                                     #none))
+                                               #none))))))))))))))
+
+      ; add — a + b.
+      (add
+       (lambda (a b)
+         (complex-add-of (complex-arg "add" a) (complex-arg "add" b))))
+
+      ; sub — a - b.
+      (sub
+       (lambda (a b)
+         (complex-sub-of (complex-arg "sub" a) (complex-arg "sub" b))))
+
+      ; mul — a * b.
+      (mul
+       (lambda (a b)
+         (complex-mul-of (complex-arg "mul" a) (complex-arg "mul" b))))
+
+      ; div — a / b.  Raises when b is zero.
+      (div
+       (lambda (a b)
+         (let ((x (complex-arg "div" a))
+               (y (complex-arg "div" b)))
+           (if (complex-zero? y)
+               (error "complex: division by zero")
+               (complex-div-raw x y)))))
+
+      ; neg — -z.
+      (neg
+       (lambda (z)
+         (let ((x (complex-arg "neg" z)))
+           (complex-make (float-neg (complex-re x)) (float-neg (complex-im x))))))
+
+      ; abs — the magnitude sqrt(re^2 + im^2), as a float.  Not hypot: the
+      ; specification's magnitude is the plain formula.
+      (abs
+       (lambda (z)
+         (let ((x (complex-arg "abs" z)))
+           (float-sqrt (float+ (float* (complex-re x) (complex-re x)) (float* (complex-im x) (complex-im x)))))))
+
+      ; real — the real part, as a float.
+      (real
+       (lambda (z)
+         (complex-re (complex-arg "real" z))))
+
+      ; imag — the imaginary part, as a float.
+      (imag
+       (lambda (z)
+         (complex-im (complex-arg "imag" z))))
+
+      ; exp — e^z.
+      (exp
+       (lambda (z)
+         (complex-exp-of (complex-arg "exp" z))))
+
+      ; expn — a^b, named as the builtin exponentiation operators are.  A zero base
+      ; is 0+0j for every exponent.
+      (expn
+       (lambda (a b)
+         (let ((x (complex-arg "expn" a))
+               (y (complex-arg "expn" b)))
+           (if (complex-zero? x)
+               (complex-make 0.0 0.0)
+               (complex-exp-of (complex-mul-of y (complex-log-of x)))))))
+
+      ; log — the natural logarithm.
+      (log
+       (lambda (z)
+         (complex-log-of (complex-arg "log" z))))
+
+      ; log10 — the base-10 logarithm.
+      (log10
+       (lambda (z)
+         (complex-log10-of (complex-arg "log10" z))))
+
+      ; logn — the logarithm of a in base b.  Raises when b is zero; b of 1+0j gives
+      ; NaN, because the base test is the zero test alone.
+      (logn
+       (lambda (a b)
+         (let ((x (complex-arg "logn" a))
+               (y (complex-arg "logn" b)))
+           (if (complex-zero? y)
+               (error "complex: log base must not be zero")
+               (complex-div-raw (complex-log-of x) (complex-log-of y))))))
+
+      ; sin — the sine.
+      (sin
+       (lambda (z)
+         (complex-sin-of (complex-arg "sin" z))))
+
+      ; cos — the cosine.
+      (cos
+       (lambda (z)
+         (complex-cos-of (complex-arg "cos" z))))
+
+      ; tan — the tangent.  sin/cos without a zero-divisor check.
+      (tan
+       (lambda (z)
+         (complex-tan-of (complex-arg "tan" z))))
+
+      ; sqrt — the principal square root.
+      (sqrt
+       (lambda (z)
+         (complex-sqrt-of (complex-arg "sqrt" z))))
+
+      ; to-string — the "a+bj" text form of z.
+      (to-string
+       (lambda (z)
+         (complex-to-string-of (complex-arg "to-string" z))))
+
+      ; from-string — parse the text form of a complex number, or #none when s is not
+      ; one.  Raises when s is not a string.  Accepts a bare real ("3"), a bare
+      ; j/+j/-j, inf, nan, and surrounding whitespace.
+      (from-string
+       (lambda (s)
+         (if (string? s)
+             (complex-from-string-of s)
+             (error "complex: from-string requires a string")))))
+
+  (export complex
+          complex?
+          add
+          sub
+          mul
+          div
+          neg
+          abs
+          real
+          imag
+          exp
+          expn
+          log
+          log10
+          logn
+          sin
+          cos
+          tan
+          sqrt
+          to-string
+          from-string))

@@ -14,7 +14,7 @@ the duplicate.
 The fold_constants pass runs after coalescing.  Where an opcode accepts a
 constant operand, the constant is encoded directly in the instruction and the
 LOAD_CONST is removed if no uses of its register remain.  The integer, float,
-complex, and string opcode families all accept constant operands, so constants
+and string opcode families all accept constant operands, so constants
 feeding them no longer appear as loads.  Opcodes outside those families (dict,
 list, set, struct, bytes, vector) still load their constants.
 
@@ -33,7 +33,10 @@ Covers:
   6. Distinct constants of the same type are not coalesced
   7. Nested functions coalesce independently
   8. Struct type descriptors are coalesced in the constant pool
+  9. Floats are keyed by bit pattern, so 0.0 and -0.0 keep separate pool entries
 """
+
+import math
 
 import pytest
 from menai import Menai
@@ -434,6 +437,32 @@ class TestStructTypeConstantCoalescing:
                   (struct-is-instance? b Vec))))
         """
         assert menai.evaluate(src) == [True, False, True]
+
+
+class TestFloatConstantCoalescing:
+    """Floats are keyed by bit pattern, so a signed zero is not coalesced away."""
+
+    def test_negative_zero_before_positive_zero(self, menai):
+        """A -0.0 literal read before a 0.0 literal keeps its sign."""
+        assert menai.evaluate_and_format("(list (float->string -0.0) (float->string 0.0))") == '("-0.0" "0.0")'
+
+    def test_positive_zero_before_negative_zero(self, menai):
+        """A 0.0 literal read before a -0.0 literal keeps its sign."""
+        assert menai.evaluate_and_format("(list (float->string 0.0) (float->string -0.0))") == '("0.0" "-0.0")'
+
+    def test_signed_zeros_have_separate_pool_entries(self):
+        """
+        0.0 and -0.0 compare and hash equal in the host language, so value
+        keying would give them one pool entry and one literal would take the
+        other's sign.
+        """
+        code = _compile("(list (float->string -0.0) (float->string 0.0))")
+        zeros = [
+            c for c in code.constants
+            if type(c).__name__ == "MenaiFloat" and float(c.value) == 0.0
+        ]
+        assert len(zeros) == 2
+        assert sorted(math.copysign(1.0, c.value) for c in zeros) == [-1.0, 1.0]
 
 
 def _enum_type_constants(code, name: str) -> list:

@@ -40,6 +40,10 @@ New features:
 - Added `string-with` and `list-with`, so that every container with a positional
   element read has a matching element update: `(string-with s i ch)` replaces the
   codepoint at an index and `(list-with lst i x)` replaces the element.
+- `complex` is a standard library module: complex arithmetic over a struct of two
+  floats, with the `"3+4j"` text form in `to-string` and `from-string`.  It replaces
+  the language type removed above, so a caller imports the capability and constructs
+  values by calling the type; see ADR-0074.
 
 Internal structure changes:
 
@@ -64,6 +68,10 @@ Bug fixes:
 - A program whose code object tree could not be converted to native code objects,
   because a host-supplied value was of a type the bridge cannot convert, crashed
   the interpreter instead of raising the conversion error.
+- A float constant's identity was its value, so `0.0` and `-0.0` shared one constant
+  pool entry and one literal silently took the other's sign.  Floats are now keyed by
+  bit pattern in the constant pool, in VCode constant coalescing, and in CSE, so a
+  signed zero keeps its sign whatever else the program contains.
 
 ## v0.12.1 (2026-11-23)
 

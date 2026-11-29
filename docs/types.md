@@ -4,6 +4,11 @@ Menai has the following types. All values are immutable — no type's value can 
 modified in place. Every operation that appears to "modify" a value actually returns
 a new value.
 
+The numeric types are `integer` and `float`. Complex numbers are not a language
+type: the [`complex`](modules.md#standard-library-modules) standard library module
+supplies them as a struct of two floats, with its own arithmetic and its own
+`"3+4j"` text form.
+
 ## integer
 
 Signed arbitrary-precision integers.

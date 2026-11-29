@@ -49,6 +49,8 @@ or reorder; the only observable effect an instruction can have beyond its
 result is raising, which the dominance condition covers.
 """
 
+import struct
+
 from menai.cfg.menai_cfg import (
     MenaiCFGBuiltinInstr,
     MenaiCFGConstInstr,
@@ -72,6 +74,21 @@ from menai.cfg.menai_cfg_optimization_pass import (
     substitute_value_in_function,
 )
 from menai.menai_builtin_registry import BUILTINS
+from menai.menai_value import MenaiFloat
+
+
+def _same_constant(a: object, b: object) -> bool:
+    """
+    Return whether two constant values are interchangeable.
+
+    Floats are compared by bit pattern, not by value: 0.0 and -0.0 are equal,
+    but they denote different values, and treating them as one would give one
+    occurrence the other's sign.
+    """
+    if isinstance(a, MenaiFloat) and isinstance(b, MenaiFloat):
+        return struct.pack("<d", a.value) == struct.pack("<d", b.value)
+
+    return a == b
 
 
 def _canonical_const_ids(func: MenaiCFGFunction) -> dict[int, int]:
@@ -85,10 +102,12 @@ def _canonical_const_ids(func: MenaiCFGFunction) -> dict[int, int]:
     the same expression as one that uses the other.  Keying operands by
     canonical id lets CSE recognise them as the same expression.
 
-    Constants are compared by value.  The canonical id for a group is the id of
-    its first-seen member.  A constant value that is not hashable (a list or a
-    dict) is compared with `==` against the representatives seen so far, which
-    is a value comparison for those types.
+    Constants are compared by value, except floats, which are compared by bit
+    pattern so that a signed zero is not merged with a plain zero.  The
+    canonical id for a group is the id of its first-seen member.  A constant
+    value that is not hashable (a list or a dict) is compared with `==` against
+    the representatives seen so far, which is a value comparison for those
+    types.
     """
     canonical: dict[int, int] = {}
     representatives: list[tuple[object, int]] = []
@@ -100,7 +119,7 @@ def _canonical_const_ids(func: MenaiCFGFunction) -> dict[int, int]:
 
             value = instr.value
             for seen_value, seen_id in representatives:
-                if seen_value == value:
+                if _same_constant(seen_value, value):
                     canonical[instr.result.id] = seen_id
                     break
 

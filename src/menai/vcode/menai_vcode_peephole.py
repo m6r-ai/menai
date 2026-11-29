@@ -213,6 +213,8 @@ the same-slot moves that the coalescing produces.
 """
 
 
+import struct
+
 from menai.vcode.menai_vcode import (
     MenaiVCodeFunction,
     MenaiVCodeInstr,
@@ -262,15 +264,19 @@ def _const_key(value: MenaiValue) -> tuple:
     """
     Return a hashable key identifying a constant value for deduplication.
 
-    Scalar types (integer, float, boolean, string, bytes) are keyed
-    by (type_name, value) so that distinct values of the same type compare
-    correctly.  Struct type descriptors are keyed by (type_name, tag) because
-    they are logically identified by their tag and each constructor call site
-    lowers the declaration to a fresh descriptor object.  All other types are
-    keyed by object identity, matching the bytecode builder's add_constant
-    logic.
+    Scalar types (integer, boolean, string, bytes) are keyed by
+    (type_name, value) so that distinct values of the same type compare
+    correctly.  A float is keyed by its bit pattern instead, because 0.0 and
+    -0.0 compare and hash equal and value keying would give them one entry.
+    Struct type descriptors are keyed by (type_name, tag) because they are
+    logically identified by their tag and each constructor call site lowers the
+    declaration to a fresh descriptor object.  All other types are keyed by
+    object identity, matching the bytecode builder's add_constant logic.
     """
-    if isinstance(value, (MenaiInteger, MenaiFloat, MenaiBoolean, MenaiString, MenaiBytes)):
+    if isinstance(value, MenaiFloat):
+        return (type(value).__name__, struct.pack('<d', value.value))
+
+    if isinstance(value, (MenaiInteger, MenaiBoolean, MenaiString, MenaiBytes)):
         return (type(value).__name__, value.value)
 
     if isinstance(value, MenaiStructType):

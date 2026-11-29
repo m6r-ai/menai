@@ -1,0 +1,610 @@
+; Tests for complex.menai
+
+(let ((cx (import "complex"))
+      (t (import "menai-test"))
+      (complex (:: cx complex))
+      (complex? (:: cx complex?))
+      (add (:: cx add))
+      (sub (:: cx sub))
+      (mul (:: cx mul))
+      (div (:: cx div))
+      (neg (:: cx neg))
+      (abs (:: cx abs))
+      (real (:: cx real))
+      (imag (:: cx imag))
+      (exp (:: cx exp))
+      (expn (:: cx expn))
+      (log (:: cx log))
+      (log10 (:: cx log10))
+      (logn (:: cx logn))
+      (sin (:: cx sin))
+      (cos (:: cx cos))
+      (tan (:: cx tan))
+      (sqrt (:: cx sqrt))
+      (to-string (:: cx to-string))
+      (from-string (:: cx from-string))
+      (assert-equal (:: t assert-equal))
+      (expect-pass (:: t expect-pass))
+      (expect-fail (:: t expect-fail))
+
+      ; The non-finite values the specification's unchecked operations can
+      ; produce, built the way the module builds them.
+      (inf (float-neg (float-log 0.0)))
+      (nan (float+ inf (float-log 0.0)))
+
+      ; approx? — #t when a and b agree to within 1e-12 of each other as complex
+      ; values.  Used where a transcendental result is not exactly representable.
+      (approx?
+       (lambda (a b)
+         (float<? (abs (sub a b)) 1e-12)))
+
+      ; Another struct type with the same fields, for the predicate's type test.
+      (pair (struct (re im)))
+
+      ; complex? accepts a value built by calling the type.
+      (test-predicate-accepts
+       (lambda ()
+         (assert-equal (complex? (complex 3.0 4.0)) #t)))
+
+      ; complex? rejects an integer.
+      (test-predicate-integer
+       (lambda ()
+         (assert-equal (complex? 42) #f)))
+
+      ; complex? rejects a float.
+      (test-predicate-float
+       (lambda ()
+         (assert-equal (complex? 3.14) #f)))
+
+      ; complex? rejects another struct type, even one with the same fields.
+      (test-predicate-other-struct
+       (lambda ()
+         (assert-equal (complex? (pair 3.0 4.0)) #f)))
+
+      ; complex? rejects #none.
+      (test-predicate-none
+       (lambda ()
+         (assert-equal (complex? #none) #f)))
+
+      ; A complex value destructures with the type pattern, so its components are
+      ; the struct's fields and nothing more.
+      (test-destructures
+       (lambda ()
+         (assert-equal
+           (match (complex 3.0 4.0)
+             ((: complex r i) (list r i)))
+           (list 3.0 4.0))))
+
+      ; The type name is the module's export name.
+      (test-type-name
+       (lambda ()
+         (assert-equal (structtype-name (struct-type (complex 3.0 4.0))) "complex")))
+
+      ; Equality is the language's struct equality.
+      (test-equality
+       (lambda ()
+         (assert-equal (struct=? (complex 1.0 2.0) (complex 1.0 2.0)) #t)))
+
+      ; Two values with different components are unequal.
+      (test-inequality
+       (lambda ()
+         (assert-equal (struct=? (complex 1.0 2.0) (complex 1.0 3.0)) #f)))
+
+      ; A complex value is hashable, so it can be a set member.
+      (test-set-member
+       (lambda ()
+         (assert-equal (set-member? (set (complex 1.0 2.0)) (complex 1.0 2.0)) #t)))
+
+      ; A complex value is hashable, so it can be a dict key.
+      (test-dict-key
+       (lambda ()
+         (assert-equal (dict-get (dict (complex 1.0 2.0) "value") (complex 1.0 2.0)) "value")))
+
+      ; (1+2i) + (3+4i) = 4+6i.
+      (test-add
+       (lambda ()
+         (assert-equal (add (complex 1.0 2.0) (complex 3.0 4.0)) (complex 4.0 6.0))))
+
+      ; (5+3i) - (2+1i) = 3+2i.
+      (test-sub
+       (lambda ()
+         (assert-equal (sub (complex 5.0 3.0) (complex 2.0 1.0)) (complex 3.0 2.0))))
+
+      ; (2+3i) * (1+4i) = -10+11i.
+      (test-mul
+       (lambda ()
+         (assert-equal (mul (complex 2.0 3.0) (complex 1.0 4.0)) (complex -10.0 11.0))))
+
+      ; (4+2i) / (1+1i) = 3-i.
+      (test-div
+       (lambda ()
+         (assert-equal (approx? (div (complex 4.0 2.0) (complex 1.0 1.0)) (complex 3.0 -1.0)) #t)))
+
+      ; Division by a zero divisor raises.
+      (test-div-by-zero
+       (lambda ()
+         (div (complex 1.0 0.0) (complex 0.0 0.0))))
+
+      ; -(3+4i) = -3-4i.
+      (test-neg
+       (lambda ()
+         (assert-equal (neg (complex 3.0 4.0)) (complex -3.0 -4.0))))
+
+      ; Multiplication by the imaginary unit rotates a real value onto the
+      ; imaginary axis.
+      (test-mul-by-i
+       (lambda ()
+         (assert-equal (mul (complex 2.0 0.0) (complex 0.0 1.0)) (complex 0.0 2.0))))
+
+      ; Addition is commutative.
+      (test-add-commutative
+       (lambda ()
+         (let ((a (complex 1.5 -2.5))
+               (b (complex -0.5 4.0)))
+           (assert-equal (add a b) (add b a)))))
+
+      ; The operations are first-class values: apply reaches them.
+      (test-first-class
+       (lambda ()
+         (assert-equal (apply add (list (complex 1.0 1.0) (complex 2.0 2.0))) (complex 3.0 3.0))))
+
+      ; A fold over a list of complex values sums them.
+      (test-fold
+       (lambda ()
+         (assert-equal
+           (fold-list add (complex 0.0 0.0) (list (complex 1.0 0.0) (complex 0.0 1.0) (complex 1.0 1.0)))
+           (complex 2.0 2.0))))
+
+      ; real extracts the real part as a float.
+      (test-real
+       (lambda ()
+         (assert-equal (real (complex 3.5 -4.5)) 3.5)))
+
+      ; imag extracts the imaginary part as a float.
+      (test-imag
+       (lambda ()
+         (assert-equal (imag (complex 3.5 -4.5)) -4.5)))
+
+      ; The components of a pure imaginary value are 0.0 and the coefficient.
+      (test-pure-imaginary-components
+       (lambda ()
+         (assert-equal (list (real (complex 0.0 7.0)) (imag (complex 0.0 7.0))) (list 0.0 7.0))))
+
+      ; |3+4i| = 5.
+      (test-abs
+       (lambda ()
+         (assert-equal (abs (complex 3.0 4.0)) 5.0)))
+
+      ; The magnitude ignores the signs of the components: |-3-4i| = 5.
+      (test-abs-negative
+       (lambda ()
+         (assert-equal (abs (complex -3.0 -4.0)) 5.0)))
+
+      ; |i| = 1.
+      (test-abs-imaginary-unit
+       (lambda ()
+         (assert-equal (abs (complex 0.0 1.0)) 1.0)))
+
+      ; The magnitude is sqrt(re^2 + im^2), not hypot: a magnitude that would
+      ; overflow only in the squared form overflows here too.
+      (test-abs-is-not-hypot
+       (lambda ()
+         (assert-equal (float-inf? (abs (complex 1e200 1e200))) #t)))
+
+      ; e^(0+0i) = 1.
+      (test-exp-zero
+       (lambda ()
+         (assert-equal (exp (complex 0.0 0.0)) (complex 1.0 0.0))))
+
+      ; Euler's identity: e^(i*pi) = -1.
+      (test-exp-euler
+       (lambda ()
+         (assert-equal (approx? (exp (complex 0.0 pi)) (complex -1.0 0.0)) #t)))
+
+      ; e^(i*pi/2) = i.
+      (test-exp-quarter-turn
+       (lambda ()
+         (assert-equal (approx? (exp (complex 0.0 (float/ pi 2.0))) (complex 0.0 1.0)) #t)))
+
+      ; (2+0i)^(10+0i) = 1024.
+      (test-expn
+       (lambda ()
+         (assert-equal (approx? (expn (complex 2.0 0.0) (complex 10.0 0.0)) (complex 1024.0 0.0)) #t)))
+
+      ; (1+i)^2 = 2i.
+      (test-expn-imaginary
+       (lambda ()
+         (assert-equal (approx? (expn (complex 1.0 1.0) (complex 2.0 0.0)) (complex 0.0 2.0)) #t)))
+
+      ; A zero base is 0+0i for every exponent, including a zero exponent.
+      (test-expn-zero-base
+       (lambda ()
+         (assert-equal (expn (complex 0.0 0.0) (complex 0.0 0.0)) (complex 0.0 0.0))))
+
+      ; log(1) = 0.
+      (test-log-one
+       (lambda ()
+         (assert-equal (log (complex 1.0 0.0)) (complex 0.0 0.0))))
+
+      ; log(-1) = i*pi: the branch cut is the negative real axis.
+      (test-log-negative-real
+       (lambda ()
+         (assert-equal (approx? (log (complex -1.0 0.0)) (complex 0.0 pi)) #t)))
+
+      ; log(i) = i*pi/2.
+      (test-log-imaginary-unit
+       (lambda ()
+         (assert-equal (approx? (log (complex 0.0 1.0)) (complex 0.0 (float/ pi 2.0))) #t)))
+
+      ; log10(100) = 2.
+      (test-log10
+       (lambda ()
+         (assert-equal (approx? (log10 (complex 100.0 0.0)) (complex 2.0 0.0)) #t)))
+
+      ; logn(100, 10) = 2 agrees with log10.
+      (test-logn-base-ten
+       (lambda ()
+         (assert-equal (approx? (logn (complex 100.0 0.0) (complex 10.0 0.0)) (complex 2.0 0.0)) #t)))
+
+      ; logn(-1, 2) = i*pi/ln(2).
+      (test-logn-negative-real
+       (lambda ()
+         (assert-equal
+           (approx? (logn (complex -1.0 0.0) (complex 2.0 0.0)) (complex 0.0 (float/ pi (float-log 2.0))))
+           #t)))
+
+      ; A zero base raises.
+      (test-logn-zero-base
+       (lambda ()
+         (logn (complex 1.0 0.0) (complex 0.0 0.0))))
+
+      ; A base of 1+0i yields NaN rather than raising: the base test is the zero
+      ; test alone, so the logarithm's zero does not become a raise.
+      (test-logn-base-one-yields-nan
+       (lambda ()
+         (let ((r (logn (complex 2.0 0.0) (complex 1.0 0.0))))
+           (assert-equal (list (float-nan? (real r)) (float-nan? (imag r))) (list #t #t)))))
+
+      ; sin(0) = 0.
+      (test-sin-zero
+       (lambda ()
+         (assert-equal (sin (complex 0.0 0.0)) (complex 0.0 0.0))))
+
+      ; sin(i) = i*sinh(1).
+      (test-sin-imaginary-unit
+       (lambda ()
+         (assert-equal (sin (complex 0.0 1.0)) (complex 0.0 (float-sinh 1.0)))))
+
+      ; cos(i) = cosh(1).
+      (test-cos-imaginary-unit
+       (lambda ()
+         (assert-equal (cos (complex 0.0 1.0)) (complex (float-cosh 1.0) 0.0))))
+
+      ; sin^2 + cos^2 = 1 for a genuinely complex argument.
+      (test-pythagorean-identity
+       (lambda ()
+         (let ((z (complex 1.0 2.0)))
+           (assert-equal (approx? (add (mul (sin z) (sin z)) (mul (cos z) (cos z))) (complex 1.0 0.0)) #t))))
+
+      ; sin is odd and cos is even.
+      (test-sin-odd
+       (lambda ()
+         (let ((z (complex 1.0 2.0)))
+           (assert-equal (approx? (sin (neg z)) (neg (sin z))) #t))))
+
+      (test-cos-even
+       (lambda ()
+         (let ((z (complex 1.0 2.0)))
+           (assert-equal (approx? (cos (neg z)) (cos z)) #t))))
+
+      ; tan(i) = i*tanh(1).
+      (test-tan-imaginary-unit
+       (lambda ()
+         (assert-equal (approx? (tan (complex 0.0 1.0)) (complex 0.0 (float-tanh 1.0))) #t)))
+
+      ; tan is sin/cos and does not raise on a zero cosine.
+      (test-tan-does-not-raise
+       (lambda ()
+         (let ((r (tan (complex 0.0 0.0))))
+           (assert-equal (list (float-nan? (real r)) (float-nan? (imag r))) (list #f #f)))))
+
+      ; sqrt(-4) = 2i: the branch cut puts the result on the positive imaginary
+      ; axis when the imaginary part is not negative.
+      (test-sqrt-negative-real
+       (lambda ()
+         (assert-equal (sqrt (complex -4.0 0.0)) (complex 0.0 2.0))))
+
+      ; sqrt(3+4i) = 2+i.
+      (test-sqrt
+       (lambda ()
+         (assert-equal (sqrt (complex 3.0 4.0)) (complex 2.0 1.0))))
+
+      ; The other side of the cut: sqrt(-4i) has a negative imaginary part.
+      (test-sqrt-negative-imaginary
+       (lambda ()
+         (assert-equal (approx? (sqrt (complex 0.0 -4.0)) (complex (float-sqrt 2.0) (float-neg (float-sqrt 2.0)))) #t)))
+
+      ; A square root squared is the original value.
+      (test-sqrt-round-trip
+       (lambda ()
+         (let ((z (complex 1.0 2.0)))
+           (assert-equal (approx? (mul (sqrt z) (sqrt z)) z) #t))))
+
+      ; Components that are integer-valued print as integers.
+      (test-to-string-integers
+       (lambda ()
+         (assert-equal (to-string (complex 3.0 4.0)) "3+4j")))
+
+      ; A zero real part is omitted.
+      (test-to-string-pure-imaginary
+       (lambda ()
+         (assert-equal (to-string (complex 0.0 1.0)) "1j")))
+
+      ; A zero imaginary part is printed.
+      (test-to-string-real
+       (lambda ()
+         (assert-equal (to-string (complex 3.0 0.0)) "3+0j")))
+
+      ; A negative imaginary part supplies its own minus sign.
+      (test-to-string-negative
+       (lambda ()
+         (assert-equal (to-string (complex -1.0 -2.0)) "-1-2j")))
+
+      ; A zero imaginary part prints as plain zero, whatever its sign: the
+      ; component is a float and follows the float rules.
+      (test-to-string-signed-zero-imaginary
+       (lambda ()
+         (assert-equal (to-string (complex 0.0 (float-neg 0.0))) "0j")))
+
+      ; A zero real part is omitted, whatever its sign, so only the imaginary part
+      ; is printed.
+      (test-to-string-signed-zero-real
+       (lambda ()
+         (assert-equal (to-string (complex (float-neg 0.0) 2.0)) "2j")))
+
+      ; A component too large for a C long uses the round-trip form instead of an
+      ; integer.
+      (test-to-string-large-component
+       (lambda ()
+         (assert-equal (to-string (complex 9223372036854775808.0 0.0)) "9.223372036854776e+18+0j")))
+
+      ; A non-integer component uses the round-trip form.
+      (test-to-string-fraction
+       (lambda ()
+         (assert-equal (to-string (complex 1.5 -0.25)) "1.5-0.25j")))
+
+      ; Infinity and NaN print literally.
+      (test-to-string-infinity
+       (lambda ()
+         (assert-equal (to-string (complex inf 0.0)) "inf+0j")))
+
+      ; A NaN imaginary part still takes the "+" separator.
+      (test-to-string-nan-imaginary
+       (lambda ()
+         (assert-equal (to-string (complex 0.0 nan)) "nanj")))
+
+      ; A bare real parses, with a zero imaginary part.
+      (test-from-string-real
+       (lambda ()
+         (assert-equal (from-string "3") (complex 3.0 0.0))))
+
+      ; A fractional real parses.
+      (test-from-string-fraction
+       (lambda ()
+         (assert-equal (from-string "1.5") (complex 1.5 0.0))))
+
+      ; A bare "j" is the imaginary unit.
+      (test-from-string-bare-j
+       (lambda ()
+         (assert-equal (from-string "j") (complex 0.0 1.0))))
+
+      ; A bare "+j" is the imaginary unit.
+      (test-from-string-plus-j
+       (lambda ()
+         (assert-equal (from-string "+j") (complex 0.0 1.0))))
+
+      ; A bare "-j" is the negated imaginary unit.
+      (test-from-string-minus-j
+       (lambda ()
+         (assert-equal (from-string "-j") (complex 0.0 -1.0))))
+
+      ; A coefficient before "j" is a pure imaginary value.
+      (test-from-string-coefficient
+       (lambda ()
+         (assert-equal (from-string "3j") (complex 0.0 3.0))))
+
+      ; A signed imaginary part follows a real part.
+      (test-from-string-both-parts
+       (lambda ()
+         (assert-equal (from-string "2.5-0.5j") (complex 2.5 -0.5))))
+
+      ; An exponent's sign is not a part separator.
+      (test-from-string-exponent
+       (lambda ()
+         (assert-equal (from-string "1e2+3e-1j") (complex 100.0 0.3))))
+
+      ; Surrounding whitespace is accepted.
+      (test-from-string-trimmed
+       (lambda ()
+         (assert-equal (from-string " 1+2j ") (complex 1.0 2.0))))
+
+      ; "inf" and "nan" parse as their values.
+      (test-from-string-infinity
+       (lambda ()
+         (assert-equal (from-string "inf") (complex inf 0.0))))
+
+      (test-from-string-nan
+       (lambda ()
+         (assert-equal (float-nan? (real (from-string "nan"))) #t)))
+
+      ; to-string and from-string are inverses for a value with exact components.
+      (test-text-round-trip
+       (lambda ()
+         (assert-equal (from-string (to-string (complex 3.0 -4.0))) (complex 3.0 -4.0))))
+
+      ; A real part followed by an unsigned imaginary part is not complex text.
+      (test-rejects-missing-sign
+       (lambda ()
+         (assert-equal (from-string "1+2") #none)))
+
+      ; A doubled sign is not complex text.
+      (test-rejects-double-sign
+       (lambda ()
+         (assert-equal (from-string "1++2j") #none)))
+
+      ; Trailing text after the "j" is not complex text.
+      (test-rejects-trailing-text
+       (lambda ()
+         (assert-equal (from-string "2j3") #none)))
+
+      ; The empty string is not complex text.
+      (test-rejects-empty
+       (lambda ()
+         (assert-equal (from-string "") #none)))
+
+      ; A non-numeric string is not complex text.
+      (test-rejects-word
+       (lambda ()
+         (assert-equal (from-string "hello") #none)))
+
+      ; Whitespace inside the text form is not accepted, so "1 +2j" is not 1+2j.
+      (test-rejects-inner-blank
+       (lambda ()
+         (assert-equal (from-string "1 +2j") #none)))
+
+      ; A non-string is a type error, not a parse failure.
+      (test-from-string-non-string
+       (lambda ()
+         (from-string 42)))
+
+      ; An integer argument is rejected, so a caller cannot mistake an integer for
+      ; a complex value.
+      (test-add-rejects-integer
+       (lambda ()
+         (add 1 (complex 1.0 1.0))))
+
+      ; A zero divisor raises rather than returning infinity.
+      (test-div-by-zero-message
+       (lambda ()
+         (div (complex 1.0 1.0) (complex 0.0 0.0))))
+
+      (tests
+       (list
+         (list
+           "construction"
+           (list
+             (expect-pass "complex? accepts a complex value" test-predicate-accepts)
+             (expect-pass "complex? rejects an integer" test-predicate-integer)
+             (expect-pass "complex? rejects a float" test-predicate-float)
+             (expect-pass "complex? rejects another struct type" test-predicate-other-struct)
+             (expect-pass "complex? rejects #none" test-predicate-none)
+             (expect-pass "a value destructures with the type pattern" test-destructures)
+             (expect-pass "the type name is complex" test-type-name)
+             (expect-pass "equality is struct equality" test-equality)
+             (expect-pass "unequal values are unequal" test-inequality)
+             (expect-pass "a complex value is a set member" test-set-member)
+             (expect-pass "a complex value is a dict key" test-dict-key)))
+
+         (list
+           "arithmetic"
+           (list
+             (expect-pass "addition" test-add)
+             (expect-pass "subtraction" test-sub)
+             (expect-pass "multiplication" test-mul)
+             (expect-pass "division" test-div)
+             (expect-fail "division by zero raises" test-div-by-zero "division by zero")
+             (expect-pass "negation" test-neg)
+             (expect-pass "multiplication by i" test-mul-by-i)
+             (expect-pass "addition is commutative" test-add-commutative)
+             (expect-pass "operations are first-class" test-first-class)
+             (expect-pass "a fold over complex values" test-fold)
+             (expect-fail "an integer argument is rejected" test-add-rejects-integer "requires complex arguments")
+             (expect-fail "division by zero names the operation" test-div-by-zero-message "division by zero")))
+
+         (list
+           "components"
+           (list
+             (expect-pass "real part" test-real)
+             (expect-pass "imaginary part" test-imag)
+             (expect-pass "pure imaginary components" test-pure-imaginary-components)
+             (expect-pass "magnitude" test-abs)
+             (expect-pass "magnitude ignores signs" test-abs-negative)
+             (expect-pass "magnitude of the imaginary unit" test-abs-imaginary-unit)
+             (expect-pass "magnitude is not hypot" test-abs-is-not-hypot)))
+
+         (list
+           "exponential and logarithm"
+           (list
+             (expect-pass "exp of zero" test-exp-zero)
+             (expect-pass "Euler's identity" test-exp-euler)
+             (expect-pass "exp of a quarter turn" test-exp-quarter-turn)
+             (expect-pass "integer power" test-expn)
+             (expect-pass "power of an imaginary base" test-expn-imaginary)
+             (expect-pass "zero base" test-expn-zero-base)
+             (expect-pass "log of one" test-log-one)
+             (expect-pass "log of a negative real" test-log-negative-real)
+             (expect-pass "log of the imaginary unit" test-log-imaginary-unit)
+             (expect-pass "base-10 logarithm" test-log10)
+             (expect-pass "logarithm in base ten" test-logn-base-ten)
+             (expect-pass "logarithm of a negative real in base two" test-logn-negative-real)
+             (expect-fail "a zero base raises" test-logn-zero-base "log base")
+             (expect-pass "a base of one yields nan" test-logn-base-one-yields-nan)))
+
+         (list
+           "trigonometry"
+           (list
+             (expect-pass "sine of zero" test-sin-zero)
+             (expect-pass "sine of the imaginary unit" test-sin-imaginary-unit)
+             (expect-pass "cosine of the imaginary unit" test-cos-imaginary-unit)
+             (expect-pass "sin^2 + cos^2 = 1" test-pythagorean-identity)
+             (expect-pass "sine is odd" test-sin-odd)
+             (expect-pass "cosine is even" test-cos-even)
+             (expect-pass "tangent of the imaginary unit" test-tan-imaginary-unit)
+             (expect-pass "tangent of zero does not raise" test-tan-does-not-raise)))
+
+         (list
+           "square root"
+           (list
+             (expect-pass "square root of a negative real" test-sqrt-negative-real)
+             (expect-pass "square root of 3+4i" test-sqrt)
+             (expect-pass "square root of a negative imaginary" test-sqrt-negative-imaginary)
+             (expect-pass "a square root squared is the value" test-sqrt-round-trip)))
+
+         (list
+           "text form"
+           (list
+             (expect-pass "integer components" test-to-string-integers)
+             (expect-pass "zero real part omitted" test-to-string-pure-imaginary)
+             (expect-pass "zero imaginary part printed" test-to-string-real)
+             (expect-pass "negative imaginary part" test-to-string-negative)
+             (expect-pass "a zero imaginary part prints as zero" test-to-string-signed-zero-imaginary)
+             (expect-pass "a zero real part is omitted" test-to-string-signed-zero-real)
+             (expect-pass "a component too large for an integer" test-to-string-large-component)
+             (expect-pass "a fractional component" test-to-string-fraction)
+             (expect-pass "infinity" test-to-string-infinity)
+             (expect-pass "nan imaginary part" test-to-string-nan-imaginary)))
+
+         (list
+           "parsing"
+           (list
+             (expect-pass "a bare real" test-from-string-real)
+             (expect-pass "a fractional real" test-from-string-fraction)
+             (expect-pass "a bare j" test-from-string-bare-j)
+             (expect-pass "a bare +j" test-from-string-plus-j)
+             (expect-pass "a bare -j" test-from-string-minus-j)
+             (expect-pass "a coefficient" test-from-string-coefficient)
+             (expect-pass "both parts" test-from-string-both-parts)
+             (expect-pass "an exponent sign is not a separator" test-from-string-exponent)
+             (expect-pass "surrounding whitespace" test-from-string-trimmed)
+             (expect-pass "infinity" test-from-string-infinity)
+             (expect-pass "nan" test-from-string-nan)
+             (expect-pass "text round-trip" test-text-round-trip)
+             (expect-pass "a missing sign is rejected" test-rejects-missing-sign)
+             (expect-pass "a doubled sign is rejected" test-rejects-double-sign)
+             (expect-pass "trailing text is rejected" test-rejects-trailing-text)
+             (expect-pass "the empty string is rejected" test-rejects-empty)
+             (expect-pass "a word is rejected" test-rejects-word)
+             (expect-pass "an inner blank is rejected" test-rejects-inner-blank)
+             (expect-fail "a non-string raises" test-from-string-non-string "requires a string"))))))
+
+  (export tests))
