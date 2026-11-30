@@ -3,16 +3,16 @@ Tests for the phi-sink coalescing optimisation in MenaiBytecodeBuilder.
 
 When a ConstInstr or GlobalInstr result is used only as a single phi
 incoming value, the bytecode builder should emit the load directly into
-the phi slot, eliminating the intermediate register and the MOVE that
+the phi slot, eliminating the intermediate register and the COPY that
 would otherwise copy into it.
 
 Covers:
   1. Single-branch const phi-sink: one const arm, one non-const arm
   2. All-const phi-sink: every arm is a constant (phi instruction removed)
   3. Global phi-sink: a global load flows only into a phi
-  4. Non-sink value used elsewhere: MOVE must be preserved
-  5. Multi-arm branchy chain (the motivating pattern): no MOVEs for const arms
-  6. Non-const arm (param passthrough): MOVE preserved
+  4. Non-sink value used elsewhere: COPY must be preserved
+  5. Multi-arm branchy chain (the motivating pattern): no COPYs for const arms
+  6. Non-const arm (param passthrough): COPY preserved
   7. End-to-end correctness: results are identical with and without the opt
 """
 
@@ -42,18 +42,18 @@ def _compile(src: str):
 class TestPhiSinkSingleConstArm:
     """One const arm and one non-const arm (param passthrough)."""
 
-    def test_const_arm_emits_no_move(self):
+    def test_const_arm_emits_no_copy(self):
         """
         (lambda (x) (if (boolean? x) "yes" x))
 
         The "yes" arm is a ConstInstr used only as a phi incoming.
-        It should be emitted directly into the phi slot — no MOVE for that arm.
-        The passthrough arm (x) still needs a MOVE.
+        It should be emitted directly into the phi slot — no COPY for that arm.
+        The passthrough arm (x) still needs a COPY.
         """
         src = '(lambda (x) (if (boolean? x) "yes" x))'
         code = _find_lambda(_compile(src))
-        # Only the passthrough arm produces a MOVE; the const arm must not.
-        assert _count_op(code, Opcode.MOVE) <= 1
+        # Only the passthrough arm produces a COPY; the const arm must not.
+        assert _count_op(code, Opcode.COPY) <= 1
 
     def test_result_correct(self):
         from menai import Menai
@@ -65,17 +65,17 @@ class TestPhiSinkSingleConstArm:
 class TestPhiSinkAllConstArms:
     """Both arms are constants — phi is eliminated entirely."""
 
-    def test_no_moves_when_all_arms_are_consts(self):
+    def test_no_copys_when_all_arms_are_consts(self):
         """
         (lambda (x) (if (boolean? x) "yes" "no"))
 
         Both arms are ConstInstrs used only as phi incomings.
         After coalescing, the phi has no entries left and is dropped.
-        No MOVEs should appear.
+        No COPYs should appear.
         """
         src = '(lambda (x) (if (boolean? x) "yes" "no"))'
         code = _find_lambda(_compile(src))
-        assert _count_op(code, Opcode.MOVE) == 0
+        assert _count_op(code, Opcode.COPY) == 0
 
     def test_result_correct(self):
         from menai import Menai
@@ -87,16 +87,16 @@ class TestPhiSinkAllConstArms:
 class TestPhiSinkGlobalArm:
     """A variable load used only as a phi incoming is coalesced."""
 
-    def test_global_arm_emits_no_move(self):
+    def test_global_arm_emits_no_copy(self):
         """
         (lambda (x) (if (boolean? x) integer+ x))
 
         `integer+` is a prelude binding.  Its load should go directly into
-        the phi slot with no intermediate MOVE.
+        the phi slot with no intermediate COPY.
         """
         src = '(lambda (x) (if (boolean? x) integer+ x))'
         code = _find_lambda(_compile(src))
-        assert _count_op(code, Opcode.MOVE) <= 1
+        assert _count_op(code, Opcode.COPY) <= 1
 
     def test_result_correct(self):
         from menai import Menai
@@ -112,7 +112,7 @@ class TestPhiSinkGlobalArm:
 class TestPhiSinkNonSinkValueUsedElsewhere:
     """A const that is used in two places must NOT be coalesced."""
 
-    def test_shared_const_keeps_move(self):
+    def test_shared_const_keeps_copy(self):
         """
         (lambda (x) (if (boolean? x) (integer+ 1 1) 1))
 
@@ -123,7 +123,7 @@ class TestPhiSinkNonSinkValueUsedElsewhere:
         """
         src = '(lambda (x) (if (boolean? x) (integer+ 1 1) 1))'
         code = _find_lambda(_compile(src))
-        # Result must still be correct regardless of MOVE count.
+        # Result must still be correct regardless of COPY count.
         from menai import Menai
         m = Menai()
         result = m.evaluate(
@@ -136,10 +136,10 @@ class TestPhiSinkNonSinkValueUsedElsewhere:
 class TestPhiSinkMultiArmChain:
     """The motivating pattern: a chain of string comparisons."""
 
-    def test_move_count_reduced(self):
+    def test_copy_count_reduced(self):
         """
         A three-level nested if with const arms: the phi-bearing join block
-        is inlined into each predecessor, so no MOVE instructions are needed.
+        is inlined into each predecessor, so no COPY instructions are needed.
         """
         src = """
         (lambda (x)
@@ -149,8 +149,8 @@ class TestPhiSinkMultiArmChain:
               x))))
         """
         code = _find_lambda(_compile(src))
-        # Join block inlined into all predecessors — no MOVEs needed.
-        assert _count_op(code, Opcode.MOVE) == 0
+        # Join block inlined into all predecessors — no COPYs needed.
+        assert _count_op(code, Opcode.COPY) == 0
 
     def test_result_correct(self):
         from menai import Menai
@@ -183,7 +183,7 @@ class TestPhiSinkMultiArmChain:
 
 
 class TestPhiSinkBuiltinArm:
-    """A builtin result used only as a phi incoming is coalesced (no MOVE)."""
+    """A builtin result used only as a phi incoming is coalesced (no COPY)."""
 
     def test_builtin_result_phi_sink(self):
         """
@@ -194,8 +194,8 @@ class TestPhiSinkBuiltinArm:
         """
         src = '(lambda (x y) (if (boolean? x) (boolean-not x) y))'
         code = _find_lambda(_compile(src))
-        # then-arm is a builtin (coalesced, no MOVE); else-arm is a param (MOVE).
-        assert _count_op(code, Opcode.MOVE) <= 1
+        # then-arm is a builtin (coalesced, no COPY); else-arm is a param (COPY).
+        assert _count_op(code, Opcode.COPY) <= 1
 
     def test_is_valid_pattern(self):
         """
@@ -203,8 +203,8 @@ class TestPhiSinkBuiltinArm:
         is a builtin result flowing into a phi.  The liveness-based allocator
         assigns the builtin result and the phi result to different slots because
         the builtin result is live-in to the join block at the point the phi
-        slot is allocated.  At most one MOVE is emitted (for the innermost arm).
-        The two #f const arms are coalesced to zero MOVEs.
+        slot is allocated.  At most one COPY is emitted (for the innermost arm).
+        The two #f const arms are coalesced to zero COPYs.
         """
         src = """
         (lambda (a b c)
@@ -216,8 +216,8 @@ class TestPhiSinkBuiltinArm:
         """
         code = _find_lambda(_compile(src))
         # Two #f const arms share the phi slot directly; innermost builtin arm
-        # requires at most one MOVE.
-        assert _count_op(code, Opcode.MOVE) <= 1
+        # requires at most one COPY.
+        assert _count_op(code, Opcode.COPY) <= 1
 
     def test_builtin_arm_correct(self):
         from menai import Menai
@@ -239,17 +239,17 @@ class TestPhiSinkBuiltinArm:
 class TestPhiSinkParamPassthrough:
     """A param value flowing into a phi cannot be coalesced (not a leaf instr)."""
 
-    def test_param_passthrough_keeps_move(self):
+    def test_param_passthrough_keeps_copy(self):
         """
         (lambda (x y) (if (boolean? x) x y))
 
         Both arms are params.  The phi-bearing join block is inlined into
-        each predecessor, so no MOVE instructions are needed.
+        each predecessor, so no COPY instructions are needed.
         """
         src = '(lambda (x y) (if (boolean? x) x y))'
         code = _find_lambda(_compile(src))
-        # Join block inlined — no MOVEs needed.
-        assert _count_op(code, Opcode.MOVE) == 0
+        # Join block inlined — no COPYs needed.
+        assert _count_op(code, Opcode.COPY) == 0
 
     def test_result_correct(self):
         from menai import Menai

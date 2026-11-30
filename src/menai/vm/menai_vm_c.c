@@ -778,7 +778,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             break;
         }
 
-        case OP_MOVE: {
+        case OP_COPY: {
             MenaiValue *val = frame_regs[src0];
             menai_value_retain(val);
             menai_value_release(vs, frame_regs[dest]);

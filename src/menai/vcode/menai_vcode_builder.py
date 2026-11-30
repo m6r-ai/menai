@@ -11,8 +11,8 @@ Lowering steps performed for each function
 2. For each block in RPO:
    a. Emit a label for the block.
    b. Emit VCode instructions for each CFG instruction.
-   c. Emit phi-elimination moves: for each phi in each *successor* block,
-      emit a MenaiVCodeMove copying this block's incoming value into the
+   c. Emit phi-elimination copies: for each phi in each *successor* block,
+      emit a MenaiVCodeCopy copying this block's incoming value into the
       phi result register, immediately before the block's jump/branch.
    d. Emit the block terminator as VCode jumps/returns.
 3. Omit the label for the entry block (no predecessor jumps to it by label).
@@ -22,10 +22,10 @@ Phi elimination
 ---------------
 For each phi instruction  %result = phi [(%v_a, block_A), (%v_b, block_B)]
 in a join block J, we insert:
-  - At the end of block_A (before its terminator):  MOVE %result ← %v_a
-  - At the end of block_B (before its terminator):  MOVE %result ← %v_b
+  - At the end of block_A (before its terminator):  COPY %result ← %v_a
+  - At the end of block_B (before its terminator):  COPY %result ← %v_b
 
-These moves are emitted *after* all other instructions in the predecessor
+These copies are emitted *after* all other instructions in the predecessor
 block but *before* the jump/branch terminator, so that the source value is
 still live and the destination is written exactly once on each path.
 
@@ -91,7 +91,7 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeLabel,
     MenaiVCodeLoadConst,
     MenaiVCodeMakeClosure,
-    MenaiVCodeMove,
+    MenaiVCodeCopy,
     MenaiVCodeOperand,
     MenaiVCodePatchClosure,
     MenaiVCodeMakeStruct,
@@ -146,14 +146,14 @@ class MenaiVCodeBuilder:
         by_id = blocks_by_id(func)
         rpo = self._rpo(func)
 
-        # Pre-compute phi moves: for each block, the list of (dst, src) moves
+        # Pre-compute phi copies: for each block, the list of (dst, src) copies
         # to emit before the block's terminator, one per phi in each successor.
-        phi_moves: dict[int, list[tuple[MenaiVCodeReg, MenaiVCodeReg]]] = {
+        phi_copies: dict[int, list[tuple[MenaiVCodeReg, MenaiVCodeReg]]] = {
             block.id: [] for block in rpo
         }
 
         # Pre-compute label strings — each block's label is needed in multiple
-        # places (phi-move pre-computation and terminator emission).
+        # places (phi-copy pre-computation and terminator emission).
         labels: dict[int, str] = {block.id: self._label(block) for block in rpo}
 
         # Pre-compute param and free-var register lookups from the entry block,
@@ -194,7 +194,7 @@ class MenaiVCodeBuilder:
                     hoisted_reg_ids.append(reg_id)
 
         # Loop-carried variables of a MenaiIRLoop back-edge.  Each param_val is
-        # a phi result in the loop-entry block, written by the back-edge move
+        # a phi result in the loop-entry block, written by the back-edge copy
         # and read at the top of the next iteration.  They are collected
         # separately from hoisted values because the slot allocator treats them
         # like function params: fixed slots, live from the start of the
@@ -228,17 +228,17 @@ class MenaiVCodeBuilder:
             elif isinstance(term, MenaiCFGSelfLoopTerm) and term.param_vals is not None:
                 # A MenaiIRLoop back-edge carries its loop-carried updates
                 # directly: param_vals[i] is the loop-carried variable and
-                # args[i] is its new value.  Emit one move per pair rather than
+                # args[i] is its new value.  Emit one copy per pair rather than
                 # deriving them from the target block's phis, so the updates
                 # survive a retarget that points the self-loop at a block with
                 # no phis (loop rotation targets a copy of the test).  A
                 # function-level self-loop (param_vals is None) updates the
                 # function's param registers directly and contributes no phi
-                # moves.
+                # copies.
                 for param_val, arg_val in zip(term.param_vals, term.args):
                     dst = self._reg(param_val)
                     src = self._reg(arg_val)
-                    phi_moves[block.id].append((dst, src))
+                    phi_copies[block.id].append((dst, src))
 
                 successors = []
 
@@ -251,7 +251,7 @@ class MenaiVCodeBuilder:
                         if inc_pred == block.id:
                             dst = self._reg(instr.result)
                             src = self._reg(inc_val)
-                            phi_moves[block.id].append((dst, src))
+                            phi_copies[block.id].append((dst, src))
 
         # Emit instructions for each block in RPO order.
         instrs: list[MenaiVCodeInstr] = []
@@ -274,7 +274,7 @@ class MenaiVCodeBuilder:
             # Emit non-terminator instructions.
             for cfg_instr in block.instrs:
                 if isinstance(cfg_instr, MenaiCFGPhiInstr):
-                    # Phis are eliminated — their results are written by moves
+                    # Phis are eliminated — their results are written by copies
                     # in predecessor blocks.  Track the max reg id for the
                     # phi result so the allocator knows about it.
                     max_reg_id = max(max_reg_id, cfg_instr.result.id)
@@ -292,10 +292,10 @@ class MenaiVCodeBuilder:
                 instrs.append(vi)
                 max_reg_id = max(max_reg_id, patch.closure.id, patch.value.id)
 
-            # Emit phi-elimination moves before the terminator.
-            for dst, src in phi_moves[block.id]:
+            # Emit phi-elimination copies before the terminator.
+            for dst, src in phi_copies[block.id]:
                 if dst.id != src.id:
-                    instrs.append(MenaiVCodeMove(dst=dst, src=src, is_phi_move=True))
+                    instrs.append(MenaiVCodeCopy(dst=dst, src=src, is_phi_copy=True))
 
                 max_reg_id = max(max_reg_id, dst.id, src.id)
 
@@ -358,8 +358,8 @@ class MenaiVCodeBuilder:
                 if term.param_vals is not None:
                     # MenaiIRLoop back-edge.  The loop-carried variables are phi
                     # results in the loop-entry block; the back-edge arm of each
-                    # phi is emitted as a phi move before this terminator (the
-                    # loop-entry block is a phi-move successor of this block).
+                    # phi is emitted as a phi copy before this terminator (the
+                    # loop-entry block is a phi-copy successor of this block).
                     # Here we only track the register ids and emit the jump.
                     for param_val in term.param_vals:
                         max_reg_id = max(max_reg_id, param_val.id)
@@ -368,28 +368,28 @@ class MenaiVCodeBuilder:
                     instrs.append(MenaiVCodeJump(label=labels[term.target], is_self_loop=True))
 
                 else:
-                    # Function-level self-loop: move args into the function's
+                    # Function-level self-loop: copy args into the function's
                     # param registers.  Always emitting these (even for
                     # unchanged params, where src == dst) is essential for
                     # correct liveness: the allocator uses the instruction list
                     # to compute last-use indices, so a param whose slot was
                     # reused mid-body must have a use recorded here or its slot
                     # will be freed too early.  The peephole pass eliminates any
-                    # move that resolves to the same slot.
+                    # copy that resolves to the same slot.
                     #
                     # A variadic function has one rest parameter that receives
                     # the excess arguments as a list, so its args do not map
                     # positionally onto its param registers.  The fixed prefix
-                    # moves positionally; the rest are packed into a fresh list
-                    # which is moved into the rest-param register.  This mirrors
+                    # copies positionally; the rest are packed into a fresh list
+                    # which is copied into the rest-param register.  This mirrors
                     # the packing call_setup performs for a variadic call, which
                     # a self-loop jump cannot use because it does not go through
                     # a call.
                     #
-                    # The moves are a parallel assignment, so the bytecode
-                    # builder must see them as one contiguous group of MOVE
+                    # The copies are a parallel assignment, so the bytecode
+                    # builder must see them as one contiguous group of COPY
                     # instructions.  The packing MAKE_LIST is emitted before the
-                    # group so that it reads the rest arguments before any move
+                    # group so that it reads the rest arguments before any copy
                     # overwrites a param register they might name.
                     if func.is_variadic:
                         min_arity = len(func.params) - 1
@@ -406,18 +406,18 @@ class MenaiVCodeBuilder:
                     for idx, arg_val in enumerate(term.args[:min_arity]):
                         param_reg = param_regs[idx]
                         arg_reg = self._reg(arg_val)
-                        instrs.append(MenaiVCodeMove(dst=param_reg, src=arg_reg))
+                        instrs.append(MenaiVCodeCopy(dst=param_reg, src=arg_reg))
 
                     if func.is_variadic:
-                        instrs.append(MenaiVCodeMove(dst=param_regs[min_arity], src=rest_reg))
+                        instrs.append(MenaiVCodeCopy(dst=param_regs[min_arity], src=rest_reg))
 
-                    # Emit self-moves for free vars.  Free vars do not appear
+                    # Emit self-copies for free vars.  Free vars do not appear
                     # in the self-loop args (they are captured and never
                     # reassigned), but their slots must remain live to the
                     # back-edge for the same reason as params above.
                     for free_var in func.free_vars:
                         fv_reg = freevar_regs[free_var]
-                        instrs.append(MenaiVCodeMove(dst=fv_reg, src=fv_reg))
+                        instrs.append(MenaiVCodeCopy(dst=fv_reg, src=fv_reg))
                         max_reg_id = max(max_reg_id, fv_reg.id)
 
                     jump_label = labels[term.target] if term.target is not None else "__entry__"
@@ -756,7 +756,7 @@ class MenaiVCodeBuilder:
         not included: they are recomputed each iteration.
 
         A phi arm is not a use in the block that holds the phi.  Phi
-        elimination materialises each arm as a move in the arm's predecessor
+        elimination materialises each arm as a copy in the arm's predecessor
         block, so an arm supplied by a predecessor outside the region is used
         outside the region and must not count as a loop-internal use.  Only
         arms whose predecessor is itself inside the region are loop-internal.

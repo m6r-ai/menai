@@ -8,7 +8,7 @@ optimiser, and bytecode emitter.
 Key properties
 --------------
 - Flat list of instructions per function — no block structure.
-- No phi nodes — replaced by explicit MenaiVCodeMove instructions inserted
+- No phi nodes — replaced by explicit MenaiVCodeCopy instructions inserted
   during CFG lowering.
 - Labels and jumps replace CFG edges.
 - Virtual registers (MenaiVCodeReg) are plain integer IDs.  Mapping them to
@@ -115,21 +115,31 @@ class MenaiVCodeLabel:
 
 
 @dataclass
-class MenaiVCodeMove:
+class MenaiVCodeCopy:
     """
     dst = src
 
     Explicit register-to-register copy.  Produced by phi elimination to
-    materialise phi node semantics.  The slot allocator may eliminate moves
-    where src and dst are assigned the same slot.
+    materialise phi node semantics, and by a function-level self-loop to
+    reassign params and free vars.  The bytecode emitter also uses the same
+    opcode to stage an operand into the outgoing zone before a call or a
+    make-* instruction.
 
-    `is_phi_move` is True when this move was emitted by phi elimination (one
-    move per phi arm).  The slot allocator uses it to coalesce a single-use
+    A copy retains its source: when it finishes, the value is reachable from
+    both slots.  Staging an operand therefore leaves it referenced twice for as
+    long as the callee runs, which is why a callee that updates the value in
+    place needs it to be uniquely owned on some other path.
+
+    The slot allocator may eliminate a copy where src and dst are assigned the
+    same slot.
+
+    `is_phi_copy` is True when this copy was emitted by phi elimination (one
+    copy per phi arm).  The slot allocator uses it to coalesce a single-use
     arm value directly into the phi result's slot.
     """
     dst: MenaiVCodeReg
     src: MenaiVCodeReg
-    is_phi_move: bool = False
+    is_phi_copy: bool = False
 
 
 @dataclass
@@ -452,7 +462,7 @@ class MenaiVCodeGuard:
 # Union of all VCode instruction types.
 MenaiVCodeInstr = (  # pylint: disable=invalid-name
     MenaiVCodeLabel
-    | MenaiVCodeMove
+    | MenaiVCodeCopy
     | MenaiVCodeLoadConst
     | MenaiVCodeBuiltin
     | MenaiVCodeCall
@@ -503,7 +513,7 @@ class MenaiVCodeFunction:
 
     `loop_param_reg_ids` records the virtual register IDs of the loop-carried
     variables of a MenaiIRLoop (the phi results in the loop-entry block).  They
-    are written by the back-edge moves and read at the top of the next
+    are written by the back-edge copies and read at the top of the next
     iteration, so the slot allocator treats them like function params: fixed
     slots that are live for the entire function body and never reused.
 
@@ -556,8 +566,8 @@ def _fmt_instr(instr: MenaiVCodeInstr) -> str:
     if isinstance(instr, MenaiVCodeLabel):
         return f"{instr.name}:"
 
-    if isinstance(instr, MenaiVCodeMove):
-        return f"{instr.dst} = MOVE {instr.src}"
+    if isinstance(instr, MenaiVCodeCopy):
+        return f"{instr.dst} = COPY {instr.src}"
 
     if isinstance(instr, MenaiVCodeLoadConst):
         return f"{instr.dst} = LOAD_CONST {instr.value!r}"

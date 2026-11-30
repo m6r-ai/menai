@@ -166,7 +166,7 @@ than a compiler bug, and `/DNDEBUG` is on in the Windows build.
 
 An accumulating loop only stays in place while its accumulator is a loop-carried variable of
 the loop that performs the write. A helper that survives inlining is called with the collection
-as an argument, receives it through a `MOVE` into the outgoing slot, which retains, so every
+as an argument, receives it through a `COPY` into the outgoing slot, which retains, so every
 write inside the helper copies — and there is no diagnostic when a refactor moves the write
 across that boundary.
 

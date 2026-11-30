@@ -263,7 +263,7 @@ def _describe(code: CodeObject, instructions: tuple[InstructionCoverage, ...]) -
     Describe a set of unexecuted instructions compactly.
 
     A single instruction is named by its index and opcode, because an opcode is
-    what distinguishes a source `error` from a `RETURN` or `MOVE` that no path
+    what distinguishes a source `error` from a `RETURN` or `COPY` that no path
     reaches.  A `RAISE_ERROR` also shows its message, which identifies the
     compiler's synthetic match fallthrough.  A larger set is shown as index
     ranges, the individual instructions being too numerous to name.

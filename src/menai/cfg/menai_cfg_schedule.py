@@ -17,11 +17,11 @@ Why this matters to the backend
 -------------------------------
 The slot allocator coalesces a value into a loop parameter's slot when the value
 is defined after the last read of that parameter and is used only by the
-back-edge move (Phase 3c of `allocate_slots`).  A loop-carried update that the
+back-edge copy (Phase 3c of `allocate_slots`).  A loop-carried update that the
 CFG builder emitted early in the body -- because `recur` arguments are evaluated
 left to right -- is separated from the back-edge by the rest of the body, so the
-coalescing declines and a `MOVE` survives.  Scheduling the update to the end of
-the block puts its definition immediately before the move group, which is
+coalescing declines and a `COPY` survives.  Scheduling the update to the end of
+the block puts its definition immediately before the copy group, which is
 exactly the shape Phase 3c accepts.
 
 The same pressure exists in blocks that are not loop bodies: a chain of
@@ -45,7 +45,7 @@ the reordering is sound.  The edges are
   - WAW: two definitions of the same value keep their relative order.
 
 WAR and WAW matter because a register id can be defined more than once within a
-function (phi-elimination moves and match arms produce this), so a block is not
+function (phi-elimination copies and match arms produce this), so a block is not
 necessarily single-assignment.
 
 Idempotence
@@ -67,8 +67,8 @@ a different order again.
 
 Pinned instructions
 -------------------
-A phi must stay at the top of its block: its arms are materialised as moves in
-the predecessors, so moving it would invalidate the edges those moves are placed
+A phi must stay at the top of its block: its arms are materialised as copies in
+the predecessors, so moving it would invalidate the edges those copies are placed
 on.  Param and free-var definitions establish slots in the entry block and are
 not reorderable.  Guards and patch-closure instructions define no result, so
 they are scheduled as ordinary nodes whose position is fixed by their operands.
@@ -188,7 +188,7 @@ class MenaiCFGSchedule(MenaiCFGPerFunctionPass):
         """
         Return the number of leading instructions that must keep their position.
 
-        A phi's arms are materialised as moves in the predecessors, so a phi
+        A phi's arms are materialised as copies in the predecessors, so a phi
         must stay at the top of its block.  Param and free-var definitions
         establish the entry block's slots and are likewise fixed.  They form a
         prefix: nothing else is ever emitted before them.
@@ -220,7 +220,7 @@ class MenaiCFGSchedule(MenaiCFGPerFunctionPass):
 
         A value consumed by the terminator is treated as lying on a chain that
         extends one step past the end of the block, so a definition feeding the
-        back-edge is emitted as late as possible -- adjacent to the move group
+        back-edge is emitted as late as possible -- adjacent to the copy group
         the slot allocator coalesces it into.
 
         `terminator_reads` are the values the block's terminator consumes.

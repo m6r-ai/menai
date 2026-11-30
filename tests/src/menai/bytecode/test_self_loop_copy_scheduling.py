@@ -1,21 +1,21 @@
 """
-Tests for the self-loop move scheduling optimisation.
+Tests for the self-loop copy scheduling optimisation.
 
-When a self-loop (tail-call optimised recursion) computes move sources
+When a self-loop (tail-call optimised recursion) computes copy sources
 from param registers, the instructions may be ordered so that a temp
-definition precedes a later read of the param it will be moved into.
+definition precedes a later read of the param it will be copied into.
 This prevents the slot allocator's Phase 3b from coalescing the temp
 directly into the param slot.
 
 The scheduling pass reorders independent instructions before the self-loop
-move group so that temp definitions occur after the last read of the
-corresponding param, enabling coalescing and eliminating the MOVE.
+copy group so that temp definitions occur after the last read of the
+corresponding param, enabling coalescing and eliminating the COPY.
 
 Covers:
-  1. Basic pattern: LIST_REST before LIST_FIRST → swapped, MOVE eliminated
+  1. Basic pattern: LIST_REST before LIST_FIRST → swapped, COPY eliminated
   2. Correctness: results are identical with the optimisation
-  3. MOVE preserved when instructions are data-dependent
-  4. MOVE preserved when there is no self-loop
+  3. COPY preserved when instructions are data-dependent
+  4. COPY preserved when there is no self-loop
 """
 
 from menai.bytecode.menai_bytecode import Opcode
@@ -54,10 +54,10 @@ def _compile(src: str):
     return MenaiCompiler().compile(src)
 
 
-class TestSelfLoopMoveSchedulingBasic:
+class TestSelfLoopCopySchedulingBasic:
     """The motivating pattern: list-rest before list-first in a self-loop."""
 
-    def test_move_eliminated(self):
+    def test_copy_eliminated(self):
         """
         (let ((loop (lambda (lst prev)
                          (if ($list-null? lst)
@@ -68,12 +68,12 @@ class TestSelfLoopMoveSchedulingBasic:
           (loop (list #t #t #t) #t))
 
         The self-loop args are (list-rest lst) and (list-first lst).
-        Both read `lst` (param 0).  list-rest writes a temp that is moved
+        Both read `lst` (param 0).  list-rest writes a temp that is copied
         into lst; list-first writes directly to prev.
 
-        Before scheduling: list-rest before list-first → MOVE needed.
+        Before scheduling: list-rest before list-first → COPY needed.
         After scheduling: list-first before list-rest → list-rest writes
-        directly into lst's slot → MOVE eliminated.
+        directly into lst's slot → COPY eliminated.
         """
         src = """
         (let ((loop (lambda (lst prev)
@@ -86,9 +86,9 @@ class TestSelfLoopMoveSchedulingBasic:
         """
         code = _compile(src)
         loop = _loop_function(code, "loop")
-        # The MOVE for lst should be eliminated by the scheduling + coalescing.
-        # At most one MOVE remains (for prev, if it wasn't coalesced).
-        assert _count_op(loop, Opcode.MOVE) <= 1
+        # The COPY for lst should be eliminated by the scheduling + coalescing.
+        # At most one COPY remains (for prev, if it wasn't coalesced).
+        assert _count_op(loop, Opcode.COPY) <= 1
 
     def test_result_correct(self):
         """The optimisation preserves the result of the loop."""
@@ -109,13 +109,13 @@ class TestSelfLoopMoveSchedulingBasic:
         assert result == [True, False, False]
 
 
-class TestSelfLoopMoveSchedulingDataDependent:
-    """MOVE must be preserved when instructions cannot be safely swapped."""
+class TestSelfLoopCopySchedulingDataDependent:
+    """COPY must be preserved when instructions cannot be safely swapped."""
 
-    def test_move_preserved_when_dependent(self):
+    def test_copy_preserved_when_dependent(self):
         """
         When the second instruction reads the first instruction's output,
-        they cannot be swapped and the MOVE must remain.
+        they cannot be swapped and the COPY must remain.
 
         (let ((loop (lambda (lst acc)
                          (if ($list-null? lst)
@@ -126,7 +126,7 @@ class TestSelfLoopMoveSchedulingDataDependent:
 
         Here `rest` is bound by a let, so list-rest and list-first are
         not adjacent in the VCode — the let binding introduces a dependency.
-        The MOVE for `lst` should still be present because the instructions
+        The COPY for `lst` should still be present because the instructions
         are not independent (list-first reads from lst, and list-rest writes
         the temp that becomes the new lst — but list-first also reads lst,
         so they share a read but the swap would still be safe).
@@ -149,7 +149,7 @@ class TestSelfLoopMoveSchedulingDataDependent:
         assert result == 6
 
 
-class TestSelfLoopMoveSchedulingNoSelfLoop:
+class TestSelfLoopCopySchedulingNoSelfLoop:
     """No reordering when there is no self-loop."""
 
     def test_no_change_without_self_loop(self):
@@ -160,14 +160,14 @@ class TestSelfLoopMoveSchedulingNoSelfLoop:
         code = _compile(src)
         lam = _loop_function(code, "lambda")
         assert lam is not None
-        # No self-loop, no moves to schedule.
-        assert _count_op(lam, Opcode.MOVE) == 0
+        # No self-loop, no copies to schedule.
+        assert _count_op(lam, Opcode.COPY) == 0
 
 
-class TestSelfLoopMoveSchedulingWithGuard:
+class TestSelfLoopCopySchedulingWithGuard:
     """The scan must continue past guards to find swap candidates."""
 
-    def test_move_eliminated_with_guard(self):
+    def test_copy_eliminated_with_guard(self):
         """
         (let ((sum (lambda (lst acc)
                        (if ($list-null? lst)
@@ -176,8 +176,8 @@ class TestSelfLoopMoveSchedulingWithGuard:
           (sum (list 1 2 3 4 5) 0))
 
         The self-loop computes (list-rest lst) and ($integer+ acc ($list-first lst)).
-        list-rest writes a temp moved into lst; list-first reads lst.
-        A guard (ASSERT_INTEGER) sits between the swap candidates and the move.
+        list-rest writes a temp copied into lst; list-first reads lst.
+        A guard (ASSERT_INTEGER) sits between the swap candidates and the copy.
         The scan must pass the guard to reach the swap candidates.
         """
         src = """
@@ -189,11 +189,11 @@ class TestSelfLoopMoveSchedulingWithGuard:
         """
         code = _compile(src)
         loop = _loop_function(code, "sum")
-        # The MOVE for lst should be eliminated.
-        assert _count_op(loop, Opcode.MOVE) == 0
+        # The COPY for lst should be eliminated.
+        assert _count_op(loop, Opcode.COPY) == 0
 
 
-class TestSelfLoopMoveSchedulingCorrectness:
+class TestSelfLoopCopySchedulingCorrectness:
     """End-to-end correctness across various self-loop patterns."""
 
     def test_integer_sum(self):
@@ -252,10 +252,10 @@ class TestSelfLoopMoveSchedulingCorrectness:
 class TestLoopCarriedParamCoalescing:
     """Loop-carried param updates are coalesced even across a call barrier."""
 
-    def test_move_eliminated_across_call(self):
+    def test_copy_eliminated_across_call(self):
         """
         A loop-carried temp computed before a predicate call is written
-        straight into the loop parameter, so no back-edge MOVE remains.
+        straight into the loop parameter, so no back-edge COPY remains.
 
         (let ((my-filter (lambda (pred v)
                            (let ((loop (lambda (i acc)
@@ -269,8 +269,8 @@ class TestLoopCarriedParamCoalescing:
           (my-filter (lambda (x) ($integer>? x 0)) (vector -1 2 -3 4)))
 
         The temp `($integer- i 1)` is defined before the `pred` call and
-        moved into `i` at the back edge.  The call no longer blocks the
-        coalescing, so the MOVE is eliminated.
+        copied into `i` at the back edge.  The call no longer blocks the
+        coalescing, so the COPY is eliminated.
         """
         src = """
         (let ((my-filter (lambda (pred v)
@@ -286,9 +286,9 @@ class TestLoopCarriedParamCoalescing:
         """
         code = _compile(src)
         loop = _loop_function(code, "loop")
-        # The back-edge MOVE for `i` is gone; the only remaining MOVE is the
+        # The back-edge COPY for `i` is gone; the only remaining COPY is the
         # list-prepend staging for the call argument.
-        assert _count_op(loop, Opcode.MOVE) <= 1
+        assert _count_op(loop, Opcode.COPY) <= 1
 
     def test_result_correct(self):
         """The coalesced loop produces the correct filtered vector."""
@@ -320,11 +320,11 @@ class TestPhiArgumentCoalescing:
         """
         The `list-prepend` result feeding the `if` join phi is written straight
         into the accumulator parameter, so the accumulator carries no
-        phi-elimination MOVE.
+        phi-elimination COPY.
 
         The index update keeps one.  Its temp is defined before a later read of
         the index parameter, so the temp cannot coalesce into the parameter slot
-        and a MOVE stages the back-edge value.
+        and a COPY stages the back-edge value.
         """
         src = """
         (let ((my-filter (lambda (pred v)
@@ -340,9 +340,9 @@ class TestPhiArgumentCoalescing:
         """
         code = _compile(src)
         loop = _loop_function(code, "loop")
-        # One MOVE remains: the index update, whose temp is defined before a
+        # One COPY remains: the index update, whose temp is defined before a
         # later read of the index parameter.
-        assert _count_op(loop, Opcode.MOVE) == 1
+        assert _count_op(loop, Opcode.COPY) == 1
 
 
 class TestLoopCarriedValueNotClobberedBySiblingArm:
@@ -352,9 +352,9 @@ class TestLoopCarriedValueNotClobberedBySiblingArm:
 
     Coalescing a temporary into a loop-carried slot is only safe when the
     temporary's definition cannot be observed by a read that reaches the slot
-    without passing through the consuming back-edge move.  In the loop below,
+    without passing through the consuming back-edge copy.  In the loop below,
     the distance temporary is defined in the block that tests the candidate,
-    and the back-edge move that consumes it is two blocks further down.  The
+    and the back-edge copy that consumes it is two blocks further down.  The
     other arm of that branch forwards the previous best distance, and it reads
     the slot *after* the temporary has been written, so the two values must not
     share a slot.

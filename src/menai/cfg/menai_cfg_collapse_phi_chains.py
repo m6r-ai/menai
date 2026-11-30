@@ -26,7 +26,7 @@ join1's phi is removed.  If join1 now has no instructions it becomes an
 empty block, which MenaiCFGSimplifyBlocks will then eliminate.
 
 2. Trivial-phi elimination
-   Removes a phi node whose incoming values are all the same SSA value.
+   Recopies a phi node whose incoming values are all the same SSA value.
    Such a phi always yields that value, so every use of the phi result is
    replaced by the value and the phi is deleted.  The classic case is a
    loop-exit join where both exits carry the same variable:
@@ -38,7 +38,7 @@ empty block, which MenaiCFGSimplifyBlocks will then eliminate.
 
    Here %r is just %i.  Removing the phi makes the two predecessor blocks
    empty indirections, which MenaiCFGSimplifyBlocks then eliminates, so the
-   VCode builder emits no redundant phi-elimination MOVE for them.
+   VCode builder emits no redundant phi-elimination COPY for them.
 
 Safety
 ------
@@ -56,7 +56,7 @@ The chain-collapse transformation is valid when:
      MenaiCFGSelfLoopTerm.param_vals).  A back edge carries its updates in
      that list rather than in the target block's phis, so the phi is named
      by identity: removing it loses the back edge's definition of the
-     variable, and bypassing its block skips the move that supplies it.
+     variable, and bypassing its block skips the copy that supplies it.
 
 Condition 2 can arise when a consuming phi has multiple entries that would
 expand to the same predecessor block.  The pass skips any collapse that
@@ -185,12 +185,12 @@ class MenaiCFGCollapsePhiChains(MenaiCFGPerFunctionPass):
         func: MenaiCFGFunction,
     ) -> tuple[MenaiCFGFunction, bool]:
         """
-        Remove phi nodes whose incoming values are all the same SSA value.
+        Recopy phi nodes whose incoming values are all the same SSA value.
 
         Such a phi always yields that value, so every use of the phi result
         is replaced by the value and the phi is deleted.  This is the classic
         loop-exit join where both exits carry the same variable, and it makes
-        the predecessor blocks' phi-elimination moves disappear from the
+        the predecessor blocks' phi-elimination copies disappear from the
         VCode.
 
         A phi whose result is a loop-carried variable (named by a
@@ -435,7 +435,7 @@ def _loop_carried_value_ids(func: MenaiCFGFunction) -> set[int]:
 
     A MenaiCFGSelfLoopTerm carries its updates directly in `param_vals` rather
     than deriving them from the target block's phis, so the phi at the loop
-    header is named by identity: the VCode builder emits one move per
+    header is named by identity: the VCode builder emits one copy per
     (param_val, arg) pair, and the slot allocator gives each param_val a fixed
     slot.  Removing such a phi, or bypassing its block, leaves the back edge
     writing a value that nothing defines for the next iteration.

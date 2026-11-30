@@ -94,13 +94,13 @@ class TestMakeList:
         assert result == [1, 2, 3, 4, 5, 6, 7, 8, 9]
 
 
-class TestMakeListMoveElimination:
+class TestMakeListCopyElimination:
     """The slot allocator back-propagates MAKE_LIST element registers into the
     outgoing zone so the bytecode emitter does not need MOVE instructions to
     stage them.
     """
 
-    def test_list_elements_no_move(self):
+    def test_list_elements_no_copy(self):
         """A list of builtin results whose last use is the MAKE_LIST should
         not require any MOVE instructions to stage elements.
 
@@ -115,9 +115,9 @@ class TestMakeListMoveElimination:
                 (integer* face 3)))
         """
         code = _find_lambda(_compile(src))
-        assert _count_op(code, Opcode.MOVE) == 0
+        assert _count_op(code, Opcode.COPY) == 0
 
-    def test_list_nine_elements_no_move(self):
+    def test_list_nine_elements_no_copy(self):
         """The nine-element case from the rubiks cube benchmark should produce
         no MOVE instructions for element staging.
         """
@@ -129,9 +129,9 @@ class TestMakeListMoveElimination:
                 (integer* face 7) (integer* face 8) (integer* face 9)))
         """
         code = _find_lambda(_compile(src))
-        assert _count_op(code, Opcode.MOVE) == 0
+        assert _count_op(code, Opcode.COPY) == 0
 
-    def test_list_element_used_elsewhere_keeps_move(self):
+    def test_list_element_used_elsewhere_keeps_copy(self):
         """When a list element value is used after the MAKE_LIST, its register
         cannot be placed in the outgoing zone (which is clobbered by the
         MAKE_LIST).  A MOVE must be preserved for that element.
@@ -144,7 +144,7 @@ class TestMakeListMoveElimination:
         code = _find_lambda(_compile(src))
         # x is used twice by the MAKE_LIST and is not a last-use at the
         # MAKE_LIST, so at least one MOVE is needed to stage the second copy.
-        assert _count_op(code, Opcode.MOVE) >= 1
+        assert _count_op(code, Opcode.COPY) >= 1
 
     def test_list_correct_result_after_optimisation(self, menai):
         result = menai.evaluate("""

@@ -3,7 +3,7 @@ Tests for the VCode slot allocator.
 
 The allocator assigns a concrete slot to every virtual register.  Most of its
 work is coalescing: writing a value directly into the slot of the value it is
-moved into, so the move becomes a same-slot no-op.  These tests pin down the
+copied into, so the copy becomes a same-slot no-op.  These tests pin down the
 safety conditions of that coalescing, which are what keep a coalesced write from
 clobbering a value that is still live.
 
@@ -19,7 +19,7 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeFunction,
     MenaiVCodeJump,
     MenaiVCodeMakeClosure,
-    MenaiVCodeMove,
+    MenaiVCodeCopy,
     MenaiVCodeOperand,
     MenaiVCodeReg,
     MenaiVCodeReturn,
@@ -34,16 +34,16 @@ def _reg(reg_id: int, hint: str = "") -> MenaiVCodeReg:
 
 def _make_closure_result_not_coalesced_into_capture():
     """
-    Build a VCode function whose self-loop back-edge moves a MAKE_CLOSURE
+    Build a VCode function whose self-loop back-edge copies a MAKE_CLOSURE
     result into a parameter slot that the closure captures:
 
       entry:  r0 = param 0 ('k')
               r1 = make_closure <child> [r0]   ; captures the param
-              r0 = r1                          ; self-loop back-edge move
+              r0 = r1                          ; self-loop back-edge copy
               self-loop -> entry
               return r0
 
-    The MAKE_CLOSURE result (r1) is the sole use of its definition and is moved
+    The MAKE_CLOSURE result (r1) is the sole use of its definition and is copied
     into r0's slot by the back-edge, so it is a coalescing candidate.  But the
     closure captures r0, and the emitter reads that capture after writing the
     closure slot, so r1 must not be assigned r0's slot.
@@ -61,7 +61,7 @@ def _make_closure_result_not_coalesced_into_capture():
             function=child,
             captures=(MenaiVCodeOperand.of_reg(k),),
         ),
-        MenaiVCodeMove(dst=k, src=closure),
+        MenaiVCodeCopy(dst=k, src=closure),
         MenaiVCodeJump(label="entry", is_self_loop=True),
         MenaiVCodeReturn(value=MenaiVCodeOperand.of_reg(k)),
     )

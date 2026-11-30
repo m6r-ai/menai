@@ -7,8 +7,8 @@ changes occur.
 
 Sub-passes
 ----------
-1. Redundant move elimination
-   Removes MenaiVCodeMove instructions where src and dst have been assigned
+1. Self-copy elimination
+   Removes MenaiVCodeCopy instructions where src and dst have been assigned
    the same slot by the allocator.  These are no-ops produced by phi
    elimination when the incoming value and the phi result already share a
    slot.
@@ -75,7 +75,7 @@ Sub-passes
    This handles the common pattern where a CFG block that could not be
    bypassed (e.g. because it had phi instructions and a BranchTerm
    predecessor) is lowered to an empty block containing only a JUMP after
-   phi elimination.  The phi-elimination moves are emitted in predecessor
+   phi elimination.  The phi-elimination copies are emitted in predecessor
    blocks, leaving the block itself as pure indirection.
 
    Transitive chains (A -> B -> C) are resolved to the ultimate target
@@ -207,9 +207,9 @@ the correct value at all use sites.
 The instruction order the allocator sees is established earlier, by the CFG
 pass MenaiCFGSchedule, which schedules each block into its latest legal order.
 That pass is what places a loop-carried update immediately before the back-edge
-move group, which is the shape the allocator's Phase 3b and 3c coalescing
+copy group, which is the shape the allocator's Phase 3b and 3c coalescing
 accepts.  This module therefore does no reordering of its own: it eliminates
-the same-slot moves that the coalescing produces.
+the same-slot copies that the coalescing produces.
 """
 
 
@@ -223,7 +223,7 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeJumpIfTrue,
     MenaiVCodeLabel,
     MenaiVCodeLoadConst,
-    MenaiVCodeMove,
+    MenaiVCodeCopy,
     MenaiVCodeReg,
     MenaiVCodeReturn,
     MenaiVCodeReturnIf,
@@ -301,8 +301,8 @@ def _replace_reg(
     if isinstance(instr, MenaiVCodeJump):
         return instr
 
-    if isinstance(instr, MenaiVCodeMove):
-        return MenaiVCodeMove(
+    if isinstance(instr, MenaiVCodeCopy):
+        return MenaiVCodeCopy(
             dst=instr.dst,
             src=new_reg if instr.src.id == old_id else instr.src,
         )
@@ -618,7 +618,7 @@ def _defs_uses(instr: MenaiVCodeInstr) -> tuple[list[int], list[int]]:
     if isinstance(instr, MenaiVCodeLabel):
         return [], []
 
-    if isinstance(instr, MenaiVCodeMove):
+    if isinstance(instr, MenaiVCodeCopy):
         return [instr.dst.id], [instr.src.id]
 
     if isinstance(instr, MenaiVCodeLoadConst):
@@ -706,7 +706,7 @@ def peephole(func: MenaiVCodeFunction, slot_map: SlotMap) -> MenaiVCodeFunction:
 
     Args:
         func:     The VCode function to optimise.
-        slot_map: The slot allocation for func (needed for move elimination).
+        slot_map: The slot allocation for func (needed for copy elimination).
 
     Returns:
         A new MenaiVCodeFunction with redundant instructions removed.
@@ -716,7 +716,7 @@ def peephole(func: MenaiVCodeFunction, slot_map: SlotMap) -> MenaiVCodeFunction:
     changed = True
     while changed:
         changed = False
-        instrs, c = _eliminate_redundant_moves(instrs, slot_map)
+        instrs, c = _eliminate_self_copies(instrs, slot_map)
         changed = changed or c
         instrs, c = _eliminate_entry_fallthrough(instrs)
         changed = changed or c
@@ -754,21 +754,25 @@ def peephole(func: MenaiVCodeFunction, slot_map: SlotMap) -> MenaiVCodeFunction:
     )
 
 
-def _eliminate_redundant_moves(
+def _eliminate_self_copies(
     instrs: list[MenaiVCodeInstr],
     slot_map: SlotMap,
 ) -> tuple[list[MenaiVCodeInstr], bool]:
     """
-    Remove MenaiVCodeMove instructions where src and dst share a slot.
+    Remove MenaiVCodeCopy instructions where src and dst share a slot.
 
     These are produced by phi elimination when the incoming value and the
     phi result were assigned the same slot by the allocator.
+
+    Copying a slot onto itself is the no-op this pass relies on.  A copy
+    that consumed its source would not be one, so the rule belongs to the
+    copy and not to the shape of the instruction.
     """
     result: list[MenaiVCodeInstr] = []
     changed = False
     for instr in instrs:
         if (
-            isinstance(instr, MenaiVCodeMove)
+            isinstance(instr, MenaiVCodeCopy)
             and slot_map.slots.get(instr.dst.id) == slot_map.slots.get(instr.src.id)
         ):
             changed = True

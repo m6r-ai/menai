@@ -85,6 +85,20 @@ becomes unreferenced. Folding `list-length` deletes the literal and every elemen
 reads — safe because Menai is pure, and consistent with dead-binding elimination.
 See [ADR-0070](../../docs/adr/0070-accessor-on-a-container-literal-folds.md).
 
+### A `COPY` retains its source and `MOVE` is reserved for a transfer
+
+`Opcode.COPY` (formerly `MOVE`), `MenaiVCodeCopy` and `is_phi_copy` are one operation: it
+retains the source, so both slots hold a reference afterwards. That is why staging an operand
+into the outgoing zone leaves a callee's parameter doubly referenced for as long as it runs.
+`MOVE` names no instruction. It is reserved for a transfer that consumes its source, and the
+name has to stay free so that the distinction can be made without renaming everything again.
+
+A copy of a slot onto itself is a no-op and is eliminated; a *move* of a slot onto itself
+would clear the value and must be rejected. Do not generalise the copy rule to a transfer, and
+do not add a consume flag to the copy — the passes that rebuild instructions by explicit
+constructor call drop a new field silently, so a transfer must be its own instruction type.
+See [ADR-0075](../../docs/adr/0075-a-copy-and-a-move-are-different-operations.md).
+
 ### A phi a terminator names is never rewritten away
 
 A back edge names its loop-carried variables in a list on the terminator, and VCode lowering

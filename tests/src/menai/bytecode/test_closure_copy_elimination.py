@@ -58,13 +58,13 @@ def menai():
     return Menai()
 
 
-class TestClosureMoveElimination:
+class TestClosureCopyElimination:
     """Closure registers that are call arguments should be back-propagated
     into the outgoing zone, eliminating the MOVE that would otherwise stage
     them.
     """
 
-    def test_closure_as_call_arg_no_move(self):
+    def test_closure_as_call_arg_no_copy(self):
         """A closure created with a capture and immediately passed as a call
         argument should not require a MOVE to stage it.
 
@@ -87,7 +87,7 @@ class TestClosureMoveElimination:
         # The closure is arg 0 and should be back-propagated.
         # face is arg 1 and is a fixed param — its MOVE is unavoidable.
         # So we expect exactly 1 MOVE (for face), not 2.
-        assert _count_op(code, Opcode.MOVE) == 1
+        assert _count_op(code, Opcode.COPY) == 1
 
     def test_closure_as_call_arg_correct_result(self, menai):
         """Verify the optimised code produces the correct result."""
@@ -101,7 +101,7 @@ class TestClosureMoveElimination:
         """)
         assert result == 3
 
-    def test_capture_reg_as_call_arg_no_move(self):
+    def test_capture_reg_as_call_arg_no_copy(self):
         """A capture register that is also used as a call argument should be
         back-propagated into the outgoing zone.
 
@@ -123,9 +123,9 @@ class TestClosureMoveElimination:
         code = _find_lambda(_compile(src))
         # face is arg 0 (fixed param — MOVE unavoidable).
         # The closure is arg 1 and should be back-propagated.
-        assert _count_op(code, Opcode.MOVE) == 1
+        assert _count_op(code, Opcode.COPY) == 1
 
-    def test_barrier_between_def_and_call_keeps_move(self):
+    def test_barrier_between_def_and_call_keeps_copy(self):
         """When a CALL exists between MAKE_CLOSURE and the consuming CALL,
         the closure register cannot be placed in the outgoing zone because
         the intermediate CALL would clobber it.  A MOVE must be preserved for
@@ -151,7 +151,7 @@ class TestClosureMoveElimination:
         assert _count_op(code, Opcode.MAKE_CLOSURE) == 1
         assert _count_op(code, Opcode.PATCH_CLOSURE) == 1
         assert _count_op(code, Opcode.CALL) == 2
-        assert _count_op(code, Opcode.MOVE) == 2
+        assert _count_op(code, Opcode.COPY) == 2
 
     def test_letrec_closure_as_call_arg(self):
         """A letrec closure (needs_patching=True) used as a call argument,
@@ -174,7 +174,7 @@ class TestClosureMoveElimination:
         """
         code = _compile(src)
         assert _count_op(code, Opcode.PATCH_CLOSURE) > 0
-        assert _count_op(code, Opcode.MOVE) == 0
+        assert _count_op(code, Opcode.COPY) == 0
 
     def test_letrec_closure_correct_result(self, menai):
         """Verify the optimised letrec code produces correct results."""

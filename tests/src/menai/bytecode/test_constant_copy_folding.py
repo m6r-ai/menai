@@ -1,23 +1,23 @@
 """
-Tests for folding constants that reach their use through a MOVE.
+Tests for folding constants that reach their use through a COPY.
 
 The fold_constants pass rewrites a foldable operand from a register to a
 constant when the register has a unique constant definition.  A constant
-frequently reaches its use through a phi-elimination MOVE rather than directly
+frequently reaches its use through a phi-elimination COPY rather than directly
 from the LOAD_CONST or MAKE_CLOSURE that produced it.  The canonical case is a
 loop-carried variable that is never reassigned: an inlined higher-order
 function such as fold-list binds its function argument once before the loop,
-and the loop back-edge is a self-move that the VCode builder drops, so the
-argument register has a unique definition that is a MOVE from the constant.
+and the loop back-edge is a self-copy that the VCode builder drops, so the
+argument register has a unique definition that is a COPY from the constant.
 
-The pass propagates foldability along MOVE edges to a fixed point, so a chain
-of moves is followed to its constant source.  A defining instruction is removed
+The pass propagates foldability along COPY edges to a fixed point, so a chain
+of copies is followed to its constant source.  A defining instruction is removed
 only when every use of its register has been folded, and removal itself runs to
-a fixed point so that removing a carrying MOVE can make the constant's own
+a fixed point so that removing a carrying COPY can make the constant's own
 definition removable.
 
-A MOVE whose source is a constant register is rewritten to a LOAD_CONST of the
-same constant, because a MOVE has a register destination and no
+A COPY whose source is a constant register is rewritten to a LOAD_CONST of the
+same constant, because a COPY has a register destination and no
 constant-operand form.  The pass runs to a fixed point as a whole, so the
 LOAD_CONST it creates is itself a constant definition that a later round can
 fold through.
@@ -25,10 +25,10 @@ fold through.
 Covers:
   1. A capture-less lambda passed to an inlined higher-order function folds
      into the CALL callee operand.
-  2. A chain of moves is followed to its constant source.
+  2. A chain of copies is followed to its constant source.
   3. A register with more than one definition is not folded.
   4. Correctness of results across the optimised code.
-  5. A MOVE of a constant becomes a LOAD_CONST rather than a register copy.
+  5. A COPY of a constant becomes a LOAD_CONST rather than a register copy.
   6. A LOAD_CONST created by that rewrite is folded through in a later round.
 """
 
@@ -149,14 +149,14 @@ def menai():
     return Menai()
 
 
-class TestConstantMoveFolding:
-    """Constants reaching a use through a MOVE are folded into the use."""
+class TestConstantCopyFolding:
+    """Constants reaching a use through a COPY are folded into the use."""
 
     def test_lambda_arg_to_inlined_hof_folds_into_call(self):
         """
         A capture-less lambda passed to fold-list, a prelude higher-order
         function, becomes the callee of a CALL after inlining.  The lambda
-        value reaches that CALL through a phi-elimination MOVE (the inlined
+        value reaches that CALL through a phi-elimination COPY (the inlined
         function argument is a loop-carried variable initialised once before
         the loop).  The constant must be folded into the CALL's callee operand,
         so no LOAD_CONST or MAKE_CLOSURE remains for it.
@@ -192,12 +192,12 @@ class TestConstantMoveFolding:
         """)
         assert result == [5, 7, 9]
 
-    def test_move_chain_followed_to_constant_source(self):
+    def test_copy_chain_followed_to_constant_source(self):
         """
-        A constant that reaches its use through more than one MOVE is folded.
+        A constant that reaches its use through more than one COPY is folded.
 
         The lambda is bound to a local, which is then passed to fold-list, so
-        the value passes through a chain of moves before reaching the CALL
+        the value passes through a chain of copies before reaching the CALL
         inside the inlined loop.
         """
         src = f"""
@@ -211,8 +211,8 @@ class TestConstantMoveFolding:
         assert len(_call_constant_operands(code)) == 1
         assert _count_op(code, Opcode.MAKE_CLOSURE) == 0
 
-    def test_move_chain_correct_result(self, menai):
-        """A constant reaching its use through a move chain is correct."""
+    def test_copy_chain_correct_result(self, menai):
+        """A constant reaching its use through a copy chain is correct."""
         result = menai.evaluate("""
             (let ((max-length (lambda (lst)
                                 (let ((combine (lambda (acc len) (integer-max acc len))))
@@ -263,19 +263,19 @@ class TestConstantMoveFolding:
         assert result == [6, -6]
 
 
-class TestConstantMoveBecomesLoadConst:
+class TestConstantCopyBecomesLoadConst:
     """
-    A MOVE of a constant register is rewritten to a LOAD_CONST.
+    A COPY of a constant register is rewritten to a LOAD_CONST.
 
-    A MOVE has a register destination and no constant-operand form, so the
-    constant cannot be folded into the instruction.  The move is replaced by a
+    A COPY has a register destination and no constant-operand form, so the
+    constant cannot be folded into the instruction.  The copy is replaced by a
     load of the same constant instead, which stops the constant routing through
     a scratch register.
     """
 
     def test_seed_of_loop_carried_variable_is_a_load_const(self):
         """
-        The seed of a loop-carried variable is a LOAD_CONST, not a MOVE.
+        The seed of a loop-carried variable is a LOAD_CONST, not a COPY.
 
         The accumulator of an inlined fold-list is a loop-carried variable: it
         is defined twice, once by its seed and once by the back-edge, so no
@@ -296,7 +296,7 @@ class TestConstantMoveBecomesLoadConst:
         assert _count_non_list_load_consts(code) == 1
         # The function opens by loading the constant straight into the
         # accumulator slot.  Before the rewrite this was a LOAD_CONST into a
-        # scratch register followed by a MOVE into the accumulator.
+        # scratch register followed by a COPY into the accumulator.
         first = unpack_instruction(code.instructions[0])
         assert first.opcode == Opcode.LOAD_CONST
         # The scratch register is gone, so the function needs one slot fewer
@@ -316,9 +316,9 @@ class TestConstantMoveBecomesLoadConst:
 
     def test_created_load_const_is_folded_in_a_later_round(self):
         """
-        A LOAD_CONST created by converting a MOVE is itself folded through.
+        A LOAD_CONST created by converting a COPY is itself folded through.
 
-        A constant that reaches a use through a chain of moves is converted one
+        A constant that reaches a use through a chain of copies is converted one
         link per round.  The rounds continue until the constant reaches the
         use, so a duplicate load of the same value does not survive.
         """
@@ -330,13 +330,13 @@ class TestConstantMoveBecomesLoadConst:
         """
         code = _find_inlined_loop(_compile(src))
         assert code is not None
-        # The constant reaches the CALL callee through the move chain, so the
+        # The constant reaches the CALL callee through the copy chain, so the
         # callee is a constant operand and no closure is materialised.
         assert len(_call_constant_operands(code)) == 1
         assert _count_op(code, Opcode.MAKE_CLOSURE) == 0
 
     def test_created_load_const_correct_result(self, menai):
-        """A constant folded through a move chain computes a correct result."""
+        """A constant folded through a copy chain computes a correct result."""
         result = menai.evaluate("""
             (let ((total (lambda (lst)
                            (let ((step (lambda (acc x) (integer+ acc x))))
@@ -346,7 +346,7 @@ class TestConstantMoveBecomesLoadConst:
         assert result == 6
 
 
-class TestConstantMoveFoldingCorrectness:
+class TestConstantCopyFoldingCorrectness:
     """End-to-end correctness across a range of fold-list uses."""
 
     def test_sum_via_fold_list(self, menai):

@@ -31,7 +31,7 @@ Safety
 A use of a constant register is folded only when the register has a *unique*
 definition in the function and that definition is a constant: a
 MenaiVCodeLoadConst, a capture-less MenaiVCodeMakeClosure, or a
-MenaiVCodeMove whose source is itself a constant register.
+MenaiVCodeCopy whose source is itself a constant register.
 
 VCode registers are SSA value ids (see the allocator's module docstring), so a
 register with a unique definition is dominated by that definition at every
@@ -40,23 +40,23 @@ A register with more than one definition — which arises when phi elimination
 redefines a register in each arm — has no single reaching definition, so it is
 left as a register.
 
-The MOVE case matters because a constant frequently reaches its use through a
-phi-elimination move.  A loop variable that the loop never reassigns — for
+The COPY case matters because a constant frequently reaches its use through a
+phi-elimination copy.  A loop variable that the loop never reassigns — for
 example the function argument of an inlined higher-order function such as
-fold-list — is initialised before the loop by a single move from the constant,
-and the loop back-edge is a self-move that the VCode builder drops.  The
-register therefore has a unique definition, but that definition is a MOVE, not
-the constant load itself.  Propagating foldability along MOVE edges lets the
+fold-list — is initialised before the loop by a single copy from the constant,
+and the loop back-edge is a self-copy that the VCode builder drops.  The
+register therefore has a unique definition, but that definition is a COPY, not
+the constant load itself.  Propagating foldability along COPY edges lets the
 constant reach the use through such a chain.  Propagation runs to a fixed
-point, so a chain of moves is followed to its constant source.
+point, so a chain of copies is followed to its constant source.
 
-A MOVE from a constant register is not merely followed through: the move itself
+A COPY from a constant register is not merely followed through: the copy itself
 is rewritten to a MenaiVCodeLoadConst of the same constant, so the scratch
-register the constant was loaded into stops being the move's source.  This is
+register the constant was loaded into stops being the copy's source.  This is
 the same substitution as any other folded use — `dst = src` where `src` holds a
-known constant is `dst = <constant>` — but it is the only way to shorten a MOVE,
+known constant is `dst = <constant>` — but it is the only way to shorten a COPY,
 which has a register destination and no constant-operand form.  The rewrite
-subsumes deleting a dead move: a converted move whose destination has no
+subsumes deleting a dead copy: a converted copy whose destination has no
 remaining unfolded use is removed by the same rule that removes any other
 folded definition, because converting it leaves its source with one fewer use.
 
@@ -91,13 +91,13 @@ or unrolling), not a constant-folding one.
 A defining instruction is removed only when every use of its register has been
 folded.  Because folding requires a unique definition, the definition's
 lifetime is the whole function, so "every use" is simply every use of the
-register id.  Removal runs to a fixed point: removing a MOVE that carried a
-constant removes a use of the MOVE's source, which can in turn make the
+register id.  Removal runs to a fixed point: removing a COPY that carried a
+constant removes a use of the COPY's source, which can in turn make the
 source's own definition removable.
 
-The whole pass runs to a fixed point, not a single sweep.  Converting a MOVE
+The whole pass runs to a fixed point, not a single sweep.  Converting a COPY
 creates a new LOAD_CONST, and that load is a constant definition in its own
-right: a later MOVE from the converted register can be converted in turn, and a
+right: a later COPY from the converted register can be converted in turn, and a
 duplicate load of a value already loaded can be folded into its uses.  A single
 sweep would miss both, because its foldability analysis is computed before any
 rewriting happens.  Each round therefore analyses the instruction list produced
@@ -144,7 +144,7 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeLoadConst,
     MenaiVCodeMakeClosure,
     MenaiVCodeMakeEnum,
-    MenaiVCodeMove,
+    MenaiVCodeCopy,
     MenaiVCodeOperand,
     MenaiVCodePatchClosure,
     MenaiVCodeRaise,
@@ -171,7 +171,7 @@ def fold_constants(func: MenaiVCodeFunction) -> MenaiVCodeFunction:
 
     For each MenaiVCodeBuiltin whose opcode permits a constant operand in a
     given source position, when that operand's register has a unique
-    constant definition — a LOAD_CONST, a capture-less MAKE_CLOSURE, or a MOVE
+    constant definition — a LOAD_CONST, a capture-less MAKE_CLOSURE, or a COPY
     from another constant register — the operand is rewritten to a constant and
     the defining instruction is removed if no uses of the register remain.
 
@@ -198,8 +198,8 @@ def _fold_once(func: MenaiVCodeFunction) -> tuple[MenaiVCodeFunction, bool]:
 
     A round analyses the instruction list, rewrites every foldable use, and
     removes the definitions that no longer have an unfolded use.  Converting a
-    MOVE to a LOAD_CONST creates a *new* constant definition that the next
-    round's analysis can see, so a chain of moves is converted one link per
+    COPY to a LOAD_CONST creates a *new* constant definition that the next
+    round's analysis can see, so a chain of copies is converted one link per
     round.  The caller repeats until a round reports no change.
 
     Args:
@@ -225,17 +225,17 @@ def _fold_once(func: MenaiVCodeFunction) -> tuple[MenaiVCodeFunction, bool]:
     if not const_defs:
         return func, False
 
-    # Propagate foldability along MOVE edges.  A MOVE whose source is constant
+    # Propagate foldability along COPY edges.  A COPY whose source is constant
     # at that point is itself a constant definition of its destination.  This
-    # runs to a fixed point so a chain of moves is followed to its constant
-    # source, and it is positional: the source must be constant at the move's
+    # runs to a fixed point so a chain of copies is followed to its constant
+    # source, and it is positional: the source must be constant at the copy's
     # own index, not merely somewhere in the function.
     reaching = _ReachingDefinitions(instrs)
     changed = True
     while changed:
         changed = False
         for idx, instr in enumerate(instrs):
-            if not isinstance(instr, MenaiVCodeMove):
+            if not isinstance(instr, MenaiVCodeCopy):
                 continue
 
             src_operand = reaching.constant_at(const_defs, instr.src.id, idx)
@@ -279,7 +279,7 @@ def _fold_once(func: MenaiVCodeFunction) -> tuple[MenaiVCodeFunction, bool]:
         return func, False
 
     # A constant definition is removed when no unfolded use can observe it.
-    # Removing a MOVE removes a use of the MOVE's source, which can make the
+    # Removing a COPY removes a use of the COPY's source, which can make the
     # source's definition removable in turn, so this runs to a fixed point.
     #
     # A definition may be removed only when every use either was folded, or has
@@ -388,8 +388,8 @@ def _fold_instr(
     or None when the register is not constant there.  It is positional: the
     same register may resolve to a constant at one use and not at another.
     """
-    if isinstance(instr, MenaiVCodeMove):
-        return _fold_move(instr, resolve)
+    if isinstance(instr, MenaiVCodeCopy):
+        return _fold_copy(instr, resolve)
 
     if isinstance(instr, MenaiVCodeBuiltin):
         return _fold_builtin(instr, resolve)
@@ -509,27 +509,27 @@ def _fold_builtin(
     return MenaiVCodeBuiltin(dst=instr.dst, op=instr.op, args=tuple(new_args)), folded
 
 
-def _fold_move(
-    instr: MenaiVCodeMove,
+def _fold_copy(
+    instr: MenaiVCodeCopy,
     resolve: Callable[[int], MenaiVCodeOperand | None],
 ) -> tuple[MenaiVCodeInstr, set[int]]:
     """
-    Return (instr', folded) where a move of a constant register is rewritten to
-    a constant load, and folded is the set containing the move's source id.
+    Return (instr', folded) where a copy of a constant register is rewritten to
+    a constant load, and folded is the set containing the copy's source id.
 
-    A move has a register destination and no constant-operand form, so the
+    A copy has a register destination and no constant-operand form, so the
     constant cannot be folded into the instruction the way a builtin operand is.
-    The move is instead replaced by a MenaiVCodeLoadConst of the same constant,
+    The copy is instead replaced by a MenaiVCodeLoadConst of the same constant,
     which is the same substitution: `dst = src`, where `src` holds a known
     constant, is `dst = <constant>`.
 
     The source register is reported as folded so that the removal phase can
-    delete its definition once this move was its last use.  The destination is
+    delete its definition once this copy was its last use.  The destination is
     left as a register: it may be read by instructions that cannot take a
     constant, such as the back-edge of a loop the destination carries.
 
-    A move whose source is not foldable is returned unchanged.  The
-    is_phi_move flag is not carried over: it exists for the slot allocator to
+    A copy whose source is not foldable is returned unchanged.  The
+    is_phi_copy flag is not carried over: it exists for the slot allocator to
     coalesce a single-use arm value into the phi result's slot, and a constant
     load needs no such coalescing.
     """

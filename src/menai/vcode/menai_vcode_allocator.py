@@ -13,7 +13,7 @@ A linear scan is used for all other registers:
 
 1. Scan the flat instruction list to compute per-definition lifetimes.  A
    register id can be defined multiple times in the VCode (e.g. a phi-elimination
-   move source that is redefined in each match arm).  Each definition has its
+   copy source that is redefined in each match arm).  Each definition has its
    own independent lifetime: from the definition index to the last use before
    the next redefinition of the same register id (or end of list).
 
@@ -30,7 +30,7 @@ they are used there, and the per-definition lifetime scan captures this
 correctly by finding the actual last use index in the flat list regardless of
 labels.
 
-MenaiVCodeMove instructions where src and dst are assigned the same slot
+MenaiVCodeCopy instructions where src and dst are assigned the same slot
 are no-ops and will be eliminated by the peephole pass.
 
 Call argument registers and make-* instruction element registers (make-list,
@@ -39,10 +39,10 @@ itself, and whose target outgoing slot is not written between their definition
 and that instruction, are reassigned directly to the outgoing zone
 (local_count + outgoing_offset) in Phase 3.
 
-Self-loop argument registers whose last use is the self-loop move itself,
+Self-loop argument registers whose last use is the self-loop copy itself,
 and whose target param slot is neither written nor read between their
-definition and that move, are reassigned directly to the target param slot
-(arg_index) in Phase 3b, eliminating the MOVE.  The defining instruction
+definition and that copy, are reassigned directly to the target param slot
+(arg_index) in Phase 3b, eliminating the COPY.  The defining instruction
 itself must not read that slot after writing its result there: a
 MenaiVCodeMakeClosure writes the closure slot and then reads its capture
 slots, so a closure result must not be coalesced into a slot it captures.
@@ -73,7 +73,7 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeLabel,
     MenaiVCodeLoadConst,
     MenaiVCodeMakeClosure,
-    MenaiVCodeMove,
+    MenaiVCodeCopy,
     MenaiVCodePatchClosure,
     MenaiVCodeMakeStruct,
     MenaiVCodeMakeEnum,
@@ -140,7 +140,7 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
 
     # Phase 1: scan the flat instruction list to compute per-definition
     # lifetimes.  A register id can be defined multiple times in the VCode
-    # (e.g. a phi-elimination move source that is redefined in each match arm).
+    # (e.g. a phi-elimination copy source that is redefined in each match arm).
     # Each definition has its own independent lifetime: from the definition
     # index to the last use before the next redefinition of the same register
     # id (or end of list).
@@ -204,10 +204,10 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
         slots[reg_id] = slot_idx
 
     # Loop-carried variables of a MenaiIRLoop are like function params: they
-    # are written by the back-edge moves and read at the top of the next
+    # are written by the back-edge copies and read at the top of the next
     # iteration, so they get fixed slots that are live from the start of the
     # function and never reused.  Pre-assigning their slots (rather than
-    # letting the linear scan allocate them at their defining move) keeps them
+    # letting the linear scan allocate them at their defining copy) keeps them
     # from colliding with a closure result or a capture register that is read
     # after the closure is written.
     next_loop_slot = len(fixed_reg_ids)
@@ -304,12 +304,12 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
     # Phase 3: back-propagate outgoing slot assignments.  For each argument of
     # a call, tail-call, or make-* instruction (make-list, make-set, make-struct,
     # make-dict) that meets all safety conditions, reassign its scratch slot to
-    # local_count + outgoing_offset so the bytecode emitter needs no MOVE.
+    # local_count + outgoing_offset so the bytecode emitter needs no COPY.
     #
     # The make-* instructions use the same outgoing-zone staging convention as
-    # calls: the bytecode emitter moves each argument into local_count + offset
+    # calls: the bytecode emitter copies each argument into local_count + offset
     # before emitting the opcode.  Back-propagating the slot assignment eliminates
-    # those MOVEs, just as it does for call arguments.
+    # those COPYs, just as it does for call arguments.
     #
     # Safety conditions:
     #   1. Not a fixed register (param or free var) — those have fixed slots.
@@ -328,7 +328,7 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
     #      requires a local slot.  Branch conditions, switch scrutinees, call
     #      function registers, apply arg-list registers, and raise messages are
     #      validated against local_count, so a register used in any of those
-    #      positions must not be moved into the outgoing zone even when its
+    #      positions must not be assigned an outgoing-zone slot even when its
     #      final use is a call argument.  The outgoing zone is transient
     #      argument-staging space; a value read as persistent state must live
     #      in the local region.
@@ -410,56 +410,56 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
 
     # Block structure of the flat instruction list, used by the coalescing
     # passes below.  A coalescing decision is only safe when the destination
-    # slot cannot be read on a path that bypasses the consuming move, so the
+    # slot cannot be read on a path that bypasses the consuming copy, so the
     # passes need to know which block each instruction belongs to and how the
     # blocks are connected.
     block_of, successors = _block_graph(func.instrs)
 
-    def _slot_read_on_bypassing_path(def_idx: int, move_idx: int, slot: int) -> bool:
-        """Return True if `slot` can be read without passing through move_idx."""
+    def _slot_read_on_bypassing_path(def_idx: int, copy_idx: int, slot: int) -> bool:
+        """Return True if `slot` can be read without passing through copy_idx."""
         return _reads_slot_without_passing(
             block_of, successors, instr_uses, slots,
-            def_idx, move_idx, slot,
+            def_idx, copy_idx, slot,
         )
 
-    # Phase 3b: back-propagate param slot assignments for self-loop moves.
-    # A self-loop is emitted as a group of MenaiVCodeMove instructions
-    # (one per param) immediately followed by a self-loop jump.  For each move
+    # Phase 3b: back-propagate param slot assignments for self-loop copies.
+    # A self-loop is emitted as a group of MenaiVCodeCopy instructions
+    # (one per param) immediately followed by a self-loop jump.  For each copy
     # whose source register meets the same safety conditions as Phase 3, we
     # reassign the source register's slot directly to the target param slot
-    # so the definition writes straight into the param slot and the MOVE
+    # so the definition writes straight into the param slot and the COPY
     # becomes a same-slot no-op, eliminated by the peephole pass.
     #
     # Safety conditions (parallel to Phase 3):
     #   1. Not a fixed register (param or free var).
-    #   2. The self-loop move is the last use of the register's current definition.
-    #   3. No barrier between the register's definition and this move.
-    #   4. No instruction between the definition and this move reads from param_slot.
+    #   2. The self-loop copy is the last use of the register's current definition.
+    #   3. No barrier between the register's definition and this copy.
+    #   4. No instruction between the definition and this copy reads from param_slot.
     for jump_idx, instr in enumerate(func.instrs):
         if not isinstance(instr, MenaiVCodeJump) or not instr.is_self_loop:
             continue
 
-        # Collect the contiguous MOVE group immediately before this JUMP.
-        move_start = jump_idx - 1
-        while move_start >= 0 and isinstance(func.instrs[move_start], MenaiVCodeMove):
-            move_start -= 1
+        # Collect the contiguous COPY group immediately before this JUMP.
+        copy_start = jump_idx - 1
+        while copy_start >= 0 and isinstance(func.instrs[copy_start], MenaiVCodeCopy):
+            copy_start -= 1
 
-        move_start += 1
+        copy_start += 1
 
-        for move_idx in range(move_start, jump_idx):
-            move = func.instrs[move_idx]
-            assert isinstance(move, MenaiVCodeMove)
-            reg_id = move.src.id
-            param_slot = slots[move.dst.id]
+        for copy_idx in range(copy_start, jump_idx):
+            copy = func.instrs[copy_idx]
+            assert isinstance(copy, MenaiVCodeCopy)
+            reg_id = copy.src.id
+            param_slot = slots[copy.dst.id]
 
             if reg_id in fixed_reg_id_set:
                 continue
 
-            reg_def = _active_def(reg_defs, reg_id, move_idx)
-            if reg_def is None or def_last_use.get(reg_def, reg_def) != move_idx:
+            reg_def = _active_def(reg_defs, reg_id, copy_idx)
+            if reg_def is None or def_last_use.get(reg_def, reg_def) != copy_idx:
                 continue
 
-            if not _has_no_other_move(func.instrs, instr_uses, reg_id, reg_def, move_idx):
+            if not _has_no_other_copy(func.instrs, instr_uses, reg_id, reg_def, copy_idx):
                 continue
 
             # The defining instruction itself must not read param_slot after
@@ -468,11 +468,11 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
             if _def_reads_slot_after_write(func.instrs[reg_def], param_slot, slots):
                 continue
 
-            if _slot_read_on_bypassing_path(reg_def, move_idx, param_slot):
+            if _slot_read_on_bypassing_path(reg_def, copy_idx, param_slot):
                 continue
 
             barrier = False
-            for scan_idx in range(reg_def + 1, move_idx):
+            for scan_idx in range(reg_def + 1, copy_idx):
                 scan_instr = func.instrs[scan_idx]
                 if isinstance(scan_instr, barrier_types):
                     barrier = True
@@ -495,48 +495,48 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
     # (which lives at local_count + offset, strictly above every param,
     # capture, local, and loop-carried slot), so a call cannot read or write
     # it.  The only way the destination slot's value can be observed between a
-    # temp's definition and the back-edge move is by an instruction in this
+    # temp's definition and the back-edge copy is by an instruction in this
     # same function that reads it — which is exactly what condition 3 below
     # checks.
     #
     # This lets a loop-carried temp whose definition is separated from the
-    # back-edge move by a call (e.g. a predicate call in the loop body) still
+    # back-edge copy by a call (e.g. a predicate call in the loop body) still
     # be written straight into the param slot, eliminating the temp and the
-    # move.  Example: filter-vector's loop computes `i - 1`, calls the
-    # predicate, then moves the result back into `i`.
+    # copy.  Example: filter-vector's loop computes `i - 1`, calls the
+    # predicate, then copies the result back into `i`.
     #
     # Safety conditions:
     #   1. Not a fixed register (param or free var).
-    #   2. The self-loop move is the last use of the register's current definition.
-    #   3. No instruction between the definition and this move reads from
+    #   2. The self-loop copy is the last use of the register's current definition.
+    #   3. No instruction between the definition and this copy reads from
     #      param_slot (condition 4 of Phase 3b; the barrier check is dropped).
     for jump_idx, instr in enumerate(func.instrs):
         if not isinstance(instr, MenaiVCodeJump) or not instr.is_self_loop:
             continue
 
-        move_start = jump_idx - 1
-        while move_start >= 0 and isinstance(func.instrs[move_start], MenaiVCodeMove):
-            move_start -= 1
+        copy_start = jump_idx - 1
+        while copy_start >= 0 and isinstance(func.instrs[copy_start], MenaiVCodeCopy):
+            copy_start -= 1
 
-        move_start += 1
+        copy_start += 1
 
-        for move_idx in range(move_start, jump_idx):
-            move = func.instrs[move_idx]
-            assert isinstance(move, MenaiVCodeMove)
-            reg_id = move.src.id
-            param_slot = slots[move.dst.id]
+        for copy_idx in range(copy_start, jump_idx):
+            copy = func.instrs[copy_idx]
+            assert isinstance(copy, MenaiVCodeCopy)
+            reg_id = copy.src.id
+            param_slot = slots[copy.dst.id]
 
             if reg_id in fixed_reg_id_set:
                 continue
 
-            if move.dst.id not in fixed_reg_id_set:
+            if copy.dst.id not in fixed_reg_id_set:
                 continue
 
-            reg_def = _active_def(reg_defs, reg_id, move_idx)
-            if reg_def is None or def_last_use.get(reg_def, reg_def) != move_idx:
+            reg_def = _active_def(reg_defs, reg_id, copy_idx)
+            if reg_def is None or def_last_use.get(reg_def, reg_def) != copy_idx:
                 continue
 
-            if not _has_no_other_move(func.instrs, instr_uses, reg_id, reg_def, move_idx):
+            if not _has_no_other_copy(func.instrs, instr_uses, reg_id, reg_def, copy_idx):
                 continue
 
             # The defining instruction itself must not read param_slot after
@@ -546,7 +546,7 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
                 continue
 
             reads_param = False
-            for scan_idx in range(reg_def + 1, move_idx):
+            for scan_idx in range(reg_def + 1, copy_idx):
                 scan_uses = instr_uses[scan_idx]
                 if any(slots.get(u, -1) == param_slot for u in scan_uses):
                     reads_param = True
@@ -555,34 +555,34 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
             if reads_param:
                 continue
 
-            if _slot_read_on_bypassing_path(reg_def, move_idx, param_slot):
+            if _slot_read_on_bypassing_path(reg_def, copy_idx, param_slot):
                 continue
 
             slots[reg_id] = param_slot
 
-    # Phase 4: coalesce single-use sources of phi-elimination moves.
-    # Phi elimination emits one move per phi arm, copying the arm's incoming
+    # Phase 4: coalesce single-use sources of phi-elimination copies.
+    # Phi elimination emits one copy per phi arm, copying the arm's incoming
     # value into the phi result register.  When an arm's incoming value is
     # produced solely to feed that arm (single definition, single use), the
     # producing instruction can write the phi result's slot directly, making
-    # the move a same-slot no-op.
+    # the copy a same-slot no-op.
     #
-    # This is what removes the residual move in a loop like filter-vector's,
+    # This is what removes the residual copy in a loop like filter-vector's,
     # where one phi arm feeds the phi from a computation (`list-prepend`) and
     # the phi result is itself coalesced into the loop parameter by Phase 3b.
     #
     # Safety conditions (parallel to Phase 3b):
     #   1. Not a fixed register (param or free var).
-    #   2. The phi move is the last use of the register's current definition.
-    #   3. No barrier between the definition and this move.
-    #   4. No instruction between the definition and this move reads from the
+    #   2. The phi copy is the last use of the register's current definition.
+    #   3. No barrier between the definition and this copy.
+    #   4. No instruction between the definition and this copy reads from the
     #      phi result's slot.
-    for move_idx, move in enumerate(func.instrs):
-        if not isinstance(move, MenaiVCodeMove) or not move.is_phi_move:
+    for copy_idx, copy in enumerate(func.instrs):
+        if not isinstance(copy, MenaiVCodeCopy) or not copy.is_phi_copy:
             continue
 
-        reg_id = move.src.id
-        dst_slot = slots.get(move.dst.id)
+        reg_id = copy.src.id
+        dst_slot = slots.get(copy.dst.id)
 
         if dst_slot is None:
             continue
@@ -590,11 +590,11 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
         if reg_id in fixed_reg_id_set:
             continue
 
-        reg_def = _active_def(reg_defs, reg_id, move_idx)
-        if reg_def is None or def_last_use.get(reg_def, reg_def) != move_idx:
+        reg_def = _active_def(reg_defs, reg_id, copy_idx)
+        if reg_def is None or def_last_use.get(reg_def, reg_def) != copy_idx:
             continue
 
-        if not _has_no_other_move(func.instrs, instr_uses, reg_id, reg_def, move_idx):
+        if not _has_no_other_copy(func.instrs, instr_uses, reg_id, reg_def, copy_idx):
             continue
 
         # The defining instruction itself must not read dst_slot after writing
@@ -604,7 +604,7 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
             continue
 
         barrier = False
-        for scan_idx in range(reg_def + 1, move_idx):
+        for scan_idx in range(reg_def + 1, copy_idx):
             scan_instr = func.instrs[scan_idx]
             if isinstance(scan_instr, barrier_types):
                 barrier = True
@@ -618,7 +618,7 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
         if barrier:
             continue
 
-        if _slot_read_on_bypassing_path(reg_def, move_idx, dst_slot):
+        if _slot_read_on_bypassing_path(reg_def, copy_idx, dst_slot):
             continue
 
         slots[reg_id] = dst_slot
@@ -681,33 +681,33 @@ def _reads_slot_without_passing(
     instr_uses: list[list[int]],
     slots: dict[int, int],
     def_idx: int,
-    move_idx: int,
+    copy_idx: int,
     slot: int,
 ) -> bool:
     """
     Return True if `slot` can be read on a path from `def_idx` that does not
-    pass through `move_idx`.
+    pass through `copy_idx`.
 
     Coalescing makes the definition at `def_idx` write `slot`.  That is only
     safe when every read of `slot` that can follow the definition is reached
-    through `move_idx`, which rewrites the slot with the value the loop (or
-    phi) actually wants.  A read reached by a path that bypasses the move would
+    through `copy_idx`, which rewrites the slot with the value the loop (or
+    phi) actually wants.  A read reached by a path that bypasses the copy would
     observe the temporary instead.
 
-    Reads between `def_idx` and `move_idx` within the same block are the
+    Reads between `def_idx` and `copy_idx` within the same block are the
     caller's existing barrier scan; this walk covers the rest of the graph.
     """
     def_block = block_of[def_idx]
-    move_block = block_of[move_idx]
+    copy_block = block_of[copy_idx]
 
-    if def_block == move_block:
+    if def_block == copy_block:
         return False
 
     pending = [def_block]
     seen: set[int] = {def_block}
     while pending:
         block = pending.pop()
-        if block == move_block:
+        if block == copy_block:
             continue
 
         for index, owner in enumerate(block_of):
@@ -764,7 +764,7 @@ def _defs_uses(instr: MenaiVCodeInstr) -> tuple[list[int], list[int]]:
     if isinstance(instr, MenaiVCodeLabel):
         return [], []
 
-    if isinstance(instr, MenaiVCodeMove):
+    if isinstance(instr, MenaiVCodeCopy):
         return [instr.dst.id], [instr.src.id]
 
     if isinstance(instr, MenaiVCodeLoadConst):
@@ -849,31 +849,31 @@ def _defs_uses(instr: MenaiVCodeInstr) -> tuple[list[int], list[int]]:
     return [], []
 
 
-def _has_no_other_move(
+def _has_no_other_copy(
     instrs: tuple[MenaiVCodeInstr, ...],
     instr_uses: list[list[int]],
     reg_id: int,
     reg_def: int,
-    move_idx: int,
+    copy_idx: int,
 ) -> bool:
     """
-    Return True if `reg_id` feeds no move other than the one at `move_idx`
-    strictly between its definition at `reg_def` and that move.
+    Return True if `reg_id` feeds no copy other than the one at `copy_idx`
+    strictly between its definition at `reg_def` and that copy.
 
-    Combined with a check that the move at `move_idx` is the register's last
-    use, this establishes that the move is the register's only *move* use.
+    Combined with a check that the copy at `copy_idx` is the register's last
+    use, this establishes that the copy is the register's only *copy* use.
     Slot coalescing (Phases 3b, 3c, 4) requires that: if the source feeds
-    another move, writing its definition straight into one destination's slot
-    would clobber a value the other move still needs.
+    another copy, writing its definition straight into one destination's slot
+    would clobber a value the other copy still needs.
 
-    Non-move reads of the register are harmless.  Coalescing writes the
-    source's value into the destination slot, and a read before the move
-    simply observes that value there; only another move would overwrite the
+    Non-copy reads of the register are harmless.  Coalescing writes the
+    source's value into the destination slot, and a read before the copy
+    simply observes that value there; only another copy would overwrite the
     destination slot before it is consumed.
     """
-    for scan_idx in range(reg_def + 1, move_idx):
+    for scan_idx in range(reg_def + 1, copy_idx):
         scan_instr = instrs[scan_idx]
-        if not isinstance(scan_instr, MenaiVCodeMove):
+        if not isinstance(scan_instr, MenaiVCodeCopy):
             continue
 
         scan_uses = instr_uses[scan_idx]

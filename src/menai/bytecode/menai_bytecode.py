@@ -85,7 +85,7 @@ class Opcode(IntEnum):
     LOAD_EMPTY_DICT = _op(4)            # r_dest = {}
     LOAD_EMPTY_SET = _op(5)             # r_dest = #{}
     LOAD_CONST = _op(6, 1)              # r_dest = constants[src0]
-    MOVE = _op(7, 1)                    # r_dest = r_src0  (register copy)
+    COPY = _op(7, 1)                    # r_dest = r_src0  (registers, refcounted)
 
     # Control flow
     JUMP = _op(8, 1)                   # Unconditional jump: JUMP offset
@@ -653,8 +653,8 @@ class Instruction:
         if opcode == Opcode.LOAD_CONST:
             return f"{rn(self.dest)} = LOAD_CONST k{self.src0}"
 
-        if opcode == Opcode.MOVE:
-            return f"{rn(self.dest)} = MOVE {rn(self.src0)}"
+        if opcode == Opcode.COPY:
+            return f"{rn(self.dest)} = COPY {rn(self.src0)}"
 
         if opcode == Opcode.JUMP:
             return f"JUMP @{self.src0}"

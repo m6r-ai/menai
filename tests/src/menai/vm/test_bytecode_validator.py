@@ -285,7 +285,7 @@ class TestBytecodeValidator:
             instructions=[
                 Instruction(Opcode.LOAD_CONST, dest=0, src0=0),   # 0: r0=42
                 Instruction(Opcode.LOAD_CONST, dest=1, src0=0),   # 1: r1=42
-                Instruction(Opcode.MOVE, dest=2, src0=1),         # 2: slot 2 = r1 (outgoing arg)
+                Instruction(Opcode.COPY, dest=2, src0=1),         # 2: slot 2 = r1 (outgoing arg)
                 Instruction(Opcode.TAIL_CALL, src0=0, src1=1),    # 3: func=r0, arity=1; terminal ✓
                 Instruction(Opcode.LOAD_CONST, dest=0, src0=0),   # 4: unreachable
                 Instruction(Opcode.RETURN, src0=0),                # 5: unreachable
@@ -354,7 +354,7 @@ class TestBytecodeValidator:
         """
         code = CodeObject(
             instructions=[
-                Instruction(Opcode.MOVE, dest=1, src0=0),  # r0 never initialized → error
+                Instruction(Opcode.COPY, dest=1, src0=0),  # r0 never initialized → error
                 Instruction(Opcode.RETURN, src0=1),
             ],
             constants=[],
@@ -465,7 +465,7 @@ class TestBytecodeValidator:
         )
         validate_bytecode(code)
 
-    def test_valid_move_into_outgoing_zone(self):
+    def test_valid_copy_into_outgoing_zone(self):
         """Test that MOVE with dest in the outgoing arg zone passes validation.
 
         local_count=1, outgoing_arg_slots=1 → total_slots=2.
@@ -479,7 +479,7 @@ class TestBytecodeValidator:
         code = CodeObject(
             instructions=[
                 Instruction(Opcode.LOAD_CONST, dest=0, src0=0),  # r0=42
-                Instruction(Opcode.MOVE, dest=1, src0=0),         # slot 1 = r0 (outgoing zone) ✓
+                Instruction(Opcode.COPY, dest=1, src0=0),         # slot 1 = r0 (outgoing zone) ✓
                 Instruction(Opcode.RETURN, src0=0),               # terminal ✓
             ],
             constants=[MenaiInteger(42)],
@@ -489,7 +489,7 @@ class TestBytecodeValidator:
         )
         validate_bytecode(code)
 
-    def test_move_dest_out_of_bounds(self):
+    def test_copy_dest_out_of_bounds(self):
         """Test that MOVE with dest >= local_count + outgoing_arg_slots is caught.
 
         local_count=1, outgoing_arg_slots=1 → total_slots=2.
@@ -498,7 +498,7 @@ class TestBytecodeValidator:
         code = CodeObject(
             instructions=[
                 Instruction(Opcode.LOAD_CONST, dest=0, src0=0),  # r0=42
-                Instruction(Opcode.MOVE, dest=2, src0=0),         # dest=2 >= total_slots=2 → error
+                Instruction(Opcode.COPY, dest=2, src0=0),         # dest=2 >= total_slots=2 → error
                 Instruction(Opcode.RETURN, src0=0),
             ],
             constants=[MenaiInteger(42)],
@@ -511,7 +511,7 @@ class TestBytecodeValidator:
 
         assert exc_info.value.error_type == ValidationErrorType.INVALID_VARIABLE_ACCESS
 
-    def test_move_dest_out_of_bounds_no_outgoing(self):
+    def test_copy_dest_out_of_bounds_no_outgoing(self):
         """Test that MOVE with dest >= local_count is caught when outgoing_arg_slots=0.
 
         local_count=1, outgoing_arg_slots=0 → total_slots=1.
@@ -520,7 +520,7 @@ class TestBytecodeValidator:
         code = CodeObject(
             instructions=[
                 Instruction(Opcode.LOAD_CONST, dest=0, src0=0),  # r0=42
-                Instruction(Opcode.MOVE, dest=1, src0=0),         # dest=1 >= total_slots=1 → error
+                Instruction(Opcode.COPY, dest=1, src0=0),         # dest=1 >= total_slots=1 → error
                 Instruction(Opcode.RETURN, src0=0),
             ],
             constants=[MenaiInteger(42)],
@@ -533,7 +533,7 @@ class TestBytecodeValidator:
 
         assert exc_info.value.error_type == ValidationErrorType.INVALID_VARIABLE_ACCESS
 
-    def test_non_move_dest_in_outgoing_zone_rejected(self):
+    def test_non_copy_dest_in_outgoing_zone_rejected(self):
         """Test that any op writing beyond total_slots is caught.
 
         Any dest-writing op may write into the outgoing zone (dest < total_slots).
@@ -625,7 +625,7 @@ class TestBytecodeValidator:
         assert "arg_list register" in exc_info.value.message
 
     def test_valid_call_with_outgoing_args(self):
-        """Test that a CALL with args moved into the outgoing zone passes.
+        """Test that a CALL with args copied into the outgoing zone passes.
 
         Caller (local_count=2, outgoing_arg_slots=1, constants=[42]):
           0: LOAD_CONST dest=0, src0=0   — r0=42
@@ -638,7 +638,7 @@ class TestBytecodeValidator:
             instructions=[
                 Instruction(Opcode.LOAD_CONST, dest=0, src0=0),   # r0=42
                 Instruction(Opcode.LOAD_CONST, dest=1, src0=0),   # r1=42
-                Instruction(Opcode.MOVE, dest=2, src0=1),         # slot 2 = r1 (outgoing arg)
+                Instruction(Opcode.COPY, dest=2, src0=1),         # slot 2 = r1 (outgoing arg)
                 Instruction(Opcode.CALL, dest=1, src0=0, src1=1), # r1 = call(r0, 1)
                 Instruction(Opcode.RETURN, src0=1),               # terminal ✓
             ],
