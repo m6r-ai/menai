@@ -11,16 +11,19 @@ Menai is a computational language: it transforms values, it does not perform I/O
 The host platform supplies inputs and consumes outputs, so Menai can be applied to
 any data the host can deliver as a value.
 
-One demonstrated use is **binary format parsing**. The `bytes` type and its
-multi-byte integer primitives let a Menai module decode a binary file into a
-structured, queryable value — for example a BMP image into a dict of header
-fields plus a normalised pixel grid. The standard library ships decoders for JSON
-(`json-decode`), BMP (`bmp-decode`), PNG (`png-decode`), ZIP (`zip-entries`,
-`zip-extract`), tar (`tar-entries`, `tar-extract`), zlib (`zlib-decompress`),
-gzip (`gzip-decompress`), and raw DEFLATE (`deflate-decompress`), with the
-matching encoders and compressors alongside them, and the pattern generalises to
-other formats. The host reads the file and binds it as a `bytes` value; Menai
-decodes it purely.
+One demonstrated use is **format parsing**. The `bytes` type and its multi-byte
+integer primitives let a Menai module decode a file into a structured, queryable
+value — for example a BMP image into a dict of header fields plus a normalised
+pixel grid, or a DOCX package into the parts it contains. The standard library
+ships decoders for JSON (`json-decode`), CSV (`csv-decode`), XML (`xml-decode`),
+HTML (`html-decode`), BMP (`bmp-decode`), PNG (`png-decode`), JPEG
+(`jpeg-decode`), the OOXML packages DOCX, XLSX and PPTX (`docx-decode`,
+`xlsx-decode`, `pptx-decode`), ZIP (`zip-entries`, `zip-extract`), tar
+(`tar-entries`, `tar-extract`), zlib (`zlib-decompress`), gzip
+(`gzip-decompress`), raw DEFLATE (`deflate-decompress`) and Base64
+(`base64-decode`), with the matching encoders and compressors alongside them, and
+the pattern generalises to other formats. The host reads the file and binds it as
+a `bytes` value; Menai decodes it purely.
 
 ## Why does it exist?
 
