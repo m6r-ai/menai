@@ -470,7 +470,7 @@ class MenaiBytecodeBuilder:
                 )
 
                 ctx.max_outgoing_args = max(ctx.max_outgoing_args, 1 + n_fields)
-                ctx.emit(Opcode.MAKE_STRUCT, local_count, n_fields, dest=ctx.slot_of(instr.dst))
+                ctx.emit(Opcode.MAKE_STRUCT, n_fields, dest=ctx.slot_of(instr.dst))
                 i += 1
                 continue
 
@@ -521,7 +521,7 @@ class MenaiBytecodeBuilder:
                 )
 
                 ctx.max_outgoing_args = max(ctx.max_outgoing_args, n_elems)
-                ctx.emit(Opcode.MAKE_LIST, local_count, n_elems, dest=ctx.slot_of(instr.dst))
+                ctx.emit(Opcode.MAKE_LIST, n_elems, dest=ctx.slot_of(instr.dst))
                 i += 1
                 continue
 
@@ -535,7 +535,7 @@ class MenaiBytecodeBuilder:
                 )
 
                 ctx.max_outgoing_args = max(ctx.max_outgoing_args, n_elems)
-                ctx.emit(Opcode.MAKE_VECTOR, local_count, n_elems, dest=ctx.slot_of(instr.dst))
+                ctx.emit(Opcode.MAKE_VECTOR, n_elems, dest=ctx.slot_of(instr.dst))
                 i += 1
                 continue
 
@@ -549,7 +549,7 @@ class MenaiBytecodeBuilder:
                 )
 
                 ctx.max_outgoing_args = max(ctx.max_outgoing_args, n_elems)
-                ctx.emit(Opcode.MAKE_SET, local_count, n_elems, dest=ctx.slot_of(instr.dst))
+                ctx.emit(Opcode.MAKE_SET, n_elems, dest=ctx.slot_of(instr.dst))
                 i += 1
                 continue
 
@@ -567,7 +567,7 @@ class MenaiBytecodeBuilder:
                 )
 
                 ctx.max_outgoing_args = max(ctx.max_outgoing_args, n_pairs * 2)
-                ctx.emit(Opcode.MAKE_DICT, local_count, n_pairs, dest=ctx.slot_of(instr.dst))
+                ctx.emit(Opcode.MAKE_DICT, n_pairs, dest=ctx.slot_of(instr.dst))
                 i += 1
                 continue
 

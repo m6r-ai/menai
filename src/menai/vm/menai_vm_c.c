@@ -5977,13 +5977,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_MAKE_VECTOR: {
             /*
-             * MAKE_VECTOR src0, src1:
-             * src0 = base slot of outgoing zone (absolute slot index).
-             * src1 = element count.
-             * Elements are in slots src0..src0+n-1.
+             * MAKE_VECTOR src0:
+             * src0 = element count.
+             * Elements are staged in the outgoing zone, which begins at the
+             * frame's local_count.
              */
-            int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
-            int n = src1;
+            int n = (int)((word >> SRC0_SHIFT) & FIELD_MASK);
+            int base = frame->local_count;
             MenaiVector *r = alloc_menai_vector(vs, n);
             if (!r) {
                 vm_err = MENAI_ERR_NOMEM;
@@ -5991,8 +5991,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             for (int i = 0; i < n; i++) {
-                menai_value_retain(frame_regs[src0 + i]);
-                r->inline_data[i] = frame_regs[src0 + i];
+                menai_value_retain(frame_regs[base + i]);
+                r->inline_data[i] = frame_regs[base + i];
             }
 
             menai_value_release(vs, frame_regs[dest]);
@@ -8082,13 +8082,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_MAKE_LIST: {
             /*
-             * MAKE_LIST src0, src1:
-             * src0 = base slot of outgoing zone (absolute slot index).
-             * src1 = element count.
-             * Elements are in slots src0..src0+n-1.
+             * MAKE_LIST src0:
+             * src0 = element count.
+             * Elements are staged in the outgoing zone, which begins at the
+             * frame's local_count.
              */
-            int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
-            int n = src1;
+            int n = (int)((word >> SRC0_SHIFT) & FIELD_MASK);
+            int base = frame->local_count;
             MenaiList *r = menai_empty_list(vs);
             menai_value_retain((MenaiValue *)r);
             for (int i = n - 1; i >= 0; i--) {
@@ -8099,8 +8099,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     goto error;
                 }
 
-                menai_value_retain(frame_regs[src0 + i]);
-                cell->head = frame_regs[src0 + i];
+                menai_value_retain(frame_regs[base + i]);
+                cell->head = frame_regs[base + i];
                 cell->tail = r;
                 cell->length = r->length + 1;
                 r = cell;
@@ -8113,16 +8113,16 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_MAKE_SET: {
             /*
-             * MAKE_SET src0, src1:
-             * src0 = base slot of outgoing zone (absolute slot index).
-             * src1 = element count.
-             * Elements are in slots src0..src0+n-1.
+             * MAKE_SET src0:
+             * src0 = element count.
+             * Elements are staged in the outgoing zone, which begins at the
+             * frame's local_count.
              *
              * Duplicate elements are silently dropped, keeping the first
              * occurrence, matching the documented set semantics.
              */
-            int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
-            int n = src1;
+            int n = (int)((word >> SRC0_SHIFT) & FIELD_MASK);
+            int base = frame->local_count;
             MenaiSet *r = alloc_menai_set(vs, n);
             if (!r) {
                 vm_err = MENAI_ERR_NOMEM;
@@ -8140,7 +8140,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
             ssize_t out = 0;
             for (int i = 0; i < n; i++) {
-                MenaiValue *elem = frame_regs[src0 + i];
+                MenaiValue *elem = frame_regs[base + i];
                 hash_t h = menai_value_hash(elem);
                 if (h == -1) {
                     vm_err = MENAI_ERR_UNHASHABLE_KEY;
@@ -8178,18 +8178,18 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_MAKE_DICT: {
             /*
-             * MAKE_DICT src0, src1:
-             * src0 = base slot of outgoing zone (absolute slot index).
-             * src1 = pair count.
-             * Pairs are interleaved as k0, v0, k1, v1, ... in slots src0..src0+n*2-1.
+             * MAKE_DICT src0:
+             * src0 = pair count.
+             * Pairs are interleaved as k0, v0, k1, v1, ... in the outgoing zone,
+             * which begins at the frame's local_count.
              *
              * Duplicate keys are collapsed last-wins: a later pair with a key
              * already present replaces the earlier value but keeps the earlier
              * position.  Duplicate constant keys are rejected at compile time;
              * this is the runtime backstop for keys that are not constant.
              */
-            int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
-            int n = src1;
+            int n = (int)((word >> SRC0_SHIFT) & FIELD_MASK);
+            int base = frame->local_count;
             MenaiDict *r = alloc_menai_dict(vs, (ssize_t)n);
             if (!r) {
                 vm_err = MENAI_ERR_NOMEM;
@@ -8207,8 +8207,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
             ssize_t out = 0;
             for (int i = 0; i < n; i++) {
-                MenaiValue *k = frame_regs[src0 + i * 2];
-                MenaiValue *v = frame_regs[src0 + i * 2 + 1];
+                MenaiValue *k = frame_regs[base + i * 2];
+                MenaiValue *v = frame_regs[base + i * 2 + 1];
                 hash_t h = menai_value_hash(k);
                 if (h == -1) {
                     vm_err = MENAI_ERR_UNHASHABLE_KEY;
@@ -8258,13 +8258,15 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_MAKE_STRUCT: {
             /*
-             * MAKE_STRUCT src0, src1:
-             * src0 = absolute slot of MenaiStructType descriptor in outgoing zone.
-             * src1 = field count. Fields are in slots src0+1..src0+n_fields.
+             * MAKE_STRUCT src0:
+             * src0 = field count.
+             * The outgoing zone begins at the frame's local_count: slot 0 holds
+             * the MenaiStructType descriptor and slot j + 1 holds field j.
              */
-            MenaiStructType *struct_type = (MenaiStructType *)frame_regs[src0];
-            int n_fields = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
-            MenaiStruct *instance = alloc_menai_struct(vs, struct_type, &frame_regs[src0 + 1], n_fields);
+            int base = frame->local_count;
+            MenaiStructType *struct_type = (MenaiStructType *)frame_regs[base];
+            int n_fields = (int)((word >> SRC0_SHIFT) & FIELD_MASK);
+            MenaiStruct *instance = alloc_menai_struct(vs, struct_type, &frame_regs[base + 1], n_fields);
             if (instance == NULL) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;

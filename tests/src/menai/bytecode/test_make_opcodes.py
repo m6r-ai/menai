@@ -1,11 +1,11 @@
 """
-Tests for the MAKE_LIST, MAKE_SET, and MAKE_DICT opcodes.
+Tests for the opcodes that build a container from dynamic elements: MAKE_LIST,
+MAKE_SET, MAKE_DICT, MAKE_VECTOR and MAKE_STRUCT.
 
-These opcodes are emitted when building a list, set, or dict whose elements
-are not all compile-time constants (so the constant folder cannot fold the
-entire expression into a single literal).  Each test verifies both that the
-correct opcode is present in the compiled bytecode and that the VM produces
-the correct result.
+These opcodes are emitted when building a container whose elements are not all
+compile-time constants, so the constant folder cannot fold the entire expression
+into a single literal.  The tests cover both the compiled form — which opcode is
+present and what operand it encodes — and the value the VM produces.
 """
 
 import pytest
@@ -42,6 +42,19 @@ def _find_lambda(code):
     """Return the first nested code object (the compiled lambda body)."""
     assert code.code_objects, "expected at least one nested code object"
     return code.code_objects[0]
+
+
+def _find_instruction(code, opcode):
+    """Return the first Instruction with `opcode` in `code` or a nested code object."""
+    for word in code.instructions:
+        instr = unpack_instruction(word)
+        if instr.opcode == opcode:
+            return instr
+    for nested in code.code_objects:
+        found = _find_instruction(nested, opcode)
+        if found is not None:
+            return found
+    return None
 
 
 def _compile(src: str):
@@ -222,3 +235,33 @@ class TestMakeDict:
     def test_dynamic_dict_dynamic_key(self, menai):
         result = menai.evaluate('(let ((k "name")) (dict k "Alice"))')
         assert result == {"name": "Alice"}
+
+
+class TestMakeOperandEncoding:
+    """The make opcodes take their item count as their only source operand."""
+
+    @pytest.mark.parametrize("source,opcode,count", [
+        ("(lambda (a b c) (list a b c))", Opcode.MAKE_LIST, 3),
+        ("(lambda (a b) (vector a b))", Opcode.MAKE_VECTOR, 2),
+        ("(lambda (a b) (set a b))", Opcode.MAKE_SET, 2),
+        ('(lambda (a b) (dict "x" a "y" b))', Opcode.MAKE_DICT, 2),
+        ("(let ((point (struct (x y)))) (point (integer+ 1 1) (integer+ 2 2)))", Opcode.MAKE_STRUCT, 2),
+    ])
+    def test_src0_is_the_item_count(self, source, opcode, count):
+        """The items to construct are counted by src0; src1 is unused.
+
+        Elements, pairs and fields are staged in the outgoing zone, which every
+        frame places immediately after its locals, so no base operand is needed.
+        """
+        instr = _find_instruction(_compile(source), opcode)
+        assert instr is not None, f"no {opcode.name} emitted for {source}"
+        assert instr.arg_count() == 1
+        assert instr.src0 == count
+        assert instr.src1 == 0
+
+    def test_disassembly_shows_only_the_count(self):
+        """A make instruction disassembles as its count, with no staging base."""
+        code = _find_lambda(_compile("(lambda (a b c) (list a b c))"))
+        instr = _find_instruction(code, Opcode.MAKE_LIST)
+        assert instr is not None, "no MAKE_LIST emitted"
+        assert instr.format(code).endswith("= MAKE_LIST 3")

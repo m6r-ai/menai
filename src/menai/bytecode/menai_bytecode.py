@@ -232,7 +232,7 @@ class Opcode(IntEnum):
     STRING_TO_INTEGER_CODEPOINT = _op(130, 1, _FOLD_SRC0)
                                         # r_dest = (string->integer-codepoint r_src0)
     # Dictionary operations
-    MAKE_DICT = _op(131, 2)             # r_dest = MAKE_DICT src0, src1 — base slot of outgoing zone, pair count
+    MAKE_DICT = _op(131, 1)             # r_dest = MAKE_DICT src0 — pair count; pairs staged at local_count
     DICT_P = _op(132, 1, _FOLD_SRC0)                # r_dest = (dict? r_src0)
     DICT_EQ_P = _op(133, 2, _FOLD_SRC01)             # r_dest = (dict=? r_src0 r_src1)
     DICT_NEQ_P = _op(134, 2, _FOLD_SRC01)            # r_dest = (dict!=? r_src0 r_src1)
@@ -246,7 +246,7 @@ class Opcode(IntEnum):
     DICT_GET = _op(142, 3, _FOLD_SRC012)              # r_dest = (dict-get r_src0 r_src1 r_src2)
 
     # List operations
-    MAKE_LIST = _op(143, 2)             # r_dest = MAKE_LIST src0, src1 — base slot of outgoing zone, element count
+    MAKE_LIST = _op(143, 1)             # r_dest = MAKE_LIST src0 — element count; elements staged at local_count
     LIST_P = _op(144, 1, _FOLD_SRC0)                # r_dest = (list? r_src0)
     LIST_EQ_P = _op(145, 2, _FOLD_SRC01)             # r_dest = (list=? r_src0 r_src1)
     LIST_NEQ_P = _op(146, 2, _FOLD_SRC01)            # r_dest = (list!=? r_src0 r_src1)
@@ -268,7 +268,7 @@ class Opcode(IntEnum):
     LIST_TO_SET = _op(162, 1, _FOLD_SRC0)           # r_dest = (list->set r_src0)
 
     # Set operations
-    MAKE_SET = _op(163, 2)              # r_dest = MAKE_SET src0, src1 — base slot of outgoing zone, element count
+    MAKE_SET = _op(163, 1)              # r_dest = MAKE_SET src0 — element count; elements staged at local_count
     SET_P = _op(164, 1, _FOLD_SRC0)                 # r_dest = (set? r_src0)
     SET_EQ_P = _op(165, 2, _FOLD_SRC01)              # r_dest = (set=? r_src0 r_src1)
     SET_NEQ_P = _op(166, 2, _FOLD_SRC01)             # r_dest = (set!=? r_src0 r_src1)
@@ -283,7 +283,7 @@ class Opcode(IntEnum):
     SET_TO_LIST = _op(175, 1, _FOLD_SRC0)           # r_dest = (set->list r_src0)
 
     # Struct operations
-    MAKE_STRUCT = _op(176, 2)           # r_dest = MAKE_STRUCT src0, src1 — slot holding the struct type descriptor, field count
+    MAKE_STRUCT = _op(176, 1)           # r_dest = MAKE_STRUCT src0 — field count; type at local_count, fields above
     STRUCT_P = _op(177, 1, _FOLD_SRC0)              # r_dest = (struct? r_src0)
     STRUCT_IS_INSTANCE_P = _op(178, 2, _FOLD_SRC01)  # r_dest = (struct-is-instance? r_src0 r_src1)
     STRUCT_GET = _op(179, 2, _FOLD_SRC01)            # r_dest = (struct-get r_src0 field_sym) - field access by symbol name
@@ -397,7 +397,7 @@ class Opcode(IntEnum):
 
     # Vector operations
     LOAD_EMPTY_VECTOR = _op(281)        # r_dest = empty vector singleton
-    MAKE_VECTOR = _op(282, 2)           # r_dest = MAKE_VECTOR src0, src1 — base slot, element count
+    MAKE_VECTOR = _op(282, 1)           # r_dest = MAKE_VECTOR src0 — element count; elements staged at local_count
     VECTOR_P = _op(283, 1, _FOLD_SRC0)              # r_dest = (vector? r_src0)
     VECTOR_EQ_P = _op(284, 2, _FOLD_SRC01)           # r_dest = (vector=? r_src0 r_src1)
     VECTOR_NEQ_P = _op(285, 2, _FOLD_SRC01)          # r_dest = (vector!=? r_src0 r_src1)
@@ -684,14 +684,9 @@ class Instruction:
         if opcode == Opcode.MAKE_CLOSURE:
             return f"{rn(self.dest)} = MAKE_CLOSURE x{self.src0}"
 
-        if opcode in (Opcode.MAKE_LIST, Opcode.MAKE_SET, Opcode.MAKE_VECTOR):
-            return f"{rn(self.dest)} = {name} {rn(self.src0)}, {self.src1}"
-
-        if opcode == Opcode.MAKE_DICT:
-            return f"{rn(self.dest)} = MAKE_DICT {rn(self.src0)}, {self.src1}"
-
-        if opcode == Opcode.MAKE_STRUCT:
-            return f"{rn(self.dest)} = MAKE_STRUCT {rn(self.src0)}, {self.src1}"
+        if opcode in (Opcode.MAKE_LIST, Opcode.MAKE_SET, Opcode.MAKE_VECTOR,
+                      Opcode.MAKE_DICT, Opcode.MAKE_STRUCT):
+            return f"{rn(self.dest)} = {name} {self.src0}"
 
         if opcode == Opcode.MAKE_ENUM:
             return f"{rn(self.dest)} = MAKE_ENUM {self._src_name(0, rn)}, {self.src1}"
