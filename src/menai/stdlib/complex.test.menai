@@ -160,6 +160,11 @@
        (lambda ()
          (assert-equal (real (complex 3.5 -4.5)) 3.5)))
 
+      ; real rejects a value that is not complex, naming the operation.
+      (test-real-rejects-integer
+       (lambda ()
+         (real 42)))
+
       ; imag extracts the imaginary part as a float.
       (test-imag
        (lambda ()
@@ -423,6 +428,27 @@
        (lambda ()
          (assert-equal (from-string "1e2+3e-1j") (complex 100.0 0.3))))
 
+      ; An exponent's sign inside a coefficient is not a part separator either, so
+      ; the whole text before the "j" is the coefficient.
+      (test-from-string-exponent-coefficient
+       (lambda ()
+         (assert-equal (from-string "1e+2j") (complex 0.0 100.0))))
+
+      ; An uppercase exponent marker takes its sign the same way.
+      (test-from-string-uppercase-exponent-coefficient
+       (lambda ()
+         (assert-equal (from-string "1E-2j") (complex 0.0 0.01))))
+
+      ; A real part followed by the bare imaginary unit is 1 in the imaginary part.
+      (test-from-string-real-plus-j
+       (lambda ()
+         (assert-equal (from-string "1+j") (complex 1.0 1.0))))
+
+      ; A real part followed by "-j" is -1 in the imaginary part.
+      (test-from-string-real-minus-j
+       (lambda ()
+         (assert-equal (from-string "1-j") (complex 1.0 -1.0))))
+
       ; Surrounding whitespace is accepted.
       (test-from-string-trimmed
        (lambda ()
@@ -530,7 +556,8 @@
              (expect-pass "magnitude" test-abs)
              (expect-pass "magnitude ignores signs" test-abs-negative)
              (expect-pass "magnitude of the imaginary unit" test-abs-imaginary-unit)
-             (expect-pass "magnitude is not hypot" test-abs-is-not-hypot)))
+             (expect-pass "magnitude is not hypot" test-abs-is-not-hypot)
+             (expect-fail "real rejects an integer" test-real-rejects-integer "requires complex arguments")))
 
          (list
            "exponential and logarithm"
@@ -595,6 +622,10 @@
              (expect-pass "a coefficient" test-from-string-coefficient)
              (expect-pass "both parts" test-from-string-both-parts)
              (expect-pass "an exponent sign is not a separator" test-from-string-exponent)
+             (expect-pass "an exponent sign in a coefficient" test-from-string-exponent-coefficient)
+             (expect-pass "an uppercase exponent sign in a coefficient" test-from-string-uppercase-exponent-coefficient)
+             (expect-pass "a real part and the bare j" test-from-string-real-plus-j)
+             (expect-pass "a real part and the bare -j" test-from-string-real-minus-j)
              (expect-pass "surrounding whitespace" test-from-string-trimmed)
              (expect-pass "infinity" test-from-string-infinity)
              (expect-pass "nan" test-from-string-nan)
