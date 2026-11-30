@@ -32,20 +32,31 @@ written entirely in Menai. It implements useful binary and text processing featu
 |--------|--------------|
 | `base64-decode` / `base64-encode` | Read and write Base64 (standard and URL-safe alphabets) |
 | `bmp-decode` / `bmp-encode` | Read and write uncompressed 24-bit and 32-bit BMP images |
+| `complex` | Complex arithmetic over a struct of two floats, including the `"3+4j"` text form |
 | `csv-decode` / `csv-encode` | Read and write RFC 4180 CSV |
 | `deflate-compress` / `deflate-decompress` | Compress and decompress raw DEFLATE streams (RFC 1951) |
+| `docx-decode` / `docx-encode` | Decode a DOCX package into its parts as a value tree, and encode it back |
 | `gzip-compress` / `gzip-decompress` | Compress and decompress gzip streams (RFC 1952) |
+| `html-decode` / `html-encode` | Parse an HTML document into a value tree, and serialise it back |
+| `jpeg-decode` / `jpeg-encode` | Read and write baseline sequential JPEG images |
 | `json-decode` / `json-encode` | Read and write JSON |
 | `png-decode` / `png-encode` | Read and write non-interlaced 8-bit PNG images |
+| `pptx-decode` / `pptx-encode` | Decode a PPTX package into its parts as a value tree, and encode it back |
 | `regexp` | Compile a pattern and search, split, or replace within strings |
 | `stats` | Descriptive statistics — mean, median, variance, quantiles, histograms, correlation, and linear fit — over a column of floats |
 | `tar-entries` / `tar-extract` / `tar-create` | Read tar entry headers, extract entry contents, and build POSIX ustar archives |
+| `xlsx-decode` / `xlsx-encode` | Decode an XLSX package into its parts as a value tree, and encode it back |
 | `xml-decode` / `xml-encode` | Read and write XML |
 | `zip-entries` / `zip-extract` / `zip-create` | Read ZIP central directories, extract and decompress entries, and build archives |
 | `zlib-compress` / `zlib-decompress` | Compress and decompress zlib streams (RFC 1950) |
 
 These are not bindings to libraries written in another language.  The whole idea is
 to focus on making Menai fast enough to do these things natively.
+
+Two further modules, `deflate-tables` and `html-entities`, are shared specification
+data rather than capabilities: the RFC 1951 constant tables that the DEFLATE compressor
+and decompressor both need, and the named character references `html-decode` resolves.
+They are imported by the modules above and export tables, not operations.
 
 ## The language
 
