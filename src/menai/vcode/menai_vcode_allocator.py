@@ -399,6 +399,22 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
             def_idx, copy_idx, slot,
         )
 
+    def _is_self_loop_group_member(instr: MenaiVCodeInstr) -> bool:
+        """
+        Return whether instr belongs to the copy group before a self-loop jump.
+
+        The group is emitted as a contiguous run of MenaiVCodeCopy instructions,
+        but fold_constants rewrites a copy of a constant into a LOAD_CONST
+        before slot allocation.  A folded copy still targets a fixed (param or
+        free-var) slot, so a LOAD_CONST to a fixed register is accepted as a
+        group member.  Without this the folded instruction splits the run and
+        hides the copies around it from Phases 3b and 3c.
+        """
+        if isinstance(instr, MenaiVCodeCopy):
+            return True
+
+        return isinstance(instr, MenaiVCodeLoadConst) and instr.dst.id in fixed_reg_id_set
+
     # Phase 3b: back-propagate param slot assignments for self-loop copies.
     # A self-loop is emitted as a group of MenaiVCodeCopy instructions
     # (one per param) immediately followed by a self-loop jump.  For each copy
@@ -416,16 +432,18 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
         if not isinstance(instr, MenaiVCodeJump) or not instr.is_self_loop:
             continue
 
-        # Collect the contiguous COPY group immediately before this JUMP.
+        # Collect the contiguous copy group immediately before this JUMP.
         copy_start = jump_idx - 1
-        while copy_start >= 0 and isinstance(func.instrs[copy_start], MenaiVCodeCopy):
+        while copy_start >= 0 and _is_self_loop_group_member(func.instrs[copy_start]):
             copy_start -= 1
 
         copy_start += 1
 
         for copy_idx in range(copy_start, jump_idx):
             copy = func.instrs[copy_idx]
-            assert isinstance(copy, MenaiVCodeCopy)
+            if not isinstance(copy, MenaiVCodeCopy):
+                continue
+
             reg_id = copy.src.id
             param_slot = slots[copy.dst.id]
 
@@ -492,14 +510,16 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
             continue
 
         copy_start = jump_idx - 1
-        while copy_start >= 0 and isinstance(func.instrs[copy_start], MenaiVCodeCopy):
+        while copy_start >= 0 and _is_self_loop_group_member(func.instrs[copy_start]):
             copy_start -= 1
 
         copy_start += 1
 
         for copy_idx in range(copy_start, jump_idx):
             copy = func.instrs[copy_idx]
-            assert isinstance(copy, MenaiVCodeCopy)
+            if not isinstance(copy, MenaiVCodeCopy):
+                continue
+
             reg_id = copy.src.id
             param_slot = slots[copy.dst.id]
 

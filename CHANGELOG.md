@@ -12,6 +12,8 @@ New features:
   update.  The scheduler now places a back-edge update after every read of the
   parameter it updates, which is the order the slot allocator needs to write the
   update into the parameter's own slot.
+- A self-loop back edge that resets a parameter to a constant no longer costs a
+  `MOVE` for the other parameters it updates.
 
 ## v0.13.0 (2026-11-30)
 
