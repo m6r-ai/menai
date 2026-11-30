@@ -90,14 +90,29 @@ See [ADR-0070](../../docs/adr/0070-accessor-on-a-container-literal-folds.md).
 `Opcode.COPY` (formerly `MOVE`), `MenaiVCodeCopy` and `is_phi_copy` are one operation: it
 retains the source, so both slots hold a reference afterwards. That is why staging an operand
 into the outgoing zone leaves a callee's parameter doubly referenced for as long as it runs.
-`MOVE` names no instruction. It is reserved for a transfer that consumes its source, and the
-name has to stay free so that the distinction can be made without renaming everything again.
+`MOVE` is the other operation: it consumes its source, so it can only be used where the
+source is dead afterwards.
 
 A copy of a slot onto itself is a no-op and is eliminated; a *move* of a slot onto itself
 would clear the value and must be rejected. Do not generalise the copy rule to a transfer, and
 do not add a consume flag to the copy — the passes that rebuild instructions by explicit
 constructor call drop a new field silently, so a transfer must be its own instruction type.
 See [ADR-0075](../../docs/adr/0075-a-copy-and-a-move-are-different-operations.md).
+
+### A transfer is emitted only where the slot is dead afterwards
+
+`MOVE` clears its source slot, so the emitter may only use it where nothing can read the
+slot afterwards, and it asks `SlotLiveness` for the answer. Two rules are load-bearing:
+
+It asks about the **slot**, not the register. The allocator hands a freed slot to the next
+register that needs one, so a read by that later register is a read of the value being
+transferred, and a per-register answer misses it.
+
+`definition_lifetimes` is the wrong answer. It is positional, which is sound for freeing a
+slot (a definition dominates its uses) and not for consuming one: a loop re-executes its
+body, and a definition reached from the back edge does not kill the value it replaces.
+Both mistakes produce a wrong program, not a slow one — they were a segfault each.
+See [ADR-0076](../../docs/adr/0076-move-transfers-a-value.md).
 
 ### A phi a terminator names is never rewritten away
 

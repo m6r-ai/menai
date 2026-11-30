@@ -3,7 +3,7 @@
 import pytest
 
 from menai.bytecode.menai_bytecode import CodeObject, Instruction, Opcode
-from menai.menai_value import MenaiInteger, MenaiString, MenaiBoolean, Menai_NONE
+from menai.menai_value import MenaiInteger, MenaiList, MenaiString, MenaiBoolean, Menai_NONE
 from menai.vm.menai_vm_c import execute as c_vm_execute
 from menai.vm.menai_vm_c import state_alloc as c_vm_state_alloc
 from menai.vm.menai_vm_c import state_free as c_vm_state_free
@@ -114,6 +114,80 @@ class TestCopyDisassembly:
     def test_repr_same_register(self):
         instr = Instruction(Opcode.COPY, dest=0, src0=0)
         assert repr(instr) == "r0 = COPY r0"
+
+
+class TestMoveOpcode:
+    """MOVE transfers a value: the source slot is cleared to #none."""
+
+    def _run(self, code):
+        state = c_vm_state_alloc()
+        try:
+            result = c_vm_execute(code, state)
+        finally:
+            c_vm_state_free(state)
+        return result.describe()
+
+    def test_move_delivers_the_value(self):
+        """MOVE leaves the value in the destination."""
+        code = _make_code([
+            Instruction(Opcode.LOAD_CONST, dest=0, src0=0),
+            Instruction(Opcode.MOVE, dest=1, src0=0),
+            Instruction(Opcode.RETURN, src0=1),
+        ], local_count=2, constants=[MenaiInteger(42)])
+        assert self._run(code) == MenaiInteger(42).describe()
+
+    def test_move_clears_the_source(self):
+        """The source slot holds #none once the transfer has run."""
+        code = _make_code([
+            Instruction(Opcode.LOAD_CONST, dest=0, src0=0),
+            Instruction(Opcode.MOVE, dest=1, src0=0),
+            Instruction(Opcode.RETURN, src0=0),
+        ], local_count=2, constants=[MenaiInteger(42)])
+        assert self._run(code) == Menai_NONE.describe()
+
+    def test_move_collection_clears_the_source(self):
+        """A transferred collection leaves no reference behind."""
+        code = _make_code([
+            Instruction(Opcode.LOAD_CONST, dest=0, src0=0),
+            Instruction(Opcode.MOVE, dest=1, src0=0),
+            Instruction(Opcode.NONE_P, dest=2, src0=0),
+            Instruction(Opcode.RETURN, src0=2),
+        ], local_count=3, constants=[MenaiList(elements=(MenaiInteger(1),))])
+        assert self._run(code) == MenaiBoolean(True).describe()
+
+    def test_move_onto_its_own_slot_is_a_no_op(self):
+        """Moving a slot onto itself leaves the value in place."""
+        code = _make_code([
+            Instruction(Opcode.LOAD_CONST, dest=0, src0=0),
+            Instruction(Opcode.MOVE, dest=0, src0=0),
+            Instruction(Opcode.RETURN, src0=0),
+        ], local_count=1, constants=[MenaiInteger(7)])
+        assert self._run(code) == MenaiInteger(7).describe()
+
+    def test_move_chain(self):
+        """A chain of transfers moves the value along, one slot at a time."""
+        code = _make_code([
+            Instruction(Opcode.LOAD_CONST, dest=0, src0=0),
+            Instruction(Opcode.MOVE, dest=1, src0=0),
+            Instruction(Opcode.MOVE, dest=2, src0=1),
+            Instruction(Opcode.RETURN, src0=2),
+        ], local_count=3, constants=[MenaiInteger(9)])
+        assert self._run(code) == MenaiInteger(9).describe()
+
+
+class TestMoveDisassembly:
+    """Tests for the MOVE opcode's disassembly representation."""
+
+    def test_repr(self):
+        instr = Instruction(Opcode.MOVE, dest=3, src0=7)
+        assert repr(instr) == "r3 = MOVE r7"
+
+
+class TestMoveOpcodeArgCount:
+    """MOVE must declare 1 instruction-stream argument."""
+
+    def test_arg_count(self):
+        assert Opcode.MOVE.arg_count() == 1
 
 
 class TestCopyOpcodeArgCount:

@@ -241,12 +241,13 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
             }
         }
 
-        /* COPY: src0 must be < total_slots */
-        if (opcode == OP_COPY) {
+        /* COPY and MOVE: src0 must be < total_slots */
+        if (opcode == OP_COPY || opcode == OP_MOVE) {
             if (src0 < 0 || src0 >= total_slots) {
                 char buf[256];
                 snprintf(buf, sizeof(buf),
-                         "COPY source %d out of bounds (total_slots: %d)",
+                         "%s source %d out of bounds (total_slots: %d)",
+                         opcode == OP_MOVE ? "MOVE" : "COPY",
                          src0, total_slots);
                 set_error(err, VERR_INVALID_VARIABLE_ACCESS,
                           buf, i, opcode);
@@ -955,12 +956,13 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
 
         InitState *cur = &states[instr_idx];
 
-        /* Check COPY: source must be initialized */
-        if (opcode == OP_COPY) {
+        /* Check COPY and MOVE: source must be initialized */
+        if (opcode == OP_COPY || opcode == OP_MOVE) {
             if (!init_state_get_bit(cur, src0)) {
                 char buf[256];
                 snprintf(buf, sizeof(buf),
-                         "COPY source register %d may be uninitialized", src0);
+                         "%s source register %d may be uninitialized",
+                         opcode == OP_MOVE ? "MOVE" : "COPY", src0);
                 set_error(err, VERR_UNINITIALIZED_VARIABLE,
                           buf, instr_idx, opcode);
                 result = MENAI_ERR_UNDEFINED_VARIABLE;

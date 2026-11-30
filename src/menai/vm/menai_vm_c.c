@@ -786,6 +786,26 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             break;
         }
 
+        case OP_MOVE: {
+            /*
+             * Transfer: the source slot stops holding the value.  The emitter
+             * only emits MOVE where src0 is the last use of its definition, so
+             * the release cannot free a value anything still reads.  Clearing
+             * to #none rather than NULL keeps the slot a legal operand and
+             * makes the release, the register-file sweep and the teardown a
+             * no-op: an immediate has no count.  See ADR-0076.
+             *
+             * Clearing the source before releasing the destination makes a
+             * move onto its own slot a no-op, which is the shape the emitter
+             * never produces: it skips a copy whose slots are equal.
+             */
+            MenaiValue *val = frame_regs[src0];
+            frame_regs[src0] = menai_none();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = val;
+            break;
+        }
+
         case OP_JUMP: {
             frame->ip = src0;
             break;

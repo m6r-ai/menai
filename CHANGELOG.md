@@ -2,6 +2,13 @@
 
 ## v0.14.0 (2026-xx-xx)
 
+New features:
+
+- Renamed the old `MOVE` VM opcode to `COPY` because it has copy semantics, not
+  move semantics.
+- Added a new `MOVE` opcode that has move semantics (doesn't change the reference
+  count of the source operand).
+
 ## v0.13.0 (2026-11-30)
 
 Breaking changes:

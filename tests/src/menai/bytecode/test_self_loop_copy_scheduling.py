@@ -322,9 +322,10 @@ class TestPhiArgumentCoalescing:
         into the accumulator parameter, so the accumulator carries no
         phi-elimination COPY.
 
-        The index update keeps one.  Its temp is defined before a later read of
-        the index parameter, so the temp cannot coalesce into the parameter slot
-        and a COPY stages the back-edge value.
+        The index update is staged by an instruction of its own.  Its temp is
+        defined before a later read of the index parameter, so the temp cannot
+        coalesce into the parameter slot, and the temp is dead once it has been
+        staged, so that instruction is a transfer.
         """
         src = """
         (let ((my-filter (lambda (pred v)
@@ -340,9 +341,11 @@ class TestPhiArgumentCoalescing:
         """
         code = _compile(src)
         loop = _loop_function(code, "loop")
-        # One COPY remains: the index update, whose temp is defined before a
-        # later read of the index parameter.
-        assert _count_op(loop, Opcode.COPY) == 1
+        # The index update is staged by a transfer, not a copy: the temp is
+        # defined before a later read of the index parameter, and dead after the
+        # staging instruction.
+        assert _count_op(loop, Opcode.COPY) == 0
+        assert _count_op(loop, Opcode.MOVE) == 1
 
 
 class TestLoopCarriedValueNotClobberedBySiblingArm:

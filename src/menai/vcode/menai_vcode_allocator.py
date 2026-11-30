@@ -57,6 +57,7 @@ register ids without needing an explicit mapping.
 """
 
 from bisect import bisect_left, bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from menai.menai_error import MenaiInternalError
@@ -145,49 +146,25 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
     # index to the last use before the next redefinition of the same register
     # id (or end of list).
     #
-    # We build:
-    #   def_last_use: def_idx → last_use_idx for that definition
-    #   reg_defs:     reg_id → sorted list of definition indices
-    #
     # Phase 2 uses def_last_use via a current_def map that tracks which
     # definition is active for each register id as the scan progresses.
     # Phases 3 and 3b use reg_defs to find the active definition at a given
     # use index (the most recent def of the same reg_id at or before that
     # index), then check def_last_use for that definition.
-    def_last_use: dict[int, int] = {}
-    reg_defs: dict[int, list[int]] = {}
-
+    #
     # The defs and uses of every instruction are computed once here and reused
-    # by every phase.  Each phase would otherwise re-derive them, and the
-    # last-use scan below would re-derive them once per scan step.
+    # by the phases below; definition_lifetimes derives the same information
+    # from the instruction list, and the two must agree by construction.
     instr_defs: list[list[int]] = []
     instr_uses: list[list[int]] = []
     reg_uses: dict[int, list[int]] = {}
+    def_last_use, reg_defs = definition_lifetimes(func.instrs)
     for idx, instr in enumerate(func.instrs):
         defs, uses = _defs_uses(instr)
         instr_defs.append(defs)
         instr_uses.append(uses)
-        for reg_id in defs:
-            reg_defs.setdefault(reg_id, []).append(idx)
-
         for reg_id in uses:
             reg_uses.setdefault(reg_id, []).append(idx)
-
-    # For each definition, find its last use: the last use of the same
-    # register id at an index after this definition and before the next
-    # definition of the same register id (or end of list).  Uses are indexed
-    # per register, so the last use before the next definition is found by
-    # bisecting the use list rather than scanning every instruction in between.
-    for reg_id, def_indices in reg_defs.items():
-        uses = reg_uses.get(reg_id, [])
-        for i, d in enumerate(def_indices):
-            next_def = def_indices[i + 1] if i + 1 < len(def_indices) else len(func.instrs)
-            last = d  # a definition with no uses dies immediately
-            pos = bisect_right(uses, d)
-            if pos < len(uses) and uses[pos] < next_def:
-                last = uses[bisect_left(uses, next_def) - 1]
-
-            def_last_use[d] = last
 
     # Pre-assign fixed slots for params and free vars.
     # The register IDs come from the VCode builder, which records them
@@ -373,7 +350,7 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
             if reg_id in fixed_reg_id_set:
                 continue
 
-            reg_def = _active_def(reg_defs, reg_id, instr_idx)
+            reg_def = active_definition(reg_defs, reg_id, instr_idx)
             if reg_def is None or def_last_use.get(reg_def, reg_def) != instr_idx:
                 continue
 
@@ -455,7 +432,7 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
             if reg_id in fixed_reg_id_set:
                 continue
 
-            reg_def = _active_def(reg_defs, reg_id, copy_idx)
+            reg_def = active_definition(reg_defs, reg_id, copy_idx)
             if reg_def is None or def_last_use.get(reg_def, reg_def) != copy_idx:
                 continue
 
@@ -532,7 +509,7 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
             if copy.dst.id not in fixed_reg_id_set:
                 continue
 
-            reg_def = _active_def(reg_defs, reg_id, copy_idx)
+            reg_def = active_definition(reg_defs, reg_id, copy_idx)
             if reg_def is None or def_last_use.get(reg_def, reg_def) != copy_idx:
                 continue
 
@@ -590,7 +567,7 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
         if reg_id in fixed_reg_id_set:
             continue
 
-        reg_def = _active_def(reg_defs, reg_id, copy_idx)
+        reg_def = active_definition(reg_defs, reg_id, copy_idx)
         if reg_def is None or def_last_use.get(reg_def, reg_def) != copy_idx:
             continue
 
@@ -671,6 +648,38 @@ def _block_graph(
                 successors[here].add(_target(label))
 
             successors[here].add(_target(instr.default_label))
+
+    return block_of, successors
+
+
+def _block_graph_with_fallthrough(
+    instrs: tuple[MenaiVCodeInstr, ...],
+) -> tuple[list[int], dict[int, set[int]]]:
+    """
+    Return (block_of, successors) with every fall-through edge included.
+
+    `_block_graph` records only the edges a branch or jump states, because the
+    coalescing passes only need those: a block that runs into the next one is
+    handled by scanning them in instruction order.  A reachability walk needs
+    the fall-through edge as well, or a block that is left by running off its
+    end looks like a dead end.
+    """
+    block_of, successors = _block_graph(instrs)
+    terminal = (
+        MenaiVCodeJump, MenaiVCodeJumpIfTrue, MenaiVCodeJumpIfFalse,
+        MenaiVCodeSwitchInteger, MenaiVCodeSwitchEnum,
+        MenaiVCodeReturn, MenaiVCodeRaise,
+        MenaiVCodeTailCall, MenaiVCodeTailApply,
+    )
+
+    for index, instr in enumerate(instrs):
+        if index + 1 >= len(instrs) or isinstance(instr, terminal):
+            continue
+
+        here = block_of[index]
+        following = block_of[index + 1]
+        if here != following:
+            successors[here].add(following)
 
     return block_of, successors
 
@@ -883,7 +892,55 @@ def _has_no_other_copy(
     return True
 
 
-def _active_def(
+def definition_lifetimes(
+    instrs: Sequence[MenaiVCodeInstr],
+) -> tuple[dict[int, int], dict[int, list[int]]]:
+    """
+    Return (def_last_use, reg_defs) for a flat instruction list.
+
+    def_last_use maps a definition's instruction index to the last use of that
+    definition: the last use of the same register id after the definition and
+    before its next redefinition (or the end of the list).  A definition with no
+    use maps to itself, so asking "is this index the last use of this
+    definition?" is a single comparison.
+
+    reg_defs maps a register id to its sorted definition indices, which
+    active_definition needs in order to find the definition in force at a use.
+
+    This is the same lifetime the slot allocator frees a slot on.  It is defined
+    once and shared so the two cannot drift: anything that consumes a register
+    must agree with the allocator about where that register's last use is.
+    """
+    def_last_use: dict[int, int] = {}
+    reg_defs: dict[int, list[int]] = {}
+    reg_uses: dict[int, list[int]] = {}
+
+    for idx, instr in enumerate(instrs):
+        defs, uses = _defs_uses(instr)
+        for reg_id in defs:
+            reg_defs.setdefault(reg_id, []).append(idx)
+
+        for reg_id in uses:
+            reg_uses.setdefault(reg_id, []).append(idx)
+
+    # Uses are indexed per register, so the last use before the next definition
+    # is found by bisecting the use list rather than scanning the instructions
+    # in between.
+    for reg_id, def_indices in reg_defs.items():
+        uses = reg_uses.get(reg_id, [])
+        for i, d in enumerate(def_indices):
+            next_def = def_indices[i + 1] if i + 1 < len(def_indices) else len(instrs)
+            last = d  # a definition with no uses dies immediately
+            pos = bisect_right(uses, d)
+            if pos < len(uses) and uses[pos] < next_def:
+                last = uses[bisect_left(uses, next_def) - 1]
+
+            def_last_use[d] = last
+
+    return def_last_use, reg_defs
+
+
+def active_definition(
     reg_defs: dict[int, list[int]],
     reg_id: int,
     use_idx: int,
@@ -981,3 +1038,81 @@ def _outgoing_args(instr: MenaiVCodeInstr) -> list[tuple[MenaiVCodeReg, int]]:
                 for offset, reg in enumerate((k, v))]
 
     return []
+
+class SlotLiveness:
+    """
+    Whether a slot's contents are still needed after a given instruction.
+
+    `definition_lifetimes` answers this positionally per register, which is
+    enough to free a slot but not enough to consume a value.  Two things defeat
+    it.  A loop re-executes the instructions in its body, so the last use in the
+    list is not the last use at run time.  And a slot outlives the register in
+    it: the allocator hands a freed slot to the next register that needs one, so
+    two registers can share a slot without either being the other's last use.
+
+    This is backward liveness over slots, computed from the block graph, so a
+    caller can ask whether a transfer out of a slot is safe.  `live_out[i]` holds
+    the slots that some path can read after instruction i, with the slot taken
+    from the allocation, so it is the slot and not the register version of the
+    value that it tracks.
+    """
+
+    def __init__(
+        self,
+        instrs: list[MenaiVCodeInstr],
+        slots: dict[int, int],
+    ) -> None:
+        self._block_of, self._successors = _block_graph_with_fallthrough(tuple(instrs))
+        self._defs: list[set[int]] = []
+        self._uses: list[set[int]] = []
+        for instr in instrs:
+            defs, uses = _defs_uses(instr)
+            self._defs.append({slots[reg_id] for reg_id in defs if reg_id in slots})
+            self._uses.append({slots[reg_id] for reg_id in uses if reg_id in slots})
+
+        self._blocks: dict[int, list[int]] = {}
+        for index, block in enumerate(self._block_of):
+            self._blocks.setdefault(block, []).append(index)
+
+        self._live_out = self._solve(len(instrs))
+
+    def is_dead_after(self, slot: int, instr_idx: int) -> bool:
+        """
+        Return True when nothing can read `slot` after instr_idx.
+
+        instr_idx must read the slot: the answer says what follows it.
+        """
+        return slot not in self._live_out[instr_idx]
+
+    def _solve(self, count: int) -> list[set[int]]:
+        """
+        Return live_out for every instruction.
+
+        A block is solved backwards from the union of its successors' live-in
+        sets.  The sets only ever grow, so repeating until a pass changes nothing
+        reaches the fixed point; a loop needs more than one pass and no more than
+        the number of blocks.
+        """
+        live_out: list[set[int]] = [set() for _ in range(count)]
+
+        changed = True
+        while changed:
+            changed = False
+            for block in sorted(self._blocks, reverse=True):
+                live: set[int] = set()
+                for successor in self._successors.get(block, ()):
+                    live |= self._live_in(self._blocks[successor][0], live_out)
+
+                for index in reversed(self._blocks[block]):
+                    live -= self._defs[index]
+                    if live != live_out[index]:
+                        live_out[index] = set(live)
+                        changed = True
+
+                    live |= self._uses[index]
+
+        return live_out
+
+    def _live_in(self, index: int, live_out: list[set[int]]) -> set[int]:
+        """Return the slots live before instruction `index`."""
+        return (live_out[index] - self._defs[index]) | self._uses[index]

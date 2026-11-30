@@ -128,8 +128,8 @@ class TestClosureCopyElimination:
     def test_barrier_between_def_and_call_keeps_copy(self):
         """When a CALL exists between MAKE_CLOSURE and the consuming CALL,
         the closure register cannot be placed in the outgoing zone because
-        the intermediate CALL would clobber it.  A MOVE must be preserved for
-        the closure register.
+        the intermediate CALL would clobber it.  A staging copy must be
+        preserved for the closure register.
 
         The pred closure captures a dynamic threshold.  A CALL to the
         higher-order function between MAKE_CLOSURE and the consuming CALL acts
@@ -147,11 +147,14 @@ class TestClosureCopyElimination:
         code = _find_lambda(_compile(src))
         # The first apply-f CALL between MAKE_CLOSURE and the consuming apply-f
         # CALL is a barrier, so the closure register stays in local_count and
-        # a MOVE is needed to stage it.  The lst param also needs a MOVE.
+        # an instruction is needed to stage it.  That instruction is a transfer,
+        # because the second CALL is the closure register's last use.  The lst
+        # param has no definition instruction, so its staging is a copy.
         assert _count_op(code, Opcode.MAKE_CLOSURE) == 1
         assert _count_op(code, Opcode.PATCH_CLOSURE) == 1
         assert _count_op(code, Opcode.CALL) == 2
-        assert _count_op(code, Opcode.COPY) == 2
+        assert _count_op(code, Opcode.COPY) == 1
+        assert _count_op(code, Opcode.MOVE) == 1
 
     def test_letrec_closure_as_call_arg(self):
         """A letrec closure (needs_patching=True) used as a call argument,

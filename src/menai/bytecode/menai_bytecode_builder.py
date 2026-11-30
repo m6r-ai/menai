@@ -79,7 +79,13 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeTailApply,
     MenaiVCodeTailCall,
 )
-from menai.vcode.menai_vcode_allocator import SlotMap, allocate_slots
+from menai.vcode.menai_vcode_allocator import (
+    SlotMap,
+    SlotLiveness,
+    active_definition,
+    allocate_slots,
+    definition_lifetimes,
+)
 from menai.vcode.menai_vcode_peephole import peephole
 from menai.vcode.menai_vcode_peephole import coalesce_constants
 from menai.vcode.menai_vcode_fold_constants import fold_constants
@@ -153,10 +159,42 @@ class _EmitContext:
     constant_map: dict[tuple, int] = field(default_factory=dict)
     slot_map: SlotMap = field(default_factory=lambda: SlotMap(slots={}, slot_count=0))
     max_outgoing_args: int = 0
+    def_last_use: dict[int, int] = field(default_factory=dict)
+    reg_defs: dict[int, list[int]] = field(default_factory=dict)
+    liveness: SlotLiveness | None = None
 
     def slot_of(self, reg: MenaiVCodeReg) -> int:
         """Get the slot index assigned to reg."""
         return self.slot_map.slot_of(reg)
+
+    def transfers(self, reg: MenaiVCodeReg, instr_idx: int, dst_slot: int) -> bool:
+        """
+        Return True when reading reg at instr_idx into dst_slot consumes it.
+
+        That is: instr_idx is the last use of the definition of reg in force
+        there, so no instruction afterwards can name the register and the value
+        in its slot is unobservable once this instruction has read it.  A copy
+        made at such a point can be a MOVE instead.
+
+        A register already in dst_slot is not a transfer: moving a slot onto
+        itself would clear the value it had just kept.
+        """
+        if self.slot_of(reg) == dst_slot:
+            return False
+
+        # The positional test is a necessary condition and a cheap one: if
+        # nothing later in the list reads the register then nothing later on a
+        # path can either.  It filters out almost every instruction, and the
+        # walk settles the ones that remain.
+        reg_def = active_definition(self.reg_defs, reg.id, instr_idx)
+        if reg_def is None or self.def_last_use.get(reg_def, reg_def) != instr_idx:
+            return False
+
+        # The walk is over slots, not registers: the allocator may have handed
+        # this slot to a later register, and its reads are reads of this value.
+        return self.liveness is not None and self.liveness.is_dead_after(
+            self.slot_of(reg), instr_idx
+        )
 
     def emit(self, opcode: Opcode, src0: int = 0, src1: int = 0, dest: int = 0, src2: int = 0, tag: int = 0) -> int:
         """Emit an instruction and return its index."""
@@ -375,6 +413,14 @@ class MenaiBytecodeBuilder:
 
         i = 0
         instrs = func.instrs
+
+        # Liveness over this function's final instruction list decides where a
+        # copy can be a transfer.  It is the allocator's own notion of lifetime,
+        # so a register is only consumed where the allocator has already stopped
+        # counting on it.
+        ctx.def_last_use, ctx.reg_defs = definition_lifetimes(instrs)
+        ctx.liveness = SlotLiveness(list(instrs), ctx.slot_map.slots)
+
         while i < len(instrs):
             instr = instrs[i]
 
@@ -387,11 +433,14 @@ class MenaiBytecodeBuilder:
                 # Collect all consecutive copies into a batch and emit them as
                 # a parallel assignment group to avoid sequential-copy hazards.
                 j = i
-                copy_pairs: list[tuple[int, int]] = []
+                copy_pairs: list[tuple[int, int, bool]] = []
                 while j < len(instrs) and isinstance(instrs[j], MenaiVCodeCopy):
                     m = instrs[j]
                     assert isinstance(m, MenaiVCodeCopy)
-                    copy_pairs.append((ctx.slot_of(m.dst), ctx.slot_of(m.src)))
+                    dst_slot = ctx.slot_of(m.dst)
+                    copy_pairs.append(
+                        (dst_slot, ctx.slot_of(m.src), ctx.transfers(m.src, j, dst_slot))
+                    )
                     j += 1
 
                 _emit_parallel_copies(copy_pairs, ctx)
@@ -415,11 +464,10 @@ class MenaiBytecodeBuilder:
                 # then stage each field value into slots 1..n_fields.
                 type_const_idx = ctx.add_constant(instr.struct_type)
                 ctx.emit(Opcode.LOAD_CONST, type_const_idx, dest=local_count)
-                for j, arg in enumerate(instr.args):
-                    src = ctx.slot_of(arg)
-                    dst_slot = local_count + 1 + j
-                    if src != dst_slot:
-                        ctx.emit(Opcode.COPY, src, dest=dst_slot)
+                _stage_operands(
+                    [(arg, local_count + 1 + j) for j, arg in enumerate(instr.args)],
+                    set(), i, ctx,
+                )
 
                 ctx.max_outgoing_args = max(ctx.max_outgoing_args, 1 + n_fields)
                 ctx.emit(Opcode.MAKE_STRUCT, local_count, n_fields, dest=ctx.slot_of(instr.dst))
@@ -467,11 +515,10 @@ class MenaiBytecodeBuilder:
                 local_count = ctx.slot_map.local_count
                 n_elems = len(instr.args)
                 # Stage each element value into outgoing zone slots 0..n_elems-1.
-                for j, arg in enumerate(instr.args):
-                    src = ctx.slot_of(arg)
-                    dst_slot = local_count + j
-                    if src != dst_slot:
-                        ctx.emit(Opcode.COPY, src, dest=dst_slot)
+                _stage_operands(
+                    [(arg, local_count + j) for j, arg in enumerate(instr.args)],
+                    set(), i, ctx,
+                )
 
                 ctx.max_outgoing_args = max(ctx.max_outgoing_args, n_elems)
                 ctx.emit(Opcode.MAKE_LIST, local_count, n_elems, dest=ctx.slot_of(instr.dst))
@@ -482,11 +529,10 @@ class MenaiBytecodeBuilder:
                 local_count = ctx.slot_map.local_count
                 n_elems = len(instr.args)
                 # Stage each element value into outgoing zone slots 0..n_elems-1.
-                for j, arg in enumerate(instr.args):
-                    src = ctx.slot_of(arg)
-                    dst_slot = local_count + j
-                    if src != dst_slot:
-                        ctx.emit(Opcode.COPY, src, dest=dst_slot)
+                _stage_operands(
+                    [(arg, local_count + j) for j, arg in enumerate(instr.args)],
+                    set(), i, ctx,
+                )
 
                 ctx.max_outgoing_args = max(ctx.max_outgoing_args, n_elems)
                 ctx.emit(Opcode.MAKE_VECTOR, local_count, n_elems, dest=ctx.slot_of(instr.dst))
@@ -497,11 +543,10 @@ class MenaiBytecodeBuilder:
                 local_count = ctx.slot_map.local_count
                 n_elems = len(instr.args)
                 # Stage each element value into outgoing zone slots 0..n_elems-1.
-                for j, arg in enumerate(instr.args):
-                    src = ctx.slot_of(arg)
-                    dst_slot = local_count + j
-                    if src != dst_slot:
-                        ctx.emit(Opcode.COPY, src, dest=dst_slot)
+                _stage_operands(
+                    [(arg, local_count + j) for j, arg in enumerate(instr.args)],
+                    set(), i, ctx,
+                )
 
                 ctx.max_outgoing_args = max(ctx.max_outgoing_args, n_elems)
                 ctx.emit(Opcode.MAKE_SET, local_count, n_elems, dest=ctx.slot_of(instr.dst))
@@ -512,12 +557,14 @@ class MenaiBytecodeBuilder:
                 local_count = ctx.slot_map.local_count
                 n_pairs = len(instr.pairs)
                 # Stage pairs as (k0, v0, k1, v1, ...) into outgoing zone.
-                for j, (k, v) in enumerate(instr.pairs):
-                    for offset, reg in enumerate((k, v)):
-                        src = ctx.slot_of(reg)
-                        dst_slot = local_count + j * 2 + offset
-                        if src != dst_slot:
-                            ctx.emit(Opcode.COPY, src, dest=dst_slot)
+                _stage_operands(
+                    [
+                        (reg, local_count + j * 2 + offset)
+                        for j, pair in enumerate(instr.pairs)
+                        for offset, reg in enumerate(pair)
+                    ],
+                    set(), i, ctx,
+                )
 
                 ctx.max_outgoing_args = max(ctx.max_outgoing_args, n_pairs * 2)
                 ctx.emit(Opcode.MAKE_DICT, local_count, n_pairs, dest=ctx.slot_of(instr.dst))
@@ -526,11 +573,11 @@ class MenaiBytecodeBuilder:
 
             if isinstance(instr, MenaiVCodeCall):
                 local_count = ctx.slot_map.local_count
-                for j, arg in enumerate(instr.args):
-                    src = ctx.slot_of(arg)
-                    dst = local_count + j
-                    if src != dst:
-                        ctx.emit(Opcode.COPY, src, dest=dst)
+                callee_regs = {instr.func.reg.id} if instr.func.reg is not None else set()
+                _stage_operands(
+                    [(arg, local_count + j) for j, arg in enumerate(instr.args)],
+                    callee_regs, i, ctx,
+                )
 
                 n_args = len(instr.args)
                 ctx.max_outgoing_args = max(ctx.max_outgoing_args, n_args)
@@ -544,11 +591,11 @@ class MenaiBytecodeBuilder:
 
             if isinstance(instr, MenaiVCodeTailCall):
                 local_count = ctx.slot_map.local_count
-                for j, arg in enumerate(instr.args):
-                    src = ctx.slot_of(arg)
-                    dst = local_count + j
-                    if src != dst:
-                        ctx.emit(Opcode.COPY, src, dest=dst)
+                callee_regs = {instr.func.reg.id} if instr.func.reg is not None else set()
+                _stage_operands(
+                    [(arg, local_count + j) for j, arg in enumerate(instr.args)],
+                    callee_regs, i, ctx,
+                )
 
                 n_args = len(instr.args)
                 ctx.max_outgoing_args = max(ctx.max_outgoing_args, n_args)
@@ -875,12 +922,45 @@ class MenaiBytecodeBuilder:
         return code_obj
 
 
-def _emit_parallel_copies(
-    copies: list[tuple[int, int]],
+def _stage_operands(
+    operands: list[tuple[MenaiVCodeReg, int]],
+    reserved: set[int],
+    instr_idx: int,
     ctx: "_EmitContext",
 ) -> None:
     """
-    Emit a set of parallel copies (dst_slot, src_slot) as safe sequential COPYs.
+    Copy operands into their outgoing-zone slots, in the order given.
+
+    Only the last staged read of a register may be a MOVE.  An earlier one may
+    not: its sibling still has to read the value, and a transfer would have
+    cleared the slot it is in.  `(list v v)` is the shape this is about, and it
+    is the reason a per-instruction last use is not enough on its own.
+
+    `reserved` names the registers the instruction reads itself, before or after
+    the staging.  A call reads its callee operand, so an argument that is also
+    the callee has to be copied, not transferred.
+    """
+    for pos, (reg, dst_slot) in enumerate(operands):
+        src = ctx.slot_of(reg)
+        if src == dst_slot:
+            continue
+
+        read_later = any(later.id == reg.id for later, _ in operands[pos + 1:])
+        consumes = (
+            not read_later
+            and reg.id not in reserved
+            and ctx.transfers(reg, instr_idx, dst_slot)
+        )
+        ctx.emit(Opcode.MOVE if consumes else Opcode.COPY, src, dest=dst_slot)
+
+
+def _emit_parallel_copies(
+    copies: list[tuple[int, int, bool]],
+    ctx: "_EmitContext",
+) -> None:
+    """
+    Emit parallel copies (dst_slot, src_slot, consumes) as safe sequential
+    COPYs and MOVEs.
 
     A naive sequential emission is incorrect when copies form a cycle, e.g.:
       slot0 ← slot1
@@ -891,16 +971,22 @@ def _emit_parallel_copies(
     (slot_map.slot_count), extending slot_count by 1 if any cycle is found.
     A copy whose src and dst are the same slot is skipped as a no-op.
 
+    A pair marked `consumes` is emitted as a MOVE.  Only a pair on the
+    ready path is, because the cycle path saves a source into the scratch slot
+    and rewrites the order, and a transfer there would leave nothing to save.
+    Cycles are a self-loop reassigning its params, so nothing is lost.
+
     Args:
-        copies: List of (dst_slot, src_slot) pairs to emit as parallel copies.
+        copies: (dst_slot, src_slot, consumes) triples to emit as parallel
+                copies.
         ctx:    Emit context; ctx.slot_map.slot_count is extended if a scratch
                 slot is needed.
     """
     # Filter no-ops.
-    pending: dict[int, int] = {}
-    for dst, src in copies:
+    pending: dict[int, tuple[int, bool]] = {}
+    for dst, src, consumes in copies:
         if dst != src:
-            pending[dst] = src
+            pending[dst] = (src, consumes)
 
     if not pending:
         return
@@ -911,13 +997,13 @@ def _emit_parallel_copies(
         # A copy is safe to emit when its destination is not needed as a source
         # by any other pending copy — emitting it cannot corrupt another copy's
         # input.
-        srcs: set[int] = set(pending.values())
+        srcs: set[int] = {src for src, _ in pending.values()}
         ready = [dst for dst in pending if dst not in srcs]
 
         if ready:
             for dst in ready:
-                src = pending.pop(dst)
-                ctx.emit(Opcode.COPY, src, dest=dst)
+                src, consumes = pending.pop(dst)
+                ctx.emit(Opcode.MOVE if consumes else Opcode.COPY, src, dest=dst)
 
         else:
             # All remaining copies form cycles.  Break one cycle by saving one
@@ -929,13 +1015,13 @@ def _emit_parallel_copies(
 
             # Pick any cycle member and save its source to scratch.
             cycle_dst = next(iter(pending))
-            cycle_src = pending[cycle_dst]
+            cycle_src = pending[cycle_dst][0]
             ctx.emit(Opcode.COPY, cycle_src, dest=scratch)
 
             # Follow the cycle, emitting copies, until we reach cycle_dst again.
             cur = cycle_src
             while cur != cycle_dst:
-                next_src = pending.pop(cur)
+                next_src = pending.pop(cur)[0]
                 ctx.emit(Opcode.COPY, next_src, dest=cur)
                 cur = next_src
 

@@ -164,11 +164,23 @@ closure capture or another collection's element can each hold a second reference
 whose only register is the one being overwritten, which is an ordinary legal program rather
 than a compiler bug, and `/DNDEBUG` is on in the Windows build.
 
+`OP_MOVE` is the one opcode that takes a reference away from a slot, so its body is the place
+to look when a value turns out to be `#none`. It clears the source *before* releasing the
+destination, which is what makes a move onto its own slot a no-op rather than a slot that
+clears itself; the emitter never produces that shape, so the ordering is a belt, not the
+rule. And it writes `menai_none()` rather than NULL, because `menai_value_release` requires a
+non-NULL value and `menai_is_immediate(NULL)` is false, so a NULL sentinel would put a branch
+in the hottest inline function in the VM. Whether a transfer is safe is the emitter's
+question, answered by `SlotLiveness`; the VM states no condition of its own beyond that.
+See [ADR-0076](../../../docs/adr/0076-move-transfers-a-value.md).
+
 An accumulating loop only stays in place while its accumulator is a loop-carried variable of
 the loop that performs the write. A helper that survives inlining is called with the collection
-as an argument, receives it through a `COPY` into the outgoing slot, which retains, so every
-write inside the helper copies — and there is no diagnostic when a refactor moves the write
-across that boundary.
+as an argument, which is staged into the outgoing slot by a `COPY` unless the register is dead
+afterwards, in which case the emitter uses `MOVE` and the callee takes the only reference. An
+argument that is still needed — a parameter, a free variable, a hoisted value — is copied, so
+every write inside the helper copies, and there is no diagnostic when a refactor moves the
+write across that boundary.
 
 Which helpers survive inlining is the inliner's decision, not a property of the accumulator.
 A small non-recursive lambda used once or twice is inlined at its call sites, and the write it
