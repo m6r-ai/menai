@@ -17,12 +17,22 @@ Why this matters to the backend
 -------------------------------
 The slot allocator coalesces a value into a loop parameter's slot when the value
 is defined after the last read of that parameter and is used only by the
-back-edge copy (Phase 3c of `allocate_slots`).  A loop-carried update that the
-CFG builder emitted early in the body -- because `recur` arguments are evaluated
-left to right -- is separated from the back-edge by the rest of the body, so the
-coalescing declines and a `COPY` survives.  Scheduling the update to the end of
-the block puts its definition immediately before the copy group, which is
-exactly the shape Phase 3c accepts.
+back-edge copy (Phases 3b and 3c of `allocate_slots`).  A loop-carried update
+that the CFG builder emitted early in the body -- because `recur` arguments are
+evaluated left to right -- is separated from the back-edge by the rest of the
+body, so the coalescing declines and a `COPY` survives.  Scheduling the update to
+the end of the block puts its definition immediately before the copy group,
+which is exactly the shape those phases accept.
+
+Landing last is not sufficient on its own.  The coalesced definition writes the
+parameter's slot, so a read of that parameter placed between the definition and
+the copy observes the next iteration's value: the update must also come after
+every read of the parameter it updates.  Depth alone does not produce that
+order.  Two independent updates of two parameters are equally deep and neither
+depends on the other, so which one lands first is decided by the tie-break, and
+the losing one keeps its `COPY`.  The parameter a value is transferred into is
+therefore an ordering edge in its own right, which is what
+`_transfers_satisfied` enforces.
 
 The same pressure exists in blocks that are not loop bodies: a chain of
 single-use temporaries computed at the top of a straight-line block and consumed
@@ -87,6 +97,7 @@ from menai.cfg.menai_cfg import (
     MenaiCFGParamInstr,
     MenaiCFGPatchClosureInstr,
     MenaiCFGPhiInstr,
+    MenaiCFGSelfLoopTerm,
     result_id_in_instr,
     value_ids_in_instr,
     value_ids_in_term,
@@ -114,8 +125,9 @@ class MenaiCFGSchedule(MenaiCFGPerFunctionPass):
     ) -> tuple[MenaiCFGFunction, bool]:
         changed = False
         new_blocks: list[MenaiCFGBlock] = []
+        self_loop_params = self._self_loop_params(func)
         for block in func.blocks:
-            scheduled = self._schedule_block(block)
+            scheduled = self._schedule_block(block, self_loop_params)
             if scheduled is not block:
                 changed = True
 
@@ -135,7 +147,29 @@ class MenaiCFGSchedule(MenaiCFGPerFunctionPass):
             fact_key=func.fact_key,
         ), True
 
-    def _schedule_block(self, block: MenaiCFGBlock) -> MenaiCFGBlock:
+    def _self_loop_params(self, func: MenaiCFGFunction) -> tuple[int, ...]:
+        """
+        Return the parameters a function-level self-loop copies its arguments to.
+
+        The VCode builder copies the self-loop's arguments into the entry
+        block's parameter registers in order, so the scheduler needs those
+        registers to know which parameter a transferred value updates.  A
+        variadic function is the exception: its trailing arguments are packed
+        into a fresh list that becomes the rest parameter, so only the fixed
+        prefix maps one argument at a time.
+        """
+        entry = func.blocks[0]
+        params = tuple(
+            instr.result.id for instr in entry.instrs
+            if isinstance(instr, MenaiCFGParamInstr)
+        )
+        return params[:len(params) - 1] if func.is_variadic else params
+
+    def _schedule_block(
+        self,
+        block: MenaiCFGBlock,
+        self_loop_params: tuple[int, ...],
+    ) -> MenaiCFGBlock:
         """
         Return `block` with its instructions in latest legal order.
 
@@ -162,6 +196,7 @@ class MenaiCFGSchedule(MenaiCFGPerFunctionPass):
             + self._schedule_run(
                 list(instrs[pinned:]),
                 self._terminator_reads(block),
+                self._transfers(block, self_loop_params),
             )
         )
         if all(new is old for new, old in zip(scheduled, instrs)):
@@ -183,6 +218,37 @@ class MenaiCFGSchedule(MenaiCFGPerFunctionPass):
             return set()
 
         return set(value_ids_in_term(block.terminator))
+
+    def _transfers(
+        self,
+        block: MenaiCFGBlock,
+        self_loop_params: tuple[int, ...],
+    ) -> dict[int, int]:
+        """
+        Return {transferred value id: loop parameter id} for the back edge.
+
+        The back edge copies each transferred value into the parameter's slot.
+        The slot allocator folds that copy into the value's definition when the
+        definition can write the parameter's slot directly, and the fold is only
+        legal while no read of the parameter precedes the copy: after it, the
+        parameter holds the next iteration's value.  Every such pair is returned
+        so `_schedule_run` can place the definition after those reads.
+
+        A `MenaiCFGSelfLoopTerm` states its destinations in `param_vals` when it
+        is a loop's back edge, and otherwise copies into the function's own
+        parameters, positionally, as `_self_loop_params` describes.
+        """
+        term = block.terminator
+        if not isinstance(term, MenaiCFGSelfLoopTerm):
+            return {}
+
+        if term.param_vals is None:
+            destinations = self_loop_params
+
+        else:
+            destinations = tuple(param_val.id for param_val in term.param_vals)
+
+        return {arg.id: dest for dest, arg in zip(destinations, term.args)}
 
     def _pinned_prefix_length(self, instrs: tuple[MenaiCFGInstr, ...]) -> int:
         """
@@ -207,6 +273,7 @@ class MenaiCFGSchedule(MenaiCFGPerFunctionPass):
         self,
         instrs: list[MenaiCFGInstr],
         terminator_reads: set[int],
+        transfers: dict[int, int],
     ) -> list[MenaiCFGInstr]:
         """
         Schedule one run of freely reorderable instructions.
@@ -223,7 +290,15 @@ class MenaiCFGSchedule(MenaiCFGPerFunctionPass):
         back-edge is emitted as late as possible -- adjacent to the copy group
         the slot allocator coalesces it into.
 
+        A transferred value must additionally wait for every read of the
+        parameter it is transferred into, which `_transfers_satisfied` enforces.
+        That edge can contradict a dependency -- a value can read a parameter and
+        be needed by the update of another -- so it is applied only while it
+        leaves a candidate to place.  Falling back to the candidates the data
+        dependencies alone allow costs the coalescing, never correctness.
+
         `terminator_reads` are the values the block's terminator consumes.
+        `transfers` maps a transferred value id to the parameter id it updates.
         """
         if len(instrs) < 2:
             return instrs
@@ -240,11 +315,17 @@ class MenaiCFGSchedule(MenaiCFGPerFunctionPass):
         placed: list[MenaiCFGInstr] = []
 
         while remaining:
-            ready = [
+            reorderable = [
                 instr for instr in remaining
                 if self._operands_available(instr, available, defined_in_run)
                 and self._guards_satisfied(instr, remaining, guard_targets)
             ]
+
+            ready = [
+                instr for instr in reorderable
+                if self._transfers_satisfied(instr, remaining, transfers)
+            ] or reorderable
+
             if not ready:
                 # Every remaining instruction is waiting on another, so the
                 # remaining set contains a dependency cycle.  That cannot happen
@@ -315,6 +396,39 @@ class MenaiCFGSchedule(MenaiCFGPerFunctionPass):
                     return False
 
         return True
+
+    def _transfers_satisfied(
+        self,
+        instr: MenaiCFGInstr,
+        remaining: list[MenaiCFGInstr],
+        transfers: dict[int, int],
+    ) -> bool:
+        """
+        Return True if `instr` may be placed before what is still unplaced.
+
+        `instr` defines a value the back edge transfers into a loop parameter.
+        The slot allocator folds that transfer into the definition, which then
+        writes the parameter's slot: placing the definition before another
+        reader of the parameter would make that reader observe the next
+        iteration's value.  The definition therefore waits until every other
+        reader has been placed.
+
+        The instruction's own read of the parameter does not block it.  A
+        definition reads its operands before it writes its result, so
+        `list-rest` of a parameter can write that same parameter's slot.
+        """
+        if not transfers:
+            return True
+
+        result_id = result_id_in_instr(instr)
+        param_id = transfers.get(result_id) if result_id is not None else None
+        if param_id is None:
+            return True
+
+        return not any(
+            candidate is not instr and param_id in value_ids_in_instr(candidate)
+            for candidate in remaining
+        )
 
 
     def _chain_depths(

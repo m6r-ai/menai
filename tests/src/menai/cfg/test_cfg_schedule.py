@@ -5,7 +5,8 @@ The pass reorders each block's instructions into their latest legal order, so
 that every definition sits as close to its last reader as the dependencies
 allow.  The backend benefit is that a loop-carried update lands immediately
 before the back-edge move group, which is the shape the slot allocator's
-back-edge coalescing accepts.
+back-edge coalescing accepts, and that it lands after every read of the
+parameter it updates, which that coalescing requires.
 
 The overriding property is that the pass must be a projection: scheduling an
 already-scheduled block must change nothing.  The pass manager runs each pass to
@@ -21,6 +22,8 @@ Covers:
   4. A chain of dependent definitions is emitted contiguously.
   5. Phis, params and free vars keep their position.
   6. A block already in latest legal order is returned unchanged by identity.
+  7. A value transferred into a loop parameter is defined after every read of
+     that parameter.
 """
 
 from menai.cfg.menai_cfg import (
@@ -290,6 +293,83 @@ class TestTerminatorReadSinks:
         )
         scheduled = _assert_idempotent(func)
         assert _order(scheduled) == [1, 2, 3, 4]
+
+
+class TestTransferredValueOrdering:
+    """
+    A back-edge update is defined after every read of the parameter it updates.
+
+    The slot allocator folds the back-edge copy into the update's definition, so
+    the update then writes the parameter's slot.  A reader of the parameter
+    placed before the update would observe the next iteration's value, so the
+    update must wait for it even when no data dependency relates the two.
+    """
+
+    def test_update_follows_a_read_of_its_parameter(self):
+        """
+        Two independent updates are ordered so the reader comes first.
+
+        `%21` reads `%14`, which `%20` updates.  Neither depends on the other, so
+        only the transfer edge decides the order, and it puts `%20` last.
+        """
+        func = _function(
+            (
+                _builtin(20, "list-rest", 14),
+                _builtin(21, "list-first", 14),
+            ),
+            terminator=MenaiCFGSelfLoopTerm(
+                args=(_v(20), _v(21)),
+                param_vals=(_v(14), _v(15)),
+                target=0,
+            ),
+        )
+        scheduled = _assert_idempotent(func)
+        _assert_topological(scheduled)
+        assert _order(scheduled) == [21, 20]
+
+    def test_transfer_edge_contradicting_a_dependency_does_not_deadlock(self):
+        """
+        A transfer edge the data dependencies contradict is dropped.
+
+        `%20` updates `%14` and must follow every reader of `%14`, but `%21`
+        reads both `%20` and `%14`: honouring both edges would order each before
+        the other.  The dependency wins, because the transfer edge buys only a
+        coalesced slot.
+        """
+        func = _function(
+            (
+                _builtin(21, "integer+", 20, 14),
+                _builtin(20, "list-rest", 14),
+            ),
+            terminator=MenaiCFGSelfLoopTerm(
+                args=(_v(20), _v(21)),
+                param_vals=(_v(14), _v(15)),
+                target=0,
+            ),
+        )
+        scheduled = _assert_idempotent(func)
+        _assert_topological(scheduled)
+        assert _order(scheduled) == [20, 21]
+
+    def test_function_level_self_loop_update_follows_its_read(self):
+        """
+        A function's own parameter is ordered like a loop's carried value.
+
+        A self-loop with no `param_vals` copies its arguments into the function's
+        parameters, positionally, so `%20` updates `%10` and must follow `%21`'s
+        read of it.
+        """
+        func = _function(
+            (
+                MenaiCFGParamInstr(result=_v(10), index=0, param_name="lst"),
+                _builtin(20, "list-rest", 10),
+                _builtin(21, "list-first", 10),
+            ),
+            terminator=MenaiCFGSelfLoopTerm(args=(_v(20),), target=0),
+        )
+        scheduled = _assert_idempotent(func)
+        _assert_topological(scheduled)
+        assert _order(scheduled) == [10, 21, 20]
 
 
 class TestPinnedInstructions:

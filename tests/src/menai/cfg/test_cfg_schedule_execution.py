@@ -15,6 +15,8 @@ has to respect:
   - a variadic tail call, whose rest argument is packed into a fresh list,
   - a match fused into a jump table,
   - a loop with more than one back-edge.
+  - a loop whose back-edge updates a list cursor the body also reads, which is
+    the shape the slot allocator folds into a single slot.
 
 Every case is also run with the pass disabled, and the two results must agree.
 That is the strongest statement available: the pass may not change observable
@@ -162,6 +164,10 @@ LOOP_WITH_CALL_IN_BODY = """
   (f (vector 1 5 2 7)))
 """
 
+ASCENDING_CHAIN = "(integer<? 1 2 3 4 5)"
+
+UNSORTED_CHAIN = "(integer<? 1 2 0 4 5)"
+
 DEEPLY_NESTED_LETS = """
 (let ((a 1))
   (let ((b (integer+ a 1)))
@@ -226,6 +232,20 @@ class TestLoops:
         """A loop whose body calls a function counts correctly."""
         _assert_same_as_baseline(LOOP_WITH_CALL_IN_BODY, 3)
 
+    def test_cursor_loop_that_reads_its_own_cursor(self):
+        """
+        A variadic comparison walks its list without copying the cursor.
+
+        The loop's back edge advances the cursor while its body reads the same
+        cursor, so the update has to be scheduled after those reads and the
+        allocator can then write the advanced cursor into the cursor's own slot.
+        """
+        _assert_same_as_baseline(ASCENDING_CHAIN, True)
+
+    def test_cursor_loop_that_finds_a_decreasing_pair(self):
+        """The same loop stops at the first out-of-order pair."""
+        _assert_same_as_baseline(UNSORTED_CHAIN, False)
+
     def test_variadic_tail_call(self):
         """A variadic function packs its rest argument correctly."""
         _assert_same_as_baseline(VARIADIC_TAIL_CALL, [6, 7])
@@ -273,6 +293,8 @@ class TestStraightLine:
         LOOP_WITH_TWO_BACK_EDGES,
         LOOP_CARRIED_VALUES,
         LOOP_WITH_CALL_IN_BODY,
+        ASCENDING_CHAIN,
+        UNSORTED_CHAIN,
         VARIADIC_TAIL_CALL,
         MATCH_OVER_ENUM,
         MATCH_OVER_INTEGER,
@@ -290,6 +312,8 @@ class TestStraightLine:
         "loop-two-back-edges",
         "loop-carried-values",
         "loop-call-in-body",
+        "cursor-loop-ascending",
+        "cursor-loop-unsorted",
         "variadic-tail-call",
         "match-enum",
         "match-integer",

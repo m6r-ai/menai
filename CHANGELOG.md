@@ -8,6 +8,10 @@ New features:
   move semantics.
 - Added a new `MOVE` opcode that has move semantics (doesn't change the reference
   count of the source operand).
+- A loop that updates a value it also reads no longer pays a `MOVE` for the
+  update.  The scheduler now places a back-edge update after every read of the
+  parameter it updates, which is the order the slot allocator needs to write the
+  update into the parameter's own slot.
 
 ## v0.13.0 (2026-11-30)
 
