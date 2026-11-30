@@ -48,10 +48,10 @@ alloc_menai_integer_from_bigint(MenaiVMState *vs, MenaiBigInt src)
      * constructor that re-promotes anything outside the fixnum range.
      */
     if (src.length <= 2) {
-        long long v;
-        if (menai_bigint_to_int64(&src, &v) == 0 && menai_fixnum_in_range((int64_t)v)) {
+        int64_t v;
+        if (menai_bigint_to_int64(&src, &v) == 0 && menai_fixnum_in_range(v)) {
             menai_bigint_final(vs, &src);
-            return menai_make_fixnum((int64_t)v);
+            return menai_make_fixnum(v);
         }
     }
 
