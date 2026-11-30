@@ -334,7 +334,7 @@ class MenaiVCodeBuilder:
             elif isinstance(term, MenaiCFGTailCallTerm):
                 instrs.append(MenaiVCodeTailCall(
                     func=MenaiVCodeOperand.of_reg(self._reg(term.func)),
-                    args=tuple(self._reg(a) for a in term.args),
+                    args=tuple(MenaiVCodeOperand.of_reg(self._reg(a)) for a in term.args),
                 ))
                 max_reg_id = max(max_reg_id, term.func.id,
                                  *(a.id for a in term.args) if term.args else [-1])
@@ -398,7 +398,10 @@ class MenaiVCodeBuilder:
                         min_arity = len(func.params)
 
                     if func.is_variadic:
-                        rest_args = tuple(self._reg(a) for a in term.args[min_arity:])
+                        rest_args = tuple(
+                            MenaiVCodeOperand.of_reg(self._reg(a))
+                            for a in term.args[min_arity:]
+                        )
                         rest_reg = MenaiVCodeReg(id=max_reg_id + 1)
                         max_reg_id = rest_reg.id
                         instrs.append(MenaiVCodeMakeList(dst=rest_reg, args=rest_args))
@@ -503,9 +506,14 @@ class MenaiVCodeBuilder:
         if isinstance(instr, MenaiCFGCallInstr):
             dst = self._reg(instr.result)
             func_reg = self._reg(instr.func)
-            args = tuple(self._reg(a) for a in instr.args)
+            arg_regs = tuple(self._reg(a) for a in instr.args)
+            args = tuple(MenaiVCodeOperand.of_reg(r) for r in arg_regs)
             instrs.append(MenaiVCodeCall(dst=dst, func=MenaiVCodeOperand.of_reg(func_reg), args=args))
-            return max(max_reg_id, dst.id, func_reg.id, *(r.id for r in args)) if args else max(max_reg_id, dst.id, func_reg.id)
+            return (
+                max(max_reg_id, dst.id, func_reg.id, *(r.id for r in arg_regs))
+                if arg_regs
+                else max(max_reg_id, dst.id, func_reg.id)
+            )
 
         if isinstance(instr, MenaiCFGApplyInstr):
             dst = self._reg(instr.result)
@@ -536,9 +544,14 @@ class MenaiVCodeBuilder:
 
         if isinstance(instr, MenaiCFGMakeStructInstr):
             dst = self._reg(instr.result)
-            args = tuple(self._reg(a) for a in instr.args)
+            arg_regs = tuple(self._reg(a) for a in instr.args)
+            args = tuple(MenaiVCodeOperand.of_reg(r) for r in arg_regs)
             instrs.append(MenaiVCodeMakeStruct(dst=dst, struct_type=instr.struct_type, args=args))
-            return max(max_reg_id, dst.id, *(r.id for r in args)) if args else max(max_reg_id, dst.id)
+            return (
+                max(max_reg_id, dst.id, *(r.id for r in arg_regs))
+                if arg_regs
+                else max(max_reg_id, dst.id)
+            )
 
         if isinstance(instr, MenaiCFGMakeEnumInstr):
             dst = self._reg(instr.result)
@@ -576,27 +589,46 @@ class MenaiVCodeBuilder:
 
         if isinstance(instr, MenaiCFGMakeListInstr):
             dst = self._reg(instr.result)
-            args = tuple(self._reg(a) for a in instr.args)
+            arg_regs = tuple(self._reg(a) for a in instr.args)
+            args = tuple(MenaiVCodeOperand.of_reg(r) for r in arg_regs)
             instrs.append(MenaiVCodeMakeList(dst=dst, args=args))
-            return max(max_reg_id, dst.id, *(r.id for r in args)) if args else max(max_reg_id, dst.id)
+            return (
+                max(max_reg_id, dst.id, *(r.id for r in arg_regs))
+                if arg_regs
+                else max(max_reg_id, dst.id)
+            )
 
         if isinstance(instr, MenaiCFGMakeVectorInstr):
             dst = self._reg(instr.result)
-            args = tuple(self._reg(a) for a in instr.args)
+            arg_regs = tuple(self._reg(a) for a in instr.args)
+            args = tuple(MenaiVCodeOperand.of_reg(r) for r in arg_regs)
             instrs.append(MenaiVCodeMakeVector(dst=dst, args=args))
-            return max(max_reg_id, dst.id, *(r.id for r in args)) if args else max(max_reg_id, dst.id)
+            return (
+                max(max_reg_id, dst.id, *(r.id for r in arg_regs))
+                if arg_regs
+                else max(max_reg_id, dst.id)
+            )
 
         if isinstance(instr, MenaiCFGMakeSetInstr):
             dst = self._reg(instr.result)
-            args = tuple(self._reg(a) for a in instr.args)
+            arg_regs = tuple(self._reg(a) for a in instr.args)
+            args = tuple(MenaiVCodeOperand.of_reg(r) for r in arg_regs)
             instrs.append(MenaiVCodeMakeSet(dst=dst, args=args))
-            return max(max_reg_id, dst.id, *(r.id for r in args)) if args else max(max_reg_id, dst.id)
+            return (
+                max(max_reg_id, dst.id, *(r.id for r in arg_regs))
+                if arg_regs
+                else max(max_reg_id, dst.id)
+            )
 
         if isinstance(instr, MenaiCFGMakeDictInstr):
             dst = self._reg(instr.result)
-            pairs = tuple((self._reg(k), self._reg(v)) for k, v in instr.pairs)
+            pair_regs = tuple((self._reg(k), self._reg(v)) for k, v in instr.pairs)
+            pairs = tuple(
+                (MenaiVCodeOperand.of_reg(k), MenaiVCodeOperand.of_reg(v))
+                for k, v in pair_regs
+            )
             instrs.append(MenaiVCodeMakeDict(dst=dst, pairs=pairs))
-            all_regs = [r for k, v in pairs for r in (k, v)]
+            all_regs = [r for k, v in pair_regs for r in (k, v)]
             return max(max_reg_id, dst.id, *(r.id for r in all_regs)) if all_regs else max(max_reg_id, dst.id)
 
         if isinstance(instr, MenaiCFGGuardInstr):

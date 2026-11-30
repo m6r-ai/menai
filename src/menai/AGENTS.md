@@ -114,6 +114,23 @@ body, and a definition reached from the back edge does not kill the value it rep
 Both mistakes produce a wrong program, not a slow one — they were a segfault each.
 See [ADR-0076](../../docs/adr/0076-move-transfers-a-value.md).
 
+### A staged operand position is declared in three places that must agree
+
+Which instructions write operands into the outgoing zone, and at which offset, is
+stated three times: the instruction's operand fields in `menai_vcode.py`,
+`_outgoing_args` in `menai_vcode_allocator.py` (which decides where a register may
+be back-propagated to) and `_stage_operands` in `menai_bytecode_builder.py` (which
+performs the write). A disagreement is silent: the allocator gives a register a
+slot the emitter never writes, or the emitter stages a value the allocator did not
+keep live, and either produces a wrong program rather than a slow one.
+
+Those fields are `MenaiVCodeOperand`, not `MenaiVCodeReg`, so that a constant can
+occupy a staged position: `fold_constants` folds a value constant into one, the
+emitter writes it with a `LOAD_CONST` instead of a `COPY`, and the register that
+held it — with the load that defined it — stops existing. A *function* operand is
+never staged, because the outgoing zone can only be written by a load; a
+capture-less closure in an argument position keeps its register and its copy.
+
 ### A phi a terminator names is never rewritten away
 
 A back edge names its loop-carried variables in a list on the terminator, and VCode lowering

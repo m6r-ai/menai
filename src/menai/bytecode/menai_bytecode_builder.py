@@ -559,9 +559,9 @@ class MenaiBytecodeBuilder:
                 # Stage pairs as (k0, v0, k1, v1, ...) into outgoing zone.
                 _stage_operands(
                     [
-                        (reg, local_count + j * 2 + offset)
+                        (operand, local_count + j * 2 + offset)
                         for j, pair in enumerate(instr.pairs)
-                        for offset, reg in enumerate(pair)
+                        for offset, operand in enumerate(pair)
                     ],
                     set(), i, ctx,
                 )
@@ -923,13 +923,19 @@ class MenaiBytecodeBuilder:
 
 
 def _stage_operands(
-    operands: list[tuple[MenaiVCodeReg, int]],
+    operands: list[tuple[MenaiVCodeOperand, int]],
     reserved: set[int],
     instr_idx: int,
     ctx: "_EmitContext",
 ) -> None:
     """
-    Copy operands into their outgoing-zone slots, in the order given.
+    Write operands into their outgoing-zone slots, in the order given.
+
+    A register operand is copied, or moved when it is the last read of it.  A
+    constant operand is emitted as a LOAD_CONST straight into the slot: that is
+    what the constant fold pass folds a staged position *for*.  The constant's
+    register then has no reader, so its defining load is deleted, and no slot is
+    allocated for it.
 
     Only the last staged read of a register may be a MOVE.  An earlier one may
     not: its sibling still has to read the value, and a transfer would have
@@ -940,12 +946,22 @@ def _stage_operands(
     the staging.  A call reads its callee operand, so an argument that is also
     the callee has to be copied, not transferred.
     """
-    for pos, (reg, dst_slot) in enumerate(operands):
+    for pos, (operand, dst_slot) in enumerate(operands):
+        if operand.value is not None:
+            ctx.emit_constant(operand.value, dest=dst_slot)
+            continue
+
+        assert operand.function is None, "a function operand cannot be staged"
+        assert operand.reg is not None
+        reg = operand.reg
         src = ctx.slot_of(reg)
         if src == dst_slot:
             continue
 
-        read_later = any(later.id == reg.id for later, _ in operands[pos + 1:])
+        read_later = any(
+            later.reg is not None and later.reg.id == reg.id
+            for later, _ in operands[pos + 1:]
+        )
         consumes = (
             not read_later
             and reg.id not in reserved

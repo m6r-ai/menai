@@ -66,6 +66,32 @@ uses — the variable is defined twice, so no constant describes it at those
 uses — but it need not route through a scratch register, and after conversion it
 does not.
 
+A staged operand folds the same way, for a different reason
+-----------------------------------------------------------
+A call's arguments, and the elements and fields of the make-* instructions, are
+written into the outgoing zone by the bytecode emitter rather than read from the
+register file.  A constant in one of those positions would otherwise be staged
+by a COPY from the register holding it.  Those positions are operands, so the
+constant is folded into the operand and the emitter writes it with a LOAD_CONST
+straight into the outgoing slot.
+
+The staging instruction itself is not saved — a LOAD_CONST into the slot costs
+what the COPY cost.  What the fold buys is the register's *definition*: the load
+that materialised the constant has no reader left, so it is removed, and the
+saving is exactly the number of times that load would have executed.
+
+Only a value folds into a staged position.  A capture-less closure is a
+compile-time constant as well, but a function operand has no load form the
+emitter can write into the outgoing zone without building the child code object,
+so it keeps its register and its COPY.
+
+Folding here is never a pessimisation, because a constant that is read anywhere
+else keeps its register: the load is removed only when every use of the register
+was a folded staging position.  Hoisting a constant to a register and copying it
+into each staging point costs one load per call plus one copy per staging;
+reloading it at each staging point instead would cost one load per staging, and
+that is what a fold of a register with other readers would amount to.
+
 The "unique definition" requirement is what makes this sound, and it is not
 merely a structural convenience.  A loop-carried variable — one the loop does
 reassign, such as a counter or accumulator — is always defined at least twice:
@@ -143,7 +169,12 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeLabel,
     MenaiVCodeLoadConst,
     MenaiVCodeMakeClosure,
+    MenaiVCodeMakeDict,
     MenaiVCodeMakeEnum,
+    MenaiVCodeMakeList,
+    MenaiVCodeMakeSet,
+    MenaiVCodeMakeStruct,
+    MenaiVCodeMakeVector,
     MenaiVCodeCopy,
     MenaiVCodeOperand,
     MenaiVCodePatchClosure,
@@ -371,6 +402,55 @@ def _fold_operand(
     return const_operand, operand.reg.id
 
 
+def _singleton(reg_id: int | None) -> set[int]:
+    """Return {reg_id}, or the empty set when no register was folded."""
+    return set() if reg_id is None else {reg_id}
+
+
+def _fold_staged_operand(
+    operand: MenaiVCodeOperand,
+    resolve: Callable[[int], MenaiVCodeOperand | None],
+) -> tuple[MenaiVCodeOperand, int | None]:
+    """
+    Return operand folded to a value constant, with the folded register's id.
+
+    A staged operand is written into the outgoing zone by the emitter, and a
+    value is written there by a LOAD_CONST.  A function operand has no such
+    form, so a capture-less closure is left as a register rather than folded:
+    folding it would leave the emitter with an operand it cannot write into the
+    outgoing zone.
+    """
+    if operand.reg is None:
+        return operand, None
+
+    const_operand = resolve(operand.reg.id)
+    if const_operand is None or const_operand.value is None:
+        return operand, None
+
+    return const_operand, operand.reg.id
+
+
+def _fold_staged_operands(
+    operands: tuple[MenaiVCodeOperand, ...],
+    resolve: Callable[[int], MenaiVCodeOperand | None],
+) -> tuple[tuple[MenaiVCodeOperand, ...], set[int]]:
+    """
+    Return (operands', folded) with each staged position folded to its constant.
+
+    Positions are folded independently, so a call whose third argument is
+    constant folds that argument alone.  `folded` is the set of registers whose
+    last use a fold has consumed.
+    """
+    folded: set[int] = set()
+    new_operands: list[MenaiVCodeOperand] = []
+    for operand in operands:
+        new_operand, folded_id = _fold_staged_operand(operand, resolve)
+        new_operands.append(new_operand)
+        folded |= _singleton(folded_id)
+
+    return tuple(new_operands), folded
+
+
 def _fold_instr(
     instr: MenaiVCodeInstr,
     resolve: Callable[[int], MenaiVCodeOperand | None],
@@ -388,25 +468,33 @@ def _fold_instr(
     or None when the register is not constant there.  It is positional: the
     same register may resolve to a constant at one use and not at another.
     """
+    if isinstance(instr, MenaiVCodeCall):
+        func, folded = _fold_operand(instr.func, resolve)
+        args, arg_folded = _fold_staged_operands(instr.args, resolve)
+        if folded is None and not arg_folded:
+            return instr, set()
+
+        return (
+            MenaiVCodeCall(dst=instr.dst, func=func, args=args),
+            arg_folded | _singleton(folded),
+        )
+
     if isinstance(instr, MenaiVCodeCopy):
         return _fold_copy(instr, resolve)
 
     if isinstance(instr, MenaiVCodeBuiltin):
         return _fold_builtin(instr, resolve)
 
-    if isinstance(instr, MenaiVCodeCall):
-        func, folded = _fold_operand(instr.func, resolve)
-        if folded is None:
-            return instr, set()
-
-        return MenaiVCodeCall(dst=instr.dst, func=func, args=instr.args), {folded}
-
     if isinstance(instr, MenaiVCodeTailCall):
-        func, folded = _fold_operand(instr.func, resolve)
-        if folded is None:
+        func, callee_folded = _fold_operand(instr.func, resolve)
+        args, arg_folded = _fold_staged_operands(instr.args, resolve)
+        if callee_folded is None and not arg_folded:
             return instr, set()
 
-        return MenaiVCodeTailCall(func=func, args=instr.args), {folded}
+        return (
+            MenaiVCodeTailCall(func=func, args=args),
+            arg_folded | _singleton(callee_folded),
+        )
 
     if isinstance(instr, MenaiVCodePatchClosure):
         value, folded = _fold_operand(instr.value, resolve)
@@ -455,6 +543,52 @@ def _fold_instr(
             enum_type=enum_type,
             variant_index=instr.variant_index,
         ), {folded}
+
+    if isinstance(instr, MenaiVCodeMakeList):
+        args, arg_folded = _fold_staged_operands(instr.args, resolve)
+        if not arg_folded:
+            return instr, set()
+
+        return MenaiVCodeMakeList(dst=instr.dst, args=args), arg_folded
+
+    if isinstance(instr, MenaiVCodeMakeVector):
+        args, arg_folded = _fold_staged_operands(instr.args, resolve)
+        if not arg_folded:
+            return instr, set()
+
+        return MenaiVCodeMakeVector(dst=instr.dst, args=args), arg_folded
+
+    if isinstance(instr, MenaiVCodeMakeSet):
+        args, arg_folded = _fold_staged_operands(instr.args, resolve)
+        if not arg_folded:
+            return instr, set()
+
+        return MenaiVCodeMakeSet(dst=instr.dst, args=args), arg_folded
+
+    if isinstance(instr, MenaiVCodeMakeStruct):
+        args, arg_folded = _fold_staged_operands(instr.args, resolve)
+        if not arg_folded:
+            return instr, set()
+
+        return MenaiVCodeMakeStruct(
+            dst=instr.dst,
+            struct_type=instr.struct_type,
+            args=args,
+        ), arg_folded
+
+    if isinstance(instr, MenaiVCodeMakeDict):
+        folded_pairs: set[int] = set()
+        new_pairs: list[tuple[MenaiVCodeOperand, MenaiVCodeOperand]] = []
+        for key, value in instr.pairs:
+            new_key, key_folded = _fold_staged_operand(key, resolve)
+            new_value, value_folded = _fold_staged_operand(value, resolve)
+            new_pairs.append((new_key, new_value))
+            folded_pairs |= _singleton(key_folded) | _singleton(value_folded)
+
+        if not folded_pairs:
+            return instr, set()
+
+        return MenaiVCodeMakeDict(dst=instr.dst, pairs=tuple(new_pairs)), folded_pairs
 
     if isinstance(instr, MenaiVCodeReturnIf):
         value, folded = _fold_operand(instr.value, resolve)

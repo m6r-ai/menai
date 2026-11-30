@@ -285,6 +285,22 @@ def _const_key(value: MenaiValue) -> tuple:
     return (id(value),)
 
 
+def _replace_operand(
+    operand: MenaiVCodeOperand,
+    old_id: int,
+    new_reg: MenaiVCodeReg,
+) -> MenaiVCodeOperand:
+    """
+    Return operand with its register replaced when that register is old_id.
+
+    A constant operand names no register, so it is returned unchanged.
+    """
+    if operand.reg is not None and operand.reg.id == old_id:
+        return MenaiVCodeOperand.of_reg(new_reg)
+
+    return operand
+
+
 def _replace_reg(
     instr: MenaiVCodeInstr,
     old_id: int,
@@ -328,7 +344,7 @@ def _replace_reg(
             func=MenaiVCodeOperand.of_reg(new_reg)
             if instr.func.reg is not None and instr.func.reg.id == old_id
             else instr.func,
-            args=tuple(new_reg if r.id == old_id else r for r in instr.args),
+            args=tuple(_replace_operand(a, old_id, new_reg) for a in instr.args),
         )
 
     if isinstance(instr, MenaiVCodeTailCall):
@@ -336,7 +352,7 @@ def _replace_reg(
             func=MenaiVCodeOperand.of_reg(new_reg)
             if instr.func.reg is not None and instr.func.reg.id == old_id
             else instr.func,
-            args=tuple(new_reg if r.id == old_id else r for r in instr.args),
+            args=tuple(_replace_operand(a, old_id, new_reg) for a in instr.args),
         )
 
     if isinstance(instr, MenaiVCodeApply):
@@ -378,7 +394,7 @@ def _replace_reg(
         return MenaiVCodeMakeStruct(
             dst=instr.dst,
             struct_type=instr.struct_type,
-            args=tuple(new_reg if r.id == old_id else r for r in instr.args),
+            args=tuple(_replace_operand(a, old_id, new_reg) for a in instr.args),
         )
 
     if isinstance(instr, MenaiVCodeMakeEnum):
@@ -394,19 +410,19 @@ def _replace_reg(
     if isinstance(instr, MenaiVCodeMakeList):
         return MenaiVCodeMakeList(
             dst=instr.dst,
-            args=tuple(new_reg if r.id == old_id else r for r in instr.args),
+            args=tuple(_replace_operand(a, old_id, new_reg) for a in instr.args),
         )
 
     if isinstance(instr, MenaiVCodeMakeVector):
         return MenaiVCodeMakeVector(
             dst=instr.dst,
-            args=tuple(new_reg if r.id == old_id else r for r in instr.args),
+            args=tuple(_replace_operand(a, old_id, new_reg) for a in instr.args),
         )
 
     if isinstance(instr, MenaiVCodeMakeSet):
         return MenaiVCodeMakeSet(
             dst=instr.dst,
-            args=tuple(new_reg if r.id == old_id else r for r in instr.args),
+            args=tuple(_replace_operand(a, old_id, new_reg) for a in instr.args),
         )
 
     if isinstance(instr, MenaiVCodeMakeDict):
@@ -414,8 +430,8 @@ def _replace_reg(
             dst=instr.dst,
             pairs=tuple(
                 (
-                    new_reg if k.id == old_id else k,
-                    new_reg if v.id == old_id else v,
+                    _replace_operand(k, old_id, new_reg),
+                    _replace_operand(v, old_id, new_reg),
                 )
                 for k, v in instr.pairs
             ),
@@ -650,11 +666,11 @@ def _defs_uses(instr: MenaiVCodeInstr) -> tuple[list[int], list[int]]:
 
     if isinstance(instr, MenaiVCodeCall):
         func_uses = [instr.func.reg.id] if instr.func.reg is not None else []
-        return [instr.dst.id], func_uses + [r.id for r in instr.args]
+        return [instr.dst.id], func_uses + [a.reg.id for a in instr.args if a.reg is not None]
 
     if isinstance(instr, MenaiVCodeTailCall):
         func_uses = [instr.func.reg.id] if instr.func.reg is not None else []
-        return [], func_uses + [r.id for r in instr.args]
+        return [], func_uses + [a.reg.id for a in instr.args if a.reg is not None]
 
     if isinstance(instr, MenaiVCodeApply):
         return [instr.dst.id], [instr.func.id, instr.arg_list.id]
@@ -671,7 +687,7 @@ def _defs_uses(instr: MenaiVCodeInstr) -> tuple[list[int], list[int]]:
         return [], [instr.closure.id] + value_uses
 
     if isinstance(instr, MenaiVCodeMakeStruct):
-        return [instr.dst.id], [r.id for r in instr.args]
+        return [instr.dst.id], [a.reg.id for a in instr.args if a.reg is not None]
 
     if isinstance(instr, MenaiVCodeMakeEnum):
         # The enum type is an operand; it may be a register or a constant.
@@ -679,16 +695,19 @@ def _defs_uses(instr: MenaiVCodeInstr) -> tuple[list[int], list[int]]:
         return [instr.dst.id], type_uses
 
     if isinstance(instr, MenaiVCodeMakeList):
-        return [instr.dst.id], [r.id for r in instr.args]
+        return [instr.dst.id], [a.reg.id for a in instr.args if a.reg is not None]
 
     if isinstance(instr, MenaiVCodeMakeVector):
-        return [instr.dst.id], [r.id for r in instr.args]
+        return [instr.dst.id], [a.reg.id for a in instr.args if a.reg is not None]
 
     if isinstance(instr, MenaiVCodeMakeSet):
-        return [instr.dst.id], [r.id for r in instr.args]
+        return [instr.dst.id], [a.reg.id for a in instr.args if a.reg is not None]
 
     if isinstance(instr, MenaiVCodeMakeDict):
-        return [instr.dst.id], [r.id for k, v in instr.pairs for r in (k, v)]
+        return [instr.dst.id], [
+            operand.reg.id for k, v in instr.pairs for operand in (k, v)
+            if operand.reg is not None
+        ]
 
     if isinstance(instr, MenaiVCodeStructGetIndexed):
         return [instr.dst.id], [instr.struct.id]

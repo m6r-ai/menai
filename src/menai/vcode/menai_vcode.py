@@ -172,10 +172,15 @@ class MenaiVCodeCall:
     `func` is an operand: a capture-less closure and a struct type descriptor
     are both loaded from the constant pool, so the callee is frequently a
     compile-time constant.
+
+    `args` are operands: each is staged into the outgoing zone just before the
+    call, so a constant argument is written there by a LOAD_CONST rather than a
+    COPY, and the constant fold pass can delete the register that held it.  A
+    function operand never appears in an argument position.
     """
     dst: MenaiVCodeReg
     func: MenaiVCodeOperand
-    args: tuple[MenaiVCodeReg, ...]
+    args: tuple[MenaiVCodeOperand, ...]
 
 
 @dataclass
@@ -184,9 +189,11 @@ class MenaiVCodeTailCall:
     tail_call func(args...)  — no result, terminates the function.
 
     `func` is an operand for the same reason as MenaiVCodeCall.
+
+    `args` are operands for the same reason as MenaiVCodeCall's.
     """
     func: MenaiVCodeOperand
-    args: tuple[MenaiVCodeReg, ...]
+    args: tuple[MenaiVCodeOperand, ...]
 
 
 @dataclass
@@ -233,10 +240,13 @@ class MenaiVCodeMakeStruct:
     stored directly on the instruction rather than in a register.  The
     bytecode emitter stages the type descriptor and field values into the
     outgoing zone and emits MAKE_STRUCT.
+
+    `args` are operands: a constant field is written into the outgoing zone by
+    the emitter's LOAD_CONST, so no register is needed for it.
     """
     dst: MenaiVCodeReg
     struct_type: MenaiStructType
-    args: tuple[MenaiVCodeReg, ...]
+    args: tuple[MenaiVCodeOperand, ...]
 
 
 @dataclass
@@ -265,9 +275,12 @@ class MenaiVCodeMakeList:
     Constructs a new MenaiList from N element values.  The bytecode emitter
     stages element values into the outgoing zone and emits MAKE_LIST, which
     allocates the list in a single call.
+
+    `args` are operands: a constant element is written into the outgoing zone
+    by the emitter's LOAD_CONST, so no register is needed for it.
     """
     dst: MenaiVCodeReg
-    args: tuple[MenaiVCodeReg, ...]
+    args: tuple[MenaiVCodeOperand, ...]
 
 
 @dataclass
@@ -278,9 +291,12 @@ class MenaiVCodeMakeVector:
     Constructs a new MenaiVector from N element values.  The bytecode emitter
     stages element values into the outgoing zone and emits MAKE_VECTOR, which
     allocates the vector in a single call.
+
+    `args` are operands: a constant element is written into the outgoing zone
+    by the emitter's LOAD_CONST, so no register is needed for it.
     """
     dst: MenaiVCodeReg
-    args: tuple[MenaiVCodeReg, ...]
+    args: tuple[MenaiVCodeOperand, ...]
 
 
 @dataclass
@@ -291,9 +307,12 @@ class MenaiVCodeMakeSet:
     Constructs a new MenaiSet from N element values.  The bytecode emitter
     stages element values into the outgoing zone and emits MAKE_SET, which
     allocates the set in a single call.
+
+    `args` are operands: a constant element is written into the outgoing zone
+    by the emitter's LOAD_CONST, so no register is needed for it.
     """
     dst: MenaiVCodeReg
-    args: tuple[MenaiVCodeReg, ...]
+    args: tuple[MenaiVCodeOperand, ...]
 
 
 @dataclass
@@ -304,9 +323,12 @@ class MenaiVCodeMakeDict:
     Constructs a new MenaiDict from N key-value pairs.  The bytecode emitter
     stages pairs into the outgoing zone as (k0, v0, k1, v1, ...) and emits
     MAKE_DICT, which allocates the dict in a single call.
+
+    Each key and value is an operand: a constant is written into the outgoing
+    zone by the emitter's LOAD_CONST, so no register is needed for it.
     """
     dst: MenaiVCodeReg
-    pairs: tuple[tuple[MenaiVCodeReg, MenaiVCodeReg], ...]
+    pairs: tuple[tuple[MenaiVCodeOperand, MenaiVCodeOperand], ...]
 
 
 @dataclass

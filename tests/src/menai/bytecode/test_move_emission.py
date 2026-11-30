@@ -63,9 +63,10 @@ class TestStagedCopyStaysACopy:
         the second reads.
         """
         src = """
-        (let ((f (lambda (n lst) (if (integer=? n 0) lst (f (integer- n 1) lst)))))
-          (let ((v (list 1 2 3)))
-            (list v v (f 3 v))))
+        (lambda (lst)
+          (let ((v (list-nth lst 0)))
+            (let ((f (lambda (n l) (if (integer=? n 0) l (f (integer- n 1) l)))))
+              (list v v (f 3 v)))))
         """
         code = _compile(src)
         # v is read three times: two stagings for MAKE_LIST and one for the
@@ -94,12 +95,12 @@ class TestStagedCopyStaysACopy:
           (outer 3 (list)))
         """
         code = _compile(src)
-        # n is the zero the outer loop hoists; it is passed to every call to
-        # inner and re-read on every iteration.
-        # Both loop-invariant values, the zero and the counter's start, are
-        # hoisted out of the loop, so both are staged by a copy.
+        # The counter is hoisted out of the loop and re-read on every
+        # iteration, so its staging copy cannot be a transfer.  The zero the
+        # second argument is staged from is a constant, so it is written
+        # straight into the outgoing slot by a LOAD_CONST instead.
         assert _count_op_direct(code, Opcode.MOVE) == 0
-        assert _count_op_direct(code, Opcode.COPY) == 2
+        assert _count_op_direct(code, Opcode.COPY) == 1
 
     def test_parameter_is_copied(self):
         """

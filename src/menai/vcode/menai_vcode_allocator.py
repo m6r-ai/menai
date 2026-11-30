@@ -804,11 +804,11 @@ def _defs_uses(instr: MenaiVCodeInstr) -> tuple[list[int], list[int]]:
 
     if isinstance(instr, MenaiVCodeCall):
         func_uses = [instr.func.reg.id] if instr.func.reg is not None else []
-        return [instr.dst.id], func_uses + [r.id for r in instr.args]
+        return [instr.dst.id], func_uses + [a.reg.id for a in instr.args if a.reg is not None]
 
     if isinstance(instr, MenaiVCodeTailCall):
         func_uses = [instr.func.reg.id] if instr.func.reg is not None else []
-        return [], func_uses + [r.id for r in instr.args]
+        return [], func_uses + [a.reg.id for a in instr.args if a.reg is not None]
 
     if isinstance(instr, MenaiVCodeApply):
         return [instr.dst.id], [instr.func.id, instr.arg_list.id]
@@ -825,7 +825,7 @@ def _defs_uses(instr: MenaiVCodeInstr) -> tuple[list[int], list[int]]:
         return [], [instr.closure.id] + value_uses
 
     if isinstance(instr, MenaiVCodeMakeStruct):
-        return [instr.dst.id], [r.id for r in instr.args]
+        return [instr.dst.id], [a.reg.id for a in instr.args if a.reg is not None]
 
     if isinstance(instr, MenaiVCodeMakeEnum):
         # The enum type is an operand; it may be a register or a constant.
@@ -833,16 +833,19 @@ def _defs_uses(instr: MenaiVCodeInstr) -> tuple[list[int], list[int]]:
         return [instr.dst.id], type_uses
 
     if isinstance(instr, MenaiVCodeMakeList):
-        return [instr.dst.id], [r.id for r in instr.args]
+        return [instr.dst.id], [a.reg.id for a in instr.args if a.reg is not None]
 
     if isinstance(instr, MenaiVCodeMakeVector):
-        return [instr.dst.id], [r.id for r in instr.args]
+        return [instr.dst.id], [a.reg.id for a in instr.args if a.reg is not None]
 
     if isinstance(instr, MenaiVCodeMakeSet):
-        return [instr.dst.id], [r.id for r in instr.args]
+        return [instr.dst.id], [a.reg.id for a in instr.args if a.reg is not None]
 
     if isinstance(instr, MenaiVCodeMakeDict):
-        return [instr.dst.id], [r.id for k, v in instr.pairs for r in (k, v)]
+        return [instr.dst.id], [
+            operand.reg.id for k, v in instr.pairs for operand in (k, v)
+            if operand.reg is not None
+        ]
 
     if isinstance(instr, MenaiVCodeStructGetIndexed):
         return [instr.dst.id], [instr.struct.id]
@@ -1042,20 +1045,26 @@ def _outgoing_args(instr: MenaiVCodeInstr) -> list[tuple[MenaiVCodeReg, int]]:
       MakeList / Vector / Set: args[j]    -> local_count + j
       MakeStruct:       args[j]           -> local_count + 1 + j  (slot 0 = type)
       MakeDict:         pairs[j] = (k,v)  -> local_count + j*2, local_count + j*2 + 1
+
+    A constant operand needs no slot of its own — the emitter writes it straight
+    into the outgoing-zone slot — so it contributes no register here.  Its
+    position is still counted, because the offsets of the operands after it are
+    derived from their own positions.
     """
     if isinstance(instr, (MenaiVCodeCall, MenaiVCodeTailCall, MenaiVCodeMakeList, MenaiVCodeMakeVector, MenaiVCodeMakeSet)):
-        return [(arg, j) for j, arg in enumerate(instr.args)]
+        return [(arg.reg, j) for j, arg in enumerate(instr.args) if arg.reg is not None]
 
     if isinstance(instr, MenaiVCodeMakeStruct):
-        return [(arg, j + 1) for j, arg in enumerate(instr.args)]
+        return [(arg.reg, j + 1) for j, arg in enumerate(instr.args) if arg.reg is not None]
 
     if isinstance(instr, MenaiVCodeMakeEnum):
         return []
 
     if isinstance(instr, MenaiVCodeMakeDict):
-        return [(reg, j * 2 + offset)
+        return [(operand.reg, j * 2 + offset)
                 for j, (k, v) in enumerate(instr.pairs)
-                for offset, reg in enumerate((k, v))]
+                for offset, operand in enumerate((k, v))
+                if operand.reg is not None]
 
     return []
 

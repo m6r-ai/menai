@@ -121,6 +121,15 @@ def _load_const_destinations(code) -> list[int]:
     return result
 
 
+def _load_const_destinations_direct(code) -> list[int]:
+    """Return the destination slot of every LOAD_CONST in `code` alone."""
+    return [
+        unpacked.dest
+        for unpacked in (unpack_instruction(word) for word in code.instructions)
+        if unpacked.opcode == Opcode.LOAD_CONST
+    ]
+
+
 def _count_non_list_load_consts(code) -> int:
     """
     Count LOAD_CONST instructions in `code` and its children that do not load a list.
@@ -344,6 +353,70 @@ class TestConstantCopyBecomesLoadConst:
               (total (list 1 2 3)))
         """)
         assert result == 6
+
+
+class TestStagedOperandFolding:
+    """
+    A constant staged into the outgoing zone is loaded, not copied.
+
+    A call's arguments and the elements of a collection literal are staged into
+    the outgoing zone by the bytecode emitter.  Those positions are operands, so
+    a constant in one is folded into the operand, loaded straight into the slot,
+    and the register that held it stops existing along with its definition.
+    """
+
+    def test_collection_literal_elements_are_loaded_into_the_zone(self):
+        """
+        (vector x 0 0) loads its constant elements directly into the zone.
+
+        Without the fold each element is a LOAD_CONST into a scratch register
+        followed by a COPY into the zone, so the function needs a slot for the
+        constant.  With it, both constants are LOAD_CONSTs into the zone itself
+        and the only remaining copy stages the non-constant element.
+        """
+        code = _find_lambda(_compile("(lambda (x) (vector x 0 0))"), "<lambda")
+        assert code is not None
+        # The one copy stages the non-constant element; the parameter has no
+        # definition, so that staging cannot be a transfer.
+        assert _count_op(code, Opcode.COPY) == 1
+        assert _count_op(code, Opcode.MOVE) == 0
+        # Every constant load writes an outgoing-zone slot, never a local.
+        destinations = _load_const_destinations_direct(code)
+        assert len(destinations) == 2
+        assert all(dest >= code.local_count for dest in destinations)
+
+    def test_collection_literal_correct_result(self, menai):
+        """A vector of constants is built with the right elements."""
+        assert menai.evaluate("((lambda (x) (vector x 0 0)) 7)") == [7, 0, 0]
+
+    def test_call_argument_constant_is_loaded_into_the_zone(self):
+        """
+        A constant passed to a function is loaded straight into the zone.
+
+        The callee is mutually recursive, so the call is not inlined and stays
+        a CALL with one constant argument.  The load that defined the argument
+        is removed once the fold has taken its only reader.
+        """
+        src = """
+        (let ((even? (lambda (n) (if (integer=? n 0) #t (odd? (integer- n 1)))))
+              (odd? (lambda (n) (if (integer=? n 0) #f (even? (integer- n 1))))))
+          (even? 4))
+        """
+        code = _compile(src)
+        assert _count_op(code, Opcode.COPY) == 0
+        assert _count_op(code, Opcode.MOVE) == 0
+        destinations = _load_const_destinations_direct(code)
+        assert len(destinations) == 1
+        assert destinations[0] >= code.local_count
+
+    def test_call_argument_correct_result(self, menai):
+        """A constant argument reaches the callee unchanged."""
+        result = menai.evaluate("""
+            (let ((even? (lambda (n) (if (integer=? n 0) #t (odd? (integer- n 1)))))
+                  (odd? (lambda (n) (if (integer=? n 0) #f (even? (integer- n 1))))))
+              (list (even? 4) (even? 5) (odd? 7)))
+        """)
+        assert result == [True, False, True]
 
 
 class TestConstantCopyFoldingCorrectness:
