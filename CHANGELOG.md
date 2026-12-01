@@ -17,6 +17,9 @@ New features:
 - A tail call now hands each argument to the callee instead of retaining it, so the
   callee's parameter is the only reference.  A collection accumulator passed to a tail
   call can be updated in place instead of being copied on the first update.
+- Returning a value hands it to the caller instead of retaining it, on the same grounds:
+  the frame is being popped, so its slot is dead.  A collection returned from a call
+  arrives with a single reference.
 - A loop that updates a value it also reads no longer pays a `MOVE` for the
   update.  The scheduler now places a back-edge update after every read of the
   parameter it updates, which is the order the slot allocator needs to write the

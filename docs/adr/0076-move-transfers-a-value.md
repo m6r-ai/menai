@@ -122,6 +122,10 @@ the temporaries are dead, which is a bonus rather than a second design.
 - A tail call transfers each argument rather than sharing it: `OP_TAIL_CALL` clears the
   outgoing slot when it moves the argument down into the callee's parameter slot, so the
   parameter is the only reference and a tail-called accumulator stays linear.
+- A returned value is transferred in the same way.  The `OP_RETURN` family reads the result
+  out of a register in a frame that is about to be popped, so the caller's slot takes over the
+  reference instead of a second one being added.  A constant result is the exception, because
+  the constant pool owns its own reference.
 - A transferred value is reclaimed as soon as the callee takes it, rather than when the
   staging slot is next overwritten.
 - MOVE is the precondition for the change that would make a method call cheap: a callee's

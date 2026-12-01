@@ -493,6 +493,35 @@ operand(MenaiValue **constants_items, MenaiValue **frame_regs, int field, int is
 }
 
 /*
+ * return_operand — resolve a return value and take an owned reference to it.
+ *
+ * The frame that is about to be popped cannot run again, so a value returned
+ * from one of its registers is transferred: the slot is cleared and the
+ * caller's destination slot takes over its reference.  Retaining instead would
+ * leave the caller holding a second reference to a value that is otherwise
+ * unreachable, and a value with two references can never be updated in place,
+ * so a collection returned from a call would copy on its first update.
+ *
+ * A constant operand is different: the code object's constant pool owns its own
+ * reference and outlives the frame, so the result needs one of its own.
+ *
+ * This mirrors OP_MOVE, and for the same reason.
+ */
+static inline MenaiValue *
+return_operand(MenaiValue **constants_items, MenaiValue **frame_regs, int field, int is_const)
+{
+    if (is_const) {
+        MenaiValue *value = constants_items[field];
+        menai_value_retain(value);
+        return value;
+    }
+
+    MenaiValue *value = frame_regs[field];
+    frame_regs[field] = menai_none();
+    return value;
+}
+
+/*
  * Initial number of registers to allocate.  The register file grows on
  * demand via realloc when more slots are needed.
  */
@@ -876,8 +905,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         }
 
         case OP_RETURN: {
-            MenaiValue *retval = operand(constants_items, frame_regs, src0, tag & 1);
-            menai_value_retain(retval);
+            MenaiValue *retval = return_operand(constants_items, frame_regs, src0, tag & 1);
 
             int saved_return_dest = frame->return_dest;
             menai_code_object_release(vs, frame->code_obj);
@@ -902,8 +930,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_RETURN_IF_FALSE: {
             if (menai_is_false(frame_regs[src0])) {
                 int val_reg = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
-                MenaiValue *retval = operand(constants_items, frame_regs, val_reg, tag & 2);
-                menai_value_retain(retval);
+                MenaiValue *retval = return_operand(constants_items, frame_regs, val_reg, tag & 2);
 
                 int saved_return_dest = frame->return_dest;
                 menai_code_object_release(vs, frame->code_obj);
@@ -930,8 +957,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_RETURN_IF_TRUE: {
             if (menai_is_true(frame_regs[src0])) {
                 int val_reg = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
-                MenaiValue *retval = operand(constants_items, frame_regs, val_reg, tag & 2);
-                menai_value_retain(retval);
+                MenaiValue *retval = return_operand(constants_items, frame_regs, val_reg, tag & 2);
 
                 int saved_return_dest = frame->return_dest;
                 menai_code_object_release(vs, frame->code_obj);

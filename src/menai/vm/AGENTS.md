@@ -174,14 +174,18 @@ in the hottest inline function in the VM. Whether a transfer is safe is the emit
 question, answered by `SlotLiveness`; the VM states no condition of its own beyond that.
 See [ADR-0076](../../../docs/adr/0076-move-transfers-a-value.md).
 
-### A tail call hands its arguments over, it does not share them
+### A frame that is discarded hands its values over, it does not share them
 
-`OP_TAIL_CALL` moves the outgoing arguments down into the slot range the callee will use, and
-that has to be a move for the same reason `OP_MOVE` is one. The outgoing zone dies with the
-frame being replaced, so retaining an argument leaves the callee's parameter holding a second
-reference to a value nobody else holds, and a value with two references can never be updated
-in place. An accumulator handed to a tail call would then copy on its first update instead of
-staying linear.
+Two opcodes pass a value out of a frame that will not run again, and both must move rather than
+retain, for the same reason `OP_MOVE` does. `OP_TAIL_CALL` moves the outgoing arguments down
+into the slot range the callee will use, and the `OP_RETURN` family reads the result out of a
+register. Retaining leaves the receiver holding a second reference to a value that is otherwise
+unreachable, and a value with two references can never be updated in place, so a collection
+would copy on its first update instead of staying linear.
+
+A value returned from a *constant* is the exception, because the code object's constant pool
+owns its own reference and outlives the frame: that one is retained, and `return_operand` is
+where the two cases are decided.
 
 Two details follow from the frame being reused rather than built. A function with no locals
 stages its arguments at slot 0, so the outgoing slot and the parameter slot are the same slot
@@ -195,13 +199,20 @@ until the frame is reused, so its arguments arrive with a reference each from th
 duplicate there is real and is not in the same place: it would have to be paid for by donating
 the cells of a uniquely-owned argument list.
 
+The same reasoning says what the `MAKE_*` opcodes should do and currently do not: the elements
+staged in the outgoing zone are retained into the new collection, and the staging slots keep
+their references until they are reused, so every element of a literal holds a reference nobody
+needs. Handing them over would save a retain and a release per element, but it means the
+`alloc_menai_*` constructors taking ownership rather than copying, so it is a change to the
+value constructors and not to the opcode.
+
 An accumulating loop only stays in place while its accumulator is a loop-carried variable of
 the loop that performs the write. A helper that survives inlining is called with the collection
 as an argument, which is staged into the outgoing slot by a `COPY` unless the register is dead
 afterwards, in which case the emitter uses `MOVE` and the callee takes the only reference. An
-argument that is still needed — a parameter, a free variable, a hoisted value — is copied, so
-every write inside the helper copies, and there is no diagnostic when a refactor moves the
-write across that boundary.
+argument that is still needed — a value read again after the call, or one live across a loop's
+back edge — is copied, so every write inside the helper copies, and there is no diagnostic when
+a refactor moves the write across that boundary.
 
 Which helpers survive inlining is the inliner's decision, not a property of the accumulator.
 A small non-recursive lambda used once or twice is inlined at its call sites, and the write it
