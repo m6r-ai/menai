@@ -199,12 +199,44 @@ until the frame is reused, so its arguments arrive with a reference each from th
 duplicate there is real and is not in the same place: it would have to be paid for by donating
 the cells of a uniquely-owned argument list.
 
-The same reasoning says what the `MAKE_*` opcodes should do and currently do not: the elements
-staged in the outgoing zone are retained into the new collection, and the staging slots keep
-their references until they are reused, so every element of a literal holds a reference nobody
-needs. Handing them over would save a retain and a release per element, but it means the
-`alloc_menai_*` constructors taking ownership rather than copying, so it is a change to the
-value constructors and not to the opcode.
+The `MAKE_*` opcodes follow the same rule for their elements. A collection literal stages each
+element in the outgoing zone and then hands that reference to the new collection, clearing the
+slot; retaining instead would leave a reference in the zone that nothing reads again and cost a
+release when the slot is next staged into. Every constructor **borrows**: the opcode hands over
+an owned reference and keeps none.
+
+`alloc_menai_vector`, `alloc_menai_list` and `alloc_menai_struct` all return a container whose
+elements are *unfilled*, and the caller stores them. That is deliberate: the caller is the only
+one that knows whether the reference it holds can be transferred or must be retained, and an
+array parameter would make it traverse the fields twice — once for the ownership rule and once
+inside the constructor for the copy. `alloc_menai_set_element`, `alloc_menai_dict_element` and
+the list cells take a single value and borrow that too.
+
+Four consequences to keep in mind when adding a `MAKE_*` or a constructor:
+
+- `alloc_menai_struct` retains the *type descriptor* itself, unlike its fields. The type is not
+  a staged value: every caller passes it borrowed from a register or the constant pool, so the
+  instance has to own its own reference. It is the one thing that constructor does with the
+  values it is given, and it is why `MAKE_STRUCT` clears the field slots only, not slot 0.
+- A path that does not consume the staged reference must drop it itself. `MAKE_SET` releases the
+  element it skips as a duplicate, and `MAKE_DICT`'s replace path releases the element it
+  displaces; the early `goto error` paths in both need nothing, because an untransferred slot
+  still owns its reference and `release(r)` drops exactly what the collection took.
+- A container whose allocation succeeds but whose fill is interrupted must be released by its
+  caller, so every `MAKE_*` fills the fields before it touches `dest` and nothing can fail in
+  between.
+- `OP_APPLY` and `OP_TAIL_APPLY` with a structtype callee are the one place the caller retains
+  first, because `apply_elems` borrows from the argument list's cells. `apply` therefore cannot
+  transfer, and `alloc_menai_struct_from_set_operation` keeps retaining for the same reason: its
+  operands are a live source struct and a value a register may still hold.
+
+Removing the retain and the stale reference per element is a genuine reduction in refcount work
+and in how long a literal's elements stay alive, but it is **below the noise floor** of the
+benchmark corpus: measured over all 142 cases the total moved 0.6% with an A/A control of 0.6%,
+which is indistinguishable. The same is true of filling the fields at the call site instead of
+inside the constructor, which removes one traversal of the field array per construction. Do not
+cite either as a throughput win; the allocation and hashing of the container dominate the
+per-element work.
 
 An accumulating loop only stays in place while its accumulator is a loop-carried variable of
 the loop that performs the write. A helper that survives inlining is called with the collection

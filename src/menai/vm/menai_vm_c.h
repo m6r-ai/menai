@@ -2141,7 +2141,7 @@ menai_string_equal(MenaiString *a, MenaiString *b)
     return memcmp(a->data, b->data, (size_t)la * sizeof(uint32_t)) == 0;
 }
 
-MenaiStruct *alloc_menai_struct(MenaiVMState *vs, MenaiStructType *struct_type, MenaiValue **field_values, ssize_t nfields);
+MenaiStruct *alloc_menai_struct(MenaiVMState *vs, MenaiStructType *struct_type, ssize_t nfields);
 
 MenaiStruct *alloc_menai_struct_from_set_operation(MenaiVMState *vs, MenaiStruct *src, ssize_t field_index, MenaiValue *new_val);
 

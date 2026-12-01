@@ -1032,10 +1032,20 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     goto error;
                 }
 
-                MenaiStruct *instance = alloc_menai_struct(vs, sraw, &regs[callee_base], n_fields);
+                MenaiStruct *instance = alloc_menai_struct(vs, sraw, n_fields);
                 if (instance == NULL) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
+                }
+
+                /*
+                 * The staged arguments are handed to the instance, so the
+                 * outgoing slots are cleared.  The call consumed them and no
+                 * frame is going to be pushed over them.
+                 */
+                for (int i = 0; i < n_fields; i++) {
+                    instance->items[i] = regs[callee_base + i];
+                    regs[callee_base + i] = menai_none();
                 }
 
                 menai_value_release(vs, frame_regs[dest]);
@@ -1171,10 +1181,19 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     goto error;
                 }
 
-                MenaiStruct *retval = alloc_menai_struct(vs, sraw, &frame_regs[local_count], n_fields);
+                MenaiStruct *retval = alloc_menai_struct(vs, sraw, n_fields);
                 if (retval == NULL) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
+                }
+
+                /*
+                 * The staged arguments are handed to the instance.  This frame
+                 * is being replaced, so its outgoing slots die with it.
+                 */
+                for (int i = 0; i < n_fields; i++) {
+                    retval->items[i] = frame_regs[local_count + i];
+                    frame_regs[local_count + i] = menai_none();
                 }
 
                 /* Tail-return the struct: pop frame and deliver to caller. */
@@ -1359,11 +1378,23 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     goto error;
                 }
 
-                MenaiStruct *instance = alloc_menai_struct(vs, sraw_func, apply_elems, n_fields);
+                /*
+                 * apply_elems borrows from the argument list's cells, which go
+                 * on owning what they hold, so the instance needs a reference
+                 * of its own for each field.  This is the one place a struct is
+                 * built from borrowed arguments: everywhere else the caller is
+                 * handing over a staged value.
+                 */
+                MenaiStruct *instance = alloc_menai_struct(vs, sraw_func, n_fields);
                 if (instance == NULL) {
                     vm_err = MENAI_ERR_NOMEM;
                     menai_pool_free(vs, apply_elems);
                     goto error;
+                }
+
+                for (int i = 0; i < n_fields; i++) {
+                    menai_value_retain(apply_elems[i]);
+                    instance->items[i] = apply_elems[i];
                 }
 
                 menai_pool_free(vs, apply_elems);
@@ -1538,11 +1569,20 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     goto error;
                 }
 
-                MenaiStruct *retval = alloc_menai_struct(vs, sraw_func, apply_elems, n_fields);
+                /*
+                 * As in OP_APPLY: apply_elems borrows from the argument list,
+                 * so the instance needs a reference of its own per field.
+                 */
+                MenaiStruct *retval = alloc_menai_struct(vs, sraw_func, n_fields);
                 if (retval == NULL) {
                     vm_err = MENAI_ERR_NOMEM;
                     menai_pool_free(vs, apply_elems);
                     goto error;
+                }
+
+                for (int i = 0; i < n_fields; i++) {
+                    menai_value_retain(apply_elems[i]);
+                    retval->items[i] = apply_elems[i];
                 }
 
                 menai_pool_free(vs, apply_elems);
@@ -6037,9 +6077,17 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
+            /*
+             * The staged element is handed over rather than copied: the outgoing
+             * slot is dead once this instruction has read it, so the vector
+             * takes over its reference and the slot is cleared.  Retaining
+             * instead would leave a reference in the zone that nothing reads
+             * again, costing a retain here and a release when the slot is next
+             * staged into.
+             */
             for (int i = 0; i < n; i++) {
-                menai_value_retain(frame_regs[base + i]);
                 r->inline_data[i] = frame_regs[base + i];
+                frame_regs[base + i] = menai_none();
             }
 
             menai_value_release(vs, frame_regs[dest]);
@@ -8146,8 +8194,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     goto error;
                 }
 
-                menai_value_retain(frame_regs[base + i]);
                 cell->head = frame_regs[base + i];
+                frame_regs[base + i] = menai_none();
                 cell->tail = r;
                 cell->length = r->length + 1;
                 r = cell;
@@ -8197,20 +8245,25 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 }
 
                 if (menai_ht_lookup(&r->ht, elem, h) >= 0) {
-                    /* Duplicate element — keep the first occurrence only. */
+                    /*
+                     * Duplicate element: keep the first occurrence only, and
+                     * drop the reference the outgoing slot held, because no
+                     * collection is going to take it over.
+                     */
+                    frame_regs[base + i] = menai_none();
+                    menai_value_release(vs, elem);
                     continue;
                 }
 
-                menai_value_retain(elem);
                 MenaiSetElement *se = alloc_menai_set_element(vs, elem, h);
                 if (!se) {
-                    menai_value_release(vs, elem);
                     r->length = out;
                     menai_value_release(vs, (MenaiValue *)r);
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
 
+                frame_regs[base + i] = menai_none();
                 r->elements[out] = se;
                 menai_ht_insert(&r->ht, elem, h, out);
                 out++;
@@ -8264,17 +8317,21 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     goto error;
                 }
 
-                menai_value_retain(k);
-                menai_value_retain(v);
                 MenaiDictElement *elem = alloc_menai_dict_element(vs, k, v, h);
                 if (!elem) {
-                    menai_value_release(vs, k);
-                    menai_value_release(vs, v);
                     r->length = out;
                     menai_value_release(vs, (MenaiValue *)r);
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
+
+                /*
+                 * The element owns the two staged references now, so the
+                 * outgoing slots are cleared.  k and v stay valid as C locals
+                 * because the element holds them until it is released.
+                 */
+                frame_regs[base + i * 2] = menai_none();
+                frame_regs[base + i * 2 + 1] = menai_none();
 
                 ssize_t existing = menai_ht_lookup(&r->ht, k, h);
                 if (existing >= 0) {
@@ -8309,14 +8366,24 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
              * src0 = field count.
              * The outgoing zone begins at the frame's local_count: slot 0 holds
              * the MenaiStructType descriptor and slot j + 1 holds field j.
+             *
+             * The field slots are handed over, as in the other MAKE_* opcodes.
+             * Slot 0 is not: the constructor retains the type descriptor
+             * itself, so the reference staged from the constant pool stays
+             * where it is.
              */
             int base = frame->local_count;
             MenaiStructType *struct_type = (MenaiStructType *)frame_regs[base];
             int n_fields = (int)((word >> SRC0_SHIFT) & FIELD_MASK);
-            MenaiStruct *instance = alloc_menai_struct(vs, struct_type, &frame_regs[base + 1], n_fields);
+            MenaiStruct *instance = alloc_menai_struct(vs, struct_type, n_fields);
             if (instance == NULL) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
+            }
+
+            for (int i = 0; i < n_fields; i++) {
+                instance->items[i] = frame_regs[base + 1 + i];
+                frame_regs[base + 1 + i] = menai_none();
             }
 
             menai_value_release(vs, frame_regs[dest]);

@@ -1195,12 +1195,20 @@ slow_struct_to_fast(MenaiVMState *vs, PyObject *src, ConversionContext *ctx)
 
     Py_DECREF(fields);
     /*
-     * alloc_menai_struct retains fast_st and each element of fast_arr
-     * internally, so we release our references afterward.
+     * fast_arr holds a new reference per field, so the instance is filled from
+     * it and that reference is kept; fast_st is only borrowed by the
+     * constructor, which retains its own, so ours is released.
      */
-    MenaiStruct *r = alloc_menai_struct(vs, fast_st, fast_arr, n);
-    for (Py_ssize_t i = 0; i < n; i++) {
-        menai_value_release(vs, fast_arr[i]);
+    MenaiStruct *r = alloc_menai_struct(vs, fast_st, n);
+    if (r) {
+        for (Py_ssize_t i = 0; i < n; i++) {
+            r->items[i] = fast_arr[i];
+        }
+
+    } else {
+        for (Py_ssize_t i = 0; i < n; i++) {
+            menai_value_release(vs, fast_arr[i]);
+        }
     }
 
     menai_pool_free(vs, fast_arr);

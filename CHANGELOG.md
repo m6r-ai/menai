@@ -8,18 +8,18 @@ New features:
   move semantics.
 - Added a new `MOVE` opcode that has move semantics (doesn't change the reference
   count of the source operand).
-- A staged argument is now transferred whenever nothing can read its slot afterwards,
-  rather than only when it is the last use of its definition in the instruction list.
-  A parameter, a free variable and a loop-carried variable each had no definition
-  instruction to be last used, so every argument that passed a function's own state
-  along was copied; 69.5% of the staging instructions the benchmark corpus executes
-  are transfers now, against 46.1% before.
-- A tail call now hands each argument to the callee instead of retaining it, so the
-  callee's parameter is the only reference.  A collection accumulator passed to a tail
-  call can be updated in place instead of being copied on the first update.
-- Returning a value hands it to the caller instead of retaining it, on the same grounds:
-  the frame is being popped, so its slot is dead.  A collection returned from a call
-  arrives with a single reference.
+- A staged argument is transferred whenever nothing can read its slot afterwards, not
+  only when it is the last use of its definition: 69.5% of staging instructions are
+  transfers now, against 46.1%.
+- A tail call hands each argument to the callee instead of retaining it, so a collection
+  accumulator it passes arrives with one reference and stays in place.
+- Returning a value hands it to the caller for the same reason: the frame is popped, so
+  its slot is dead.
+- A collection literal hands its staged elements to the collection instead of retaining
+  them.  `alloc_menai_struct` borrows its fields like the other constructors, so a struct
+  transfers too.  Reference counts only; this does not move wall clock.
+- `alloc_menai_struct` returns the instance with its fields unfilled, like
+  `alloc_menai_vector`, so the caller filling them is not a second traversal.
 - A loop that updates a value it also reads no longer pays a `MOVE` for the
   update.  The scheduler now places a back-edge update after every read of the
   parameter it updates, which is the order the slot allocator needs to write the
