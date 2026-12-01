@@ -8,6 +8,15 @@ New features:
   move semantics.
 - Added a new `MOVE` opcode that has move semantics (doesn't change the reference
   count of the source operand).
+- A staged argument is now transferred whenever nothing can read its slot afterwards,
+  rather than only when it is the last use of its definition in the instruction list.
+  A parameter, a free variable and a loop-carried variable each had no definition
+  instruction to be last used, so every argument that passed a function's own state
+  along was copied; 69.5% of the staging instructions the benchmark corpus executes
+  are transfers now, against 46.1% before.
+- A tail call now hands each argument to the callee instead of retaining it, so the
+  callee's parameter is the only reference.  A collection accumulator passed to a tail
+  call can be updated in place instead of being copied on the first update.
 - A loop that updates a value it also reads no longer pays a `MOVE` for the
   update.  The scheduler now places a back-edge update after every read of the
   parameter it updates, which is the order the slot allocator needs to write the

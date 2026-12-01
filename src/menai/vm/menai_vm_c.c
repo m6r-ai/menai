@@ -1074,10 +1074,31 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                  */
                 menai_value_retain(raw);
 
-                /* Move outgoing args down to base+0..n_args-1 in place. */
+                /*
+                 * Move outgoing args down to base+0..n_args-1 in place.
+                 *
+                 * The outgoing zone dies with the frame this opcode replaces,
+                 * so the argument is transferred rather than copied: the slot
+                 * it came from is cleared and the callee's parameter slot takes
+                 * over its reference.  Retaining instead would leave the
+                 * parameter holding a second reference, and a value with two
+                 * references cannot be updated in place, which is what a
+                 * collection accumulator needs to stay linear.
+                 *
+                 * A function with no locals stages its arguments at slot 0, so
+                 * arg_slot and i name the same slot and the value is already
+                 * where the callee wants it.  Releasing it there would free the
+                 * value about to be stored, so the pair is skipped, exactly as
+                 * the emitter skips a copy whose slots are equal.
+                 */
                 for (int i = 0; i < n_args; i++) {
-                    MenaiValue *v = frame_regs[local_count + i];
-                    menai_value_retain(v);
+                    int arg_slot = local_count + i;
+                    if (arg_slot == i) {
+                        continue;
+                    }
+
+                    MenaiValue *v = frame_regs[arg_slot];
+                    frame_regs[arg_slot] = menai_none();
                     menai_value_release(vs, frame_regs[i]);
                     frame_regs[i] = v;
                 }

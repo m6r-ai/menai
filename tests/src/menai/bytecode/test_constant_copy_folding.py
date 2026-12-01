@@ -372,14 +372,16 @@ class TestStagedOperandFolding:
         Without the fold each element is a LOAD_CONST into a scratch register
         followed by a COPY into the zone, so the function needs a slot for the
         constant.  With it, both constants are LOAD_CONSTs into the zone itself
-        and the only remaining copy stages the non-constant element.
+        and the only remaining staging instruction moves the non-constant
+        element.
         """
         code = _find_lambda(_compile("(lambda (x) (vector x 0 0))"), "<lambda")
         assert code is not None
-        # The one copy stages the non-constant element; the parameter has no
-        # definition, so that staging cannot be a transfer.
-        assert _count_op(code, Opcode.COPY) == 1
-        assert _count_op(code, Opcode.MOVE) == 0
+        # The one staging instruction transfers the non-constant element: it is
+        # a parameter, which has no definition, but the MAKE_VECTOR that reads
+        # it is its last read.
+        assert _count_op(code, Opcode.COPY) == 0
+        assert _count_op(code, Opcode.MOVE) == 1
         # Every constant load writes an outgoing-zone slot, never a local.
         destinations = _load_const_destinations_direct(code)
         assert len(destinations) == 2

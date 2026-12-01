@@ -82,9 +82,7 @@ from menai.vcode.menai_vcode import (
 from menai.vcode.menai_vcode_allocator import (
     SlotMap,
     SlotLiveness,
-    active_definition,
     allocate_slots,
-    definition_lifetimes,
 )
 from menai.vcode.menai_vcode_peephole import peephole
 from menai.vcode.menai_vcode_peephole import coalesce_constants
@@ -159,8 +157,6 @@ class _EmitContext:
     constant_map: dict[tuple, int] = field(default_factory=dict)
     slot_map: SlotMap = field(default_factory=lambda: SlotMap(slots={}, slot_count=0))
     max_outgoing_args: int = 0
-    def_last_use: dict[int, int] = field(default_factory=dict)
-    reg_defs: dict[int, list[int]] = field(default_factory=dict)
     liveness: SlotLiveness | None = None
 
     def slot_of(self, reg: MenaiVCodeReg) -> int:
@@ -171,30 +167,30 @@ class _EmitContext:
         """
         Return True when reading reg at instr_idx into dst_slot consumes it.
 
-        That is: instr_idx is the last use of the definition of reg in force
-        there, so no instruction afterwards can name the register and the value
-        in its slot is unobservable once this instruction has read it.  A copy
-        made at such a point can be a MOVE instead.
+        That is: nothing can observe the value in reg's slot once this
+        instruction has read it, so a copy made at such a point can be a MOVE
+        instead.
 
         A register already in dst_slot is not a transfer: moving a slot onto
         itself would clear the value it had just kept.
+
+        The question is asked of the slot, not of the register's position in the
+        instruction list.  Position answers it wrongly in both directions.  It
+        says no for a parameter, free variable or loop-carried variable, which
+        has no defining instruction in the list to be last used, and the whole
+        frame is dead after a TAIL_CALL however the list continues.  And it says
+        yes where the register's last use in the list sits on a path that does
+        not reach this instruction, which is an ordinary shape once a loop's
+        back-edge copy and a tail call in the same block read the same register.
         """
-        if self.slot_of(reg) == dst_slot:
+        src_slot = self.slot_of(reg)
+        if src_slot == dst_slot:
             return False
 
-        # The positional test is a necessary condition and a cheap one: if
-        # nothing later in the list reads the register then nothing later on a
-        # path can either.  It filters out almost every instruction, and the
-        # walk settles the ones that remain.
-        reg_def = active_definition(self.reg_defs, reg.id, instr_idx)
-        if reg_def is None or self.def_last_use.get(reg_def, reg_def) != instr_idx:
+        if self.liveness is None:
             return False
 
-        # The walk is over slots, not registers: the allocator may have handed
-        # this slot to a later register, and its reads are reads of this value.
-        return self.liveness is not None and self.liveness.is_dead_after(
-            self.slot_of(reg), instr_idx
-        )
+        return self.liveness.is_dead_after(src_slot, instr_idx)
 
     def emit(self, opcode: Opcode, src0: int = 0, src1: int = 0, dest: int = 0, src2: int = 0, tag: int = 0) -> int:
         """Emit an instruction and return its index."""
@@ -414,11 +410,8 @@ class MenaiBytecodeBuilder:
         i = 0
         instrs = func.instrs
 
-        # Liveness over this function's final instruction list decides where a
-        # copy can be a transfer.  It is the allocator's own notion of lifetime,
-        # so a register is only consumed where the allocator has already stopped
-        # counting on it.
-        ctx.def_last_use, ctx.reg_defs = definition_lifetimes(instrs)
+        # Liveness over this function's final instruction list and slot
+        # allocation decides where a copy can be a transfer.
         ctx.liveness = SlotLiveness(list(instrs), ctx.slot_map.slots)
 
         while i < len(instrs):
@@ -992,6 +985,12 @@ def _emit_parallel_copies(
     and rewrites the order, and a transfer there would leave nothing to save.
     Cycles are a self-loop reassigning its params, so nothing is lost.
 
+    A pair is also only a transfer while no pair still to be emitted reads the
+    same source.  `consumes` is a property of the instruction, but the ready
+    path emits in dependency order, so a pair that is not the last in the group
+    can be emitted before another pair that reads the same slot.  Emitting both
+    as transfers would clear the slot the second one reads.
+
     Args:
         copies: (dst_slot, src_slot, consumes) triples to emit as parallel
                 copies.
@@ -1019,6 +1018,9 @@ def _emit_parallel_copies(
         if ready:
             for dst in ready:
                 src, consumes = pending.pop(dst)
+                if consumes and any(s == src for s, _ in pending.values()):
+                    consumes = False
+
                 ctx.emit(Opcode.MOVE if consumes else Opcode.COPY, src, dest=dst)
 
         else:

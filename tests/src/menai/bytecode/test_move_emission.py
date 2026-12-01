@@ -2,10 +2,11 @@
 The emitter chooses MOVE where a staged copy consumes its source.
 
 A staged copy is the copy the emitter inserts to put an operand into the
-outgoing argument zone.  It may be a transfer only when the instruction is the
-last use of the operand's definition, so these tests pin the cases where it is
-not: a register read twice by the same instruction, a register the instruction
-reads itself, and a value that is live across a loop's back edge.
+outgoing argument zone.  It may be a transfer exactly when nothing can read the
+operand's slot once the instruction has read it, so these tests pin the cases
+where something can: a register read twice by the same instruction, a register
+the instruction reads itself, and a value that is live across a loop's back
+edge or still needed after the call.
 """
 
 from menai.bytecode.menai_bytecode import Opcode, unpack_instruction
@@ -47,9 +48,32 @@ class TestStagedCopyIsATransfer:
                   (list-length (apply-f pred mapped)))))))
         """
         code = _compile(src)
-        # The param lst is staged by a copy (a parameter has no definition to be
-        # last used); the closure is staged by a transfer.
-        assert _count_op(code, Opcode.COPY) == 1
+        # Both staged operands are transferred: the closure, and the param lst,
+        # which the first call consumes.
+        assert _count_op(code, Opcode.COPY) == 0
+        assert _count_op(code, Opcode.MOVE) == 2
+
+    def test_dead_parameter_is_transferred(self):
+        """
+        A parameter has no definition instruction, but its slot is still dead
+        after the call that reads it, so staging it is a transfer.
+        """
+        code = _compile("(lambda (apply-f v) (apply-f v))")
+        assert _count_op(code, Opcode.COPY) == 0
+        assert _count_op(code, Opcode.MOVE) == 1
+
+    def test_dead_parameter_at_a_tail_call_is_transferred(self):
+        """
+        The frame a tail call replaces cannot read the parameter again, so the
+        argument handed to it is transferred rather than copied.
+        """
+        src = """
+        (let ((g (lambda (n a) (if (integer=? n 0) a (g (integer- n 1) a)))))
+          (lambda (apply-f v) (g 1 v)))
+        """
+        code = _compile(src)
+        assert _count_op(code, Opcode.TAIL_CALL) == 1
+        assert _count_op(code, Opcode.COPY) == 0
         assert _count_op(code, Opcode.MOVE) == 1
 
 
@@ -102,18 +126,15 @@ class TestStagedCopyStaysACopy:
         assert _count_op_direct(code, Opcode.MOVE) == 0
         assert _count_op_direct(code, Opcode.COPY) == 1
 
-    def test_parameter_is_copied(self):
+    def test_parameter_read_after_the_call_is_copied(self):
         """
-        A parameter has no definition instruction, so its last use cannot be
-        established and its staging copy is always a copy.
+        A parameter the call does not consume must survive it, so staging it
+        for that call is a copy.  The same parameter's last read, staging the
+        list that follows, is a transfer.
         """
-        src = """
-        (let ((f (lambda (n lst) (if (integer=? n 0) lst (f (integer- n 1) lst)))))
-          (lambda (v) (f 3 v)))
-        """
-        code = _compile(src)
+        code = _compile("(lambda (apply-f v) (list (apply-f v) v))")
         assert _count_op(code, Opcode.COPY) == 1
-        assert _count_op(code, Opcode.MOVE) == 0
+        assert _count_op(code, Opcode.MOVE) == 1
 
 
 class TestTransferResultIsCorrect:

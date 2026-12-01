@@ -85,9 +85,10 @@ class TestClosureCopyElimination:
         """
         code = _find_lambda(_compile(src))
         # The closure is arg 0 and should be back-propagated.
-        # face is arg 1 and is a fixed param — its MOVE is unavoidable.
-        # So we expect exactly 1 MOVE (for face), not 2.
-        assert _count_op(code, Opcode.COPY) == 1
+        # face is arg 1 and is a fixed param, so it is staged — but it is dead
+        # after the call, so that staging is a transfer.  One staging, no copy.
+        assert _count_op(code, Opcode.COPY) == 0
+        assert _count_op(code, Opcode.MOVE) == 1
 
     def test_closure_as_call_arg_correct_result(self, menai):
         """Verify the optimised code produces the correct result."""
@@ -121,9 +122,11 @@ class TestClosureCopyElimination:
                     (apply-f face (lambda (s) (integer!=? s center)))))))
         """
         code = _find_lambda(_compile(src))
-        # face is arg 0 (fixed param — MOVE unavoidable).
-        # The closure is arg 1 and should be back-propagated.
-        assert _count_op(code, Opcode.COPY) == 1
+        # face is arg 0 and is a fixed param, so it is staged, by a transfer
+        # because the call consumes it.  The closure is arg 1 and should be
+        # back-propagated.
+        assert _count_op(code, Opcode.COPY) == 0
+        assert _count_op(code, Opcode.MOVE) == 1
 
     def test_barrier_between_def_and_call_keeps_copy(self):
         """When a CALL exists between MAKE_CLOSURE and the consuming CALL,
@@ -149,12 +152,13 @@ class TestClosureCopyElimination:
         # CALL is a barrier, so the closure register stays in local_count and
         # an instruction is needed to stage it.  That instruction is a transfer,
         # because the second CALL is the closure register's last use.  The lst
-        # param has no definition instruction, so its staging is a copy.
+        # param's staging is a transfer too: the call that reads it is its last
+        # read.
         assert _count_op(code, Opcode.MAKE_CLOSURE) == 1
         assert _count_op(code, Opcode.PATCH_CLOSURE) == 1
         assert _count_op(code, Opcode.CALL) == 2
-        assert _count_op(code, Opcode.COPY) == 1
-        assert _count_op(code, Opcode.MOVE) == 1
+        assert _count_op(code, Opcode.COPY) == 0
+        assert _count_op(code, Opcode.MOVE) == 2
 
     def test_letrec_closure_as_call_arg(self):
         """A letrec closure (needs_patching=True) used as a call argument,

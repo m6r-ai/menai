@@ -1084,6 +1084,14 @@ class SlotLiveness:
     the slots that some path can read after instruction i, with the slot taken
     from the allocation, so it is the slot and not the register version of the
     value that it tracks.
+
+    The graph is not sufficient on its own.  It models the re-execution of a
+    block whose start a branch targets as a path that comes back to that start,
+    but a block whose start a *later* instruction jumps back to runs again
+    without any edge being followed, and a value read on its second pass has to
+    be live in to that block.  No edge the graph has leads to it, so `live_out`
+    does not see the read.  `_live_in` makes up the difference, which is why
+    `is_dead_after` takes the instruction and not only the slot.
     """
 
     def __init__(
@@ -1111,7 +1119,46 @@ class SlotLiveness:
 
         instr_idx must read the slot: the answer says what follows it.
         """
-        return slot not in self._live_out[instr_idx]
+        return slot not in self._live_out[instr_idx] and not self._live_in_again(
+            slot, instr_idx
+        )
+
+    def _live_in_again(self, slot: int, instr_idx: int) -> bool:
+        """
+        Return True when instr_idx's own block reads `slot` on a later pass.
+
+        A block that runs again starts from its live-in, so the value has to
+        survive unless something in the block has written the slot by then.
+        Walking backwards from instr_idx is what bounds that: the first write
+        reached is where the previous pass ended, and only the reads before it
+        are re-executed with the value this transfer would clear.
+
+        This is what stops a loop from transferring the source of one of its
+        own back-edge copies.  The copies and the read that consumes them are
+        all in one block, nothing else reads the slot, so nothing is live out
+        of the copies, and only the block's own live-in notices that the value
+        has to survive to the next iteration.
+        """
+        block_id = self._block_of[instr_idx]
+
+        # Only a block that jumps back to its own start repeats without an edge
+        # the graph has, so only there does anything before instr_idx run again.
+        # A block re-entered from a later block is reached by an edge, and
+        # `live_out` already carries both that entry state and the reads it
+        # makes, so answering here would only reject transfers that are safe.
+        if block_id not in self._successors.get(block_id, ()):
+            return False
+
+        block = self._blocks[block_id]
+        position = block.index(instr_idx)
+        for index in reversed(block[:position]):
+            if slot in self._defs[index]:
+                return False
+
+            if slot in self._uses[index]:
+                return True
+
+        return slot in self._live_in(block[0], self._live_out)
 
     def _solve(self, count: int) -> list[set[int]]:
         """

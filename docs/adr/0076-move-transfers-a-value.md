@@ -53,6 +53,23 @@ wrong program rather than a slow one:
 Both were observed as segfaults while this was being built, from a first implementation
 that trusted the positional answer.
 
+**Liveness over the block graph is not enough either, and it fails the same way.**  A block
+whose start is the target of a later jump repeats, and the edge that repeats it is not in the
+graph: `MenaiVCodeJump` to `__entry__` resolves to the function body's first instruction, which
+has no label and therefore no block of its own to point at.  Nothing is live out of that block's
+last instruction, so a walk of the graph sees a body that runs once.  The question has to be
+asked of the block as well: does anything before this instruction read the slot, and is the slot
+live in to the block's start.  This is the shape a self-loop makes — its back-edge copies and
+the read that consumes them are all in one block — which is why getting it wrong destroys a
+loop-carried value on the first iteration rather than at the end.
+
+**The decision must be made once the emission order is known.**  A consecutive run of copies is
+a parallel assignment, emitted in dependency order, so the pair that is last in the instruction
+list can be emitted first.  The liveness fact is still true for every pair, but a transfer of a
+slot that another pair in the same group has not yet read destroys that pair's source.  The
+emitter therefore downgrades a transfer to a copy whenever a pair still to be emitted reads the
+same slot, which is the same rule it applies to repeated operands within one instruction.
+
 **One transfer per instruction.**  Two reads of one register in one instruction's operands,
 as in `(list v v)`, are both staged at that instruction, and only the last of them can be a
 transfer.  The emitter checks the remaining operands directly, because the liveness fact
@@ -99,8 +116,12 @@ the temporaries are dead, which is a bonus rather than a second design.
 
 - A staged argument that is dead afterwards stops holding a reference for the callee's
   lifetime, so a callee that receives a collection can update it in place.  Measured over
-  the benchmark corpus, 18,866,200 of the 38,954,083 copy instructions executed — 48.5% —
-  are transfers.
+  the benchmark corpus, 22,818,356 of the 32,827,310 staging instructions executed — 69.5% —
+  are transfers.  While a parameter, a free variable and a loop-carried variable could never
+  be transferred the figure was 46.1%, and every one of them was a copy.
+- A tail call transfers each argument rather than sharing it: `OP_TAIL_CALL` clears the
+  outgoing slot when it moves the argument down into the callee's parameter slot, so the
+  parameter is the only reference and a tail-called accumulator stays linear.
 - A transferred value is reclaimed as soon as the callee takes it, rather than when the
   staging slot is next overwritten.
 - MOVE is the precondition for the change that would make a method call cheap: a callee's
@@ -109,11 +130,13 @@ the temporaries are dead, which is a bonus rather than a second design.
 
 ### Negative
 
-- Half of the copies still copy, and the reason is structural rather than an oversight: a
-  parameter and a free variable have no defining instruction, so no last use can be
-  established for them, and a value hoisted out of a loop is live across the back edge by
-  definition.  The OO case where the receiver is a parameter of the enclosing function is
-  therefore not reached by this alone.
+- Nearly a third of the staging instructions still copy, and the reason is structural: a value
+  live across a back edge, or read again after the instruction that stages it, cannot be
+  consumed.  A parameter is transferable now, but only where the call that reads it is its last
+  read.
+- The OO case where the receiver is a parameter of the enclosing function still pays the
+  staging instruction, because a parameter's slot is never a destination.  It no longer pays a
+  reference for it.
 - The compiler computes backward liveness per function.  It is linear in instructions and
   block edges and runs once, but it is a new pass cost that did not exist.
 - The peephole's cycle-breaking path emits copies rather than transfers: it rewrites the

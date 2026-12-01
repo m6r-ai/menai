@@ -174,6 +174,27 @@ in the hottest inline function in the VM. Whether a transfer is safe is the emit
 question, answered by `SlotLiveness`; the VM states no condition of its own beyond that.
 See [ADR-0076](../../../docs/adr/0076-move-transfers-a-value.md).
 
+### A tail call hands its arguments over, it does not share them
+
+`OP_TAIL_CALL` moves the outgoing arguments down into the slot range the callee will use, and
+that has to be a move for the same reason `OP_MOVE` is one. The outgoing zone dies with the
+frame being replaced, so retaining an argument leaves the callee's parameter holding a second
+reference to a value nobody else holds, and a value with two references can never be updated
+in place. An accumulator handed to a tail call would then copy on its first update instead of
+staying linear.
+
+Two details follow from the frame being reused rather than built. A function with no locals
+stages its arguments at slot 0, so the outgoing slot and the parameter slot are the same slot
+and the pair is a move onto itself: it must be skipped, because releasing a slot that still
+holds the value about to be stored would free it. And the arguments live *above* the incoming
+parameter range for every function with at least one local, which is why the down-move can
+never read a slot it has already written.
+
+`OP_TAIL_APPLY` cannot do this. It takes its arguments from cons cells that go on owning them
+until the frame is reused, so its arguments arrive with a reference each from the list. The
+duplicate there is real and is not in the same place: it would have to be paid for by donating
+the cells of a uniquely-owned argument list.
+
 An accumulating loop only stays in place while its accumulator is a loop-carried variable of
 the loop that performs the write. A helper that survives inlining is called with the collection
 as an argument, which is staged into the outgoing slot by a `COPY` unless the register is dead
