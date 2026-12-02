@@ -404,7 +404,8 @@ menai_integer_sign(MenaiValue *val)
     return ((MenaiInteger *)val)->big.sign;
 }
 
-static inline void bool_store(MenaiVMState *vs, MenaiValue **regs, int slot, int cond)
+static inline void
+bool_store(MenaiVMState *vs, MenaiValue **regs, int slot, int cond)
 {
     MenaiValue *b = cond ? menai_boolean_true() : menai_boolean_false();
     menai_value_release(vs, regs[slot]);
@@ -422,7 +423,7 @@ static int
 trim_to_ascii_buf(MenaiVMState *vs, MenaiString *s, char *buf, size_t buf_size)
 {
     MenaiString *trimmed = alloc_menai_string_from_trim(vs, s);
-    if (trimmed == NULL) {
+    if (MENAI_UNLIKELY(!trimmed)) {
         return -1;
     }
 
@@ -551,7 +552,7 @@ ensure_reg_capacity(MenaiVMState *vs, size_t needed_regs, Frame *frames, int fra
     }
 
     MenaiValue **new_regs = (MenaiValue **)menai_pool_alloc(vs, new_num_regs * sizeof(MenaiValue *));
-    if (!new_regs) {
+    if (MENAI_UNLIKELY(!new_regs)) {
         return MENAI_ERR_NOMEM;
     }
 
@@ -602,7 +603,7 @@ call_setup(MenaiVMState *vs, Frame *new_frame, MenaiCodeObject *co, MenaiValue *
 
     if (is_variadic) {
         int min_arity = param_count - 1;
-        if (arity < min_arity) {
+        if (MENAI_UNLIKELY(arity < min_arity)) {
             *out_expected = min_arity;
             *out_callee = co->name;
             return MENAI_ERR_ARITY_MISMATCH;
@@ -616,7 +617,7 @@ call_setup(MenaiVMState *vs, Frame *new_frame, MenaiCodeObject *co, MenaiValue *
         for (int k = rest_count - 1; k >= 0; k--) {
             MenaiValue *elem = regs[callee_base + min_arity + k];
             MenaiList *cell = alloc_menai_list(vs);
-            if (!cell) {
+            if (MENAI_UNLIKELY(!cell)) {
                 menai_value_release(vs, (MenaiValue *)rest_list);
                 return MENAI_ERR_NOMEM;
             }
@@ -630,7 +631,7 @@ call_setup(MenaiVMState *vs, Frame *new_frame, MenaiCodeObject *co, MenaiValue *
 
         menai_value_release(vs, regs[callee_base + min_arity]);
         regs[callee_base + min_arity] = (MenaiValue *)rest_list;
-    } else if (arity != param_count) {
+    } else if (MENAI_UNLIKELY(arity != param_count)) {
         *out_expected = param_count;
         *out_callee = co->name;
         return MENAI_ERR_ARITY_MISMATCH;
@@ -730,7 +731,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         if ((++instr_count & (CANCEL_CHECK_INTERVAL - 1)) == 0) {
             instr_count = 0;
 
-            if (vs->_cancel_flag) {
+            if (MENAI_UNLIKELY(vs->_cancel_flag)) {
                 vm_err = MENAI_ERR_CANCELLED;
                 goto error;
             }
@@ -987,7 +988,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int callee_base = frame->base + frame->local_count;
 
             if (IS_MENAI_FUNCTION(raw)) {
-                if (frame_depth >= MAX_FRAME_DEPTH) {
+                if (MENAI_UNLIKELY(frame_depth >= MAX_FRAME_DEPTH)) {
                     vm_err = MENAI_ERR_CALL_DEPTH_EXCEEDED;
                     goto error;
                 }
@@ -997,7 +998,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 size_t needed_regs = (size_t)callee_base + callee_co->local_count + callee_co->outgoing_arg_slots;
                 if (needed_regs > vs->num_regs) {
                     vm_err = ensure_reg_capacity(vs, needed_regs, frames, frame_depth);
-                    if (vm_err < 0) {
+                    if (MENAI_UNLIKELY(vm_err < 0)) {
                         goto error;
                     }
 
@@ -1025,7 +1026,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 /* Struct constructor call */
                 MenaiStructType *sraw = (MenaiStructType *)raw;
                 int n_fields = sraw->nfields;
-                if (arity != (int)n_fields) {
+                if (MENAI_UNLIKELY(arity != (int)n_fields)) {
                     vm_err = MENAI_ERR_STRUCT_ARITY_MISMATCH;
                     vm_arity_expected = (int)n_fields;
                     vm_arity_actual = arity;
@@ -1033,7 +1034,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 }
 
                 MenaiStruct *instance = alloc_menai_struct(vs, sraw, n_fields);
-                if (instance == NULL) {
+                if (MENAI_UNLIKELY(!instance)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -1060,7 +1061,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                  * via the enumtype's name-to-index table and allocate the value.
                  */
                 MenaiEnumType *eraw = (MenaiEnumType *)raw;
-                if (arity != 1) {
+                if (MENAI_UNLIKELY(arity != 1)) {
                     vm_err = MENAI_ERR_ARITY_MISMATCH;
                     vm_arity_expected = 1;
                     vm_arity_actual = arity;
@@ -1076,13 +1077,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 MenaiString *variant_name = ((MenaiSymbol *)arg)->name;
                 ssize_t variant_index = menai_ht_lookup(&eraw->variant_ht, (MenaiValue *)variant_name,
                                                         menai_string_hash(variant_name));
-                if (variant_index < 0) {
+                if (MENAI_UNLIKELY(variant_index < 0)) {
                     vm_err = MENAI_ERR_ENUM_VARIANT_NOT_FOUND;
                     goto error;
                 }
 
                 MenaiEnum *instance = alloc_menai_enum(vs, eraw, (int)variant_index);
-                if (instance == NULL) {
+                if (MENAI_UNLIKELY(!instance)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -1149,7 +1150,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 size_t needed_regs = (size_t)frame->base + callee_co->local_count + callee_co->outgoing_arg_slots;
                 if (needed_regs > vs->num_regs) {
                     vm_err = ensure_reg_capacity(vs, needed_regs, frames, frame_depth);
-                    if (vm_err < 0) {
+                    if (MENAI_UNLIKELY(vm_err < 0)) {
                         menai_value_release(vs, raw);
                         goto error;
                     }
@@ -1174,7 +1175,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             if (IS_MENAI_STRUCTTYPE(raw)) {
                 MenaiStructType *sraw = (MenaiStructType *)raw;
                 int n_fields = sraw->nfields;
-                if (n_args != (int)n_fields) {
+                if (MENAI_UNLIKELY(n_args != (int)n_fields)) {
                     vm_err = MENAI_ERR_STRUCT_ARITY_MISMATCH;
                     vm_arity_expected = (int)n_fields;
                     vm_arity_actual = n_args;
@@ -1182,7 +1183,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 }
 
                 MenaiStruct *retval = alloc_menai_struct(vs, sraw, n_fields);
-                if (retval == NULL) {
+                if (MENAI_UNLIKELY(!retval)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -1221,7 +1222,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                  * variant's dense index and tail-return the value.
                  */
                 MenaiEnumType *eraw = (MenaiEnumType *)raw;
-                if (n_args != 1) {
+                if (MENAI_UNLIKELY(n_args != 1)) {
                     vm_err = MENAI_ERR_ARITY_MISMATCH;
                     vm_arity_expected = 1;
                     vm_arity_actual = n_args;
@@ -1237,13 +1238,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 MenaiString *variant_name = ((MenaiSymbol *)arg)->name;
                 ssize_t variant_index = menai_ht_lookup(&eraw->variant_ht, (MenaiValue *)variant_name,
                                                         menai_string_hash(variant_name));
-                if (variant_index < 0) {
+                if (MENAI_UNLIKELY(variant_index < 0)) {
                     vm_err = MENAI_ERR_ENUM_VARIANT_NOT_FOUND;
                     goto error;
                 }
 
                 MenaiEnum *retval = alloc_menai_enum(vs, eraw, (int)variant_index);
-                if (retval == NULL) {
+                if (MENAI_UNLIKELY(!retval)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -1294,7 +1295,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
              * reporting an error.
              */
             MenaiValue **apply_elems = (MenaiValue **)menai_pool_alloc(vs, (size_t)arity * sizeof(MenaiValue *));
-            if (MENAI_UNLIKELY(apply_elems == NULL)) {
+            if (MENAI_UNLIKELY(!apply_elems)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -1306,7 +1307,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             if (IS_MENAI_FUNCTION(raw_func)) {
-                if (frame_depth >= MAX_FRAME_DEPTH) {
+                if (MENAI_UNLIKELY(frame_depth >= MAX_FRAME_DEPTH)) {
                     vm_err = MENAI_ERR_CALL_DEPTH_EXCEEDED;
                     menai_pool_free(vs, apply_elems);
                     goto error;
@@ -1331,7 +1332,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
                 if (needed_regs > vs->num_regs) {
                     vm_err = ensure_reg_capacity(vs, needed_regs, frames, frame_depth);
-                    if (vm_err < 0) {
+                    if (MENAI_UNLIKELY(vm_err < 0)) {
                         menai_pool_free(vs, apply_elems);
                         goto error;
                     }
@@ -1370,7 +1371,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             if (IS_MENAI_STRUCTTYPE(raw_func)) {
                 MenaiStructType *sraw_func = (MenaiStructType *)raw_func;
                 int n_fields = sraw_func->nfields;
-                if (arity != (int)n_fields) {
+                if (MENAI_UNLIKELY(arity != (int)n_fields)) {
                     vm_err = MENAI_ERR_STRUCT_ARITY_MISMATCH;
                     vm_arity_expected = (int)n_fields;
                     vm_arity_actual = arity;
@@ -1386,7 +1387,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                  * handing over a staged value.
                  */
                 MenaiStruct *instance = alloc_menai_struct(vs, sraw_func, n_fields);
-                if (instance == NULL) {
+                if (MENAI_UNLIKELY(!instance)) {
                     vm_err = MENAI_ERR_NOMEM;
                     menai_pool_free(vs, apply_elems);
                     goto error;
@@ -1409,7 +1410,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                  * element is a quoted variant name (a MenaiSymbol).
                  */
                 MenaiEnumType *eraw_func = (MenaiEnumType *)raw_func;
-                if (arity != 1) {
+                if (MENAI_UNLIKELY(arity != 1)) {
                     vm_err = MENAI_ERR_ARITY_MISMATCH;
                     vm_arity_expected = 1;
                     vm_arity_actual = arity;
@@ -1427,14 +1428,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 MenaiString *variant_name = ((MenaiSymbol *)arg)->name;
                 ssize_t variant_index = menai_ht_lookup(&eraw_func->variant_ht, (MenaiValue *)variant_name,
                                                         menai_string_hash(variant_name));
-                if (variant_index < 0) {
+                if (MENAI_UNLIKELY(variant_index < 0)) {
                     vm_err = MENAI_ERR_ENUM_VARIANT_NOT_FOUND;
                     menai_pool_free(vs, apply_elems);
                     goto error;
                 }
 
                 MenaiEnum *instance = alloc_menai_enum(vs, eraw_func, (int)variant_index);
-                if (instance == NULL) {
+                if (MENAI_UNLIKELY(!instance)) {
                     vm_err = MENAI_ERR_NOMEM;
                     menai_pool_free(vs, apply_elems);
                     goto error;
@@ -1477,7 +1478,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
              * reporting an error.
              */
             MenaiValue **apply_elems = (MenaiValue **)menai_pool_alloc(vs, (size_t)arity * sizeof(MenaiValue *));
-            if (MENAI_UNLIKELY(apply_elems == NULL)) {
+            if (MENAI_UNLIKELY(!apply_elems)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -1509,7 +1510,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
                 if (needed_regs > vs->num_regs) {
                     vm_err = ensure_reg_capacity(vs, needed_regs, frames, frame_depth);
-                    if (vm_err < 0) {
+                    if (MENAI_UNLIKELY(vm_err < 0)) {
                         menai_value_release(vs, raw_func);
                         menai_pool_free(vs, apply_elems);
                         goto error;
@@ -1561,7 +1562,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             if (IS_MENAI_STRUCTTYPE(raw_func)) {
                 MenaiStructType *sraw_func = (MenaiStructType *)raw_func;
                 int n_fields = sraw_func->nfields;
-                if (arity != (int)n_fields) {
+                if (MENAI_UNLIKELY(arity != (int)n_fields)) {
                     vm_err = MENAI_ERR_STRUCT_ARITY_MISMATCH;
                     vm_arity_expected = (int)n_fields;
                     vm_arity_actual = arity;
@@ -1574,7 +1575,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                  * so the instance needs a reference of its own per field.
                  */
                 MenaiStruct *retval = alloc_menai_struct(vs, sraw_func, n_fields);
-                if (retval == NULL) {
+                if (MENAI_UNLIKELY(!retval)) {
                     vm_err = MENAI_ERR_NOMEM;
                     menai_pool_free(vs, apply_elems);
                     goto error;
@@ -1609,7 +1610,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                  * whose single element is a quoted variant name (a MenaiSymbol).
                  */
                 MenaiEnumType *eraw_func = (MenaiEnumType *)raw_func;
-                if (arity != 1) {
+                if (MENAI_UNLIKELY(arity != 1)) {
                     vm_err = MENAI_ERR_ARITY_MISMATCH;
                     vm_arity_expected = 1;
                     vm_arity_actual = arity;
@@ -1627,14 +1628,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 MenaiString *variant_name = ((MenaiSymbol *)arg)->name;
                 ssize_t variant_index = menai_ht_lookup(&eraw_func->variant_ht, (MenaiValue *)variant_name,
                                                         menai_string_hash(variant_name));
-                if (variant_index < 0) {
+                if (MENAI_UNLIKELY(variant_index < 0)) {
                     vm_err = MENAI_ERR_ENUM_VARIANT_NOT_FOUND;
                     menai_pool_free(vs, apply_elems);
                     goto error;
                 }
 
                 MenaiEnum *retval = alloc_menai_enum(vs, eraw_func, (int)variant_index);
-                if (retval == NULL) {
+                if (MENAI_UNLIKELY(!retval)) {
                     vm_err = MENAI_ERR_NOMEM;
                     menai_pool_free(vs, apply_elems);
                     goto error;
@@ -1749,7 +1750,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiFunction *f = (MenaiFunction *)frame_regs[src0];
             int min_a = f->bytecode->is_variadic ? f->bytecode->param_count - 1 : f->bytecode->param_count;
             MenaiValue *r = alloc_menai_integer_from_long(vs, min_a);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -1965,7 +1966,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                  */
                 int64_t sv = menai_fixnum_value(a);
                 MenaiValue *r = alloc_menai_integer_from_long(vs, sv < 0 ? -sv : sv);
-                if (!r) {
+                if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -1983,7 +1984,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2005,7 +2006,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                  */
                 int64_t sv = menai_fixnum_value(a);
                 MenaiValue *r = alloc_menai_integer_from_long(vs, -sv);
-                if (!r) {
+                if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -2023,7 +2024,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2038,7 +2039,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
             if (MENAI_LIKELY(menai_is_fixnum(a))) {
                 MenaiValue *r = alloc_menai_integer_from_long(vs, ~menai_fixnum_value(a));
-                if (!r) {
+                if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -2065,7 +2066,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
             menai_bigint_final(vs, &tmp);
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2089,7 +2090,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                  */
                 int64_t lr = menai_fixnum_value(a) + menai_fixnum_value(b);
                 MenaiValue *r = alloc_menai_integer_from_long(vs, lr);
-                if (!r) {
+                if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -2126,7 +2127,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_bigint_final(vs, &av);
             menai_bigint_final(vs, &bv);
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2149,7 +2150,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                  */
                 int64_t lr = menai_fixnum_value(a) - menai_fixnum_value(b);
                 MenaiValue *r = alloc_menai_integer_from_long(vs, lr);
-                if (!r) {
+                if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -2186,7 +2187,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_bigint_final(vs, &av);
             menai_bigint_final(vs, &bv);
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2207,7 +2208,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 int64_t lr;
                 if (!_menai_mul_overflow(la, lb, &lr)) {
                     MenaiValue *r = alloc_menai_integer_from_long(vs, lr);
-                    if (!r) {
+                    if (MENAI_UNLIKELY(!r)) {
                         vm_err = MENAI_ERR_NOMEM;
                         goto error;
                     }
@@ -2245,7 +2246,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_bigint_final(vs, &av);
             menai_bigint_final(vs, &bv);
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2261,7 +2262,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
             int b_is_zero = menai_integer_is_zero(b);
-            if (b_is_zero) {
+            if (MENAI_UNLIKELY(b_is_zero)) {
                 vm_err = MENAI_ERR_DIVISION_BY_ZERO;
                 goto error;
             }
@@ -2278,7 +2279,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 }
 
                 MenaiValue *r = alloc_menai_integer_from_long(vs, lq);
-                if (!r) {
+                if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -2315,7 +2316,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_bigint_final(vs, &av);
             menai_bigint_final(vs, &bv);
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2331,7 +2332,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
             int b_is_zero = menai_integer_is_zero(b);
-            if (b_is_zero) {
+            if (MENAI_UNLIKELY(b_is_zero)) {
                 vm_err = MENAI_ERR_MODULO_BY_ZERO;
                 goto error;
             }
@@ -2347,7 +2348,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 }
 
                 MenaiValue *r = alloc_menai_integer_from_long(vs, lr);
-                if (!r) {
+                if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -2384,7 +2385,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_bigint_final(vs, &av);
             menai_bigint_final(vs, &bv);
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2399,7 +2400,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             int b_is_neg = menai_integer_sign(b) < 0;
-            if (b_is_neg) {
+            if (MENAI_UNLIKELY(b_is_neg)) {
                 vm_err = MENAI_ERR_NEGATIVE_EXPONENT;
                 goto error;
             }
@@ -2431,7 +2432,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_bigint_final(vs, &av);
             menai_bigint_final(vs, &bv);
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2448,7 +2449,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
             if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b))) {
                 MenaiValue *r = alloc_menai_integer_from_long(vs, menai_fixnum_value(a) | menai_fixnum_value(b));
-                if (!r) {
+                if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -2501,7 +2502,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
             if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b))) {
                 MenaiValue *r = alloc_menai_integer_from_long(vs, menai_fixnum_value(a) & menai_fixnum_value(b));
-                if (!r) {
+                if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -2538,7 +2539,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_bigint_final(vs, &av);
             menai_bigint_final(vs, &bv);
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2555,7 +2556,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
             if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b))) {
                 MenaiValue *r = alloc_menai_integer_from_long(vs, menai_fixnum_value(a) ^ menai_fixnum_value(b));
-                if (!r) {
+                if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -2592,7 +2593,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_bigint_final(vs, &av);
             menai_bigint_final(vs, &bv);
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2613,7 +2614,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            if (shift < 0) {
+            if (MENAI_UNLIKELY(shift < 0)) {
                 vm_err = MENAI_ERR_NEGATIVE_SHIFT;
                 goto error;
             }
@@ -2623,7 +2624,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 if (shift < (int64_t)(sizeof(int64_t) * 8) &&
                         !_menai_shl_overflow(menai_fixnum_value(a), shift, &lr)) {
                     MenaiValue *r = alloc_menai_integer_from_long(vs, lr);
-                    if (!r) {
+                    if (MENAI_UNLIKELY(!r)) {
                         vm_err = MENAI_ERR_NOMEM;
                         goto error;
                     }
@@ -2651,7 +2652,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
             menai_bigint_final(vs, &av);
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2672,7 +2673,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            if (shift < 0) {
+            if (MENAI_UNLIKELY(shift < 0)) {
                 vm_err = MENAI_ERR_NEGATIVE_SHIFT;
                 goto error;
             }
@@ -2694,7 +2695,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 }
 
                 MenaiValue *r = alloc_menai_integer_from_long(vs, lr);
-                if (!r) {
+                if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -2721,7 +2722,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
             menai_bigint_final(vs, &av);
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2836,7 +2837,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 }
 
                 MenaiValue *r = alloc_menai_integer_from_long(vs, (int64_t)ua);
-                if (!r) {
+                if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -2873,7 +2874,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_bigint_final(vs, &av);
             menai_bigint_final(vs, &bv);
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2897,7 +2898,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
                 if (ua == 0 || ub == 0) {
                     MenaiValue *r = alloc_menai_integer_from_long(vs, 0L);
-                    if (!r) {
+                    if (MENAI_UNLIKELY(!r)) {
                         vm_err = MENAI_ERR_NOMEM;
                         goto error;
                     }
@@ -2919,7 +2920,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 uint64_t lcm = (ua / x) * ub;
                 if (lcm <= (uint64_t)INT64_MAX) {
                     MenaiValue *r = alloc_menai_integer_from_long(vs, (int64_t)lcm);
-                    if (!r) {
+                    if (MENAI_UNLIKELY(!r)) {
                         vm_err = MENAI_ERR_NOMEM;
                         goto error;
                     }
@@ -2957,7 +2958,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_bigint_final(vs, &av);
             menai_bigint_final(vs, &bv);
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -2981,7 +2982,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiValue *r = alloc_menai_float(vs, d);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3002,7 +3003,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            if (radix != 2 && radix != 8 && radix != 10 && radix != 16) {
+            if (MENAI_UNLIKELY(radix != 2 && radix != 8 && radix != 10 && radix != 16)) {
                 vm_err = MENAI_ERR_INVALID_RADIX;
                 goto error;
             }
@@ -3016,7 +3017,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
             MenaiString *r = menai_bigint_to_menai_string(vs, &tmp, (int)radix);
             menai_bigint_final(vs, &tmp);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3035,13 +3036,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            if (cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            if (MENAI_UNLIKELY(cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))) {
                 vm_err = MENAI_ERR_INVALID_CODEPOINT;
                 goto error;
             }
 
             MenaiString *r = alloc_menai_string(vs, 1);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3109,7 +3110,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_NEG: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, -menai_float_value(a));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3122,7 +3123,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_ABS: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, fabs(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3137,7 +3138,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             MenaiValue *r = alloc_menai_float(vs, menai_float_value(a) + menai_float_value(b));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3152,7 +3153,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             MenaiValue *r = alloc_menai_float(vs, menai_float_value(a) - menai_float_value(b));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3167,7 +3168,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             MenaiValue *r = alloc_menai_float(vs, menai_float_value(a) * menai_float_value(b));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3182,13 +3183,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             double bv = menai_float_value(b);
-            if (bv == 0.0) {
+            if (MENAI_UNLIKELY(bv == 0.0)) {
                 vm_err = MENAI_ERR_DIVISION_BY_ZERO;
                 goto error;
             }
 
             MenaiValue *r = alloc_menai_float(vs, menai_float_value(a) / bv);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3203,13 +3204,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             double bv = menai_float_value(b);
-            if (bv == 0.0) {
+            if (MENAI_UNLIKELY(bv == 0.0)) {
                 vm_err = MENAI_ERR_DIVISION_BY_ZERO;
                 goto error;
             }
 
             MenaiValue *r = alloc_menai_float(vs, floor(menai_float_value(a) / bv));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3224,13 +3225,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             double bv = menai_float_value(b);
-            if (bv == 0.0) {
+            if (MENAI_UNLIKELY(bv == 0.0)) {
                 vm_err = MENAI_ERR_MODULO_BY_ZERO;
                 goto error;
             }
 
             MenaiValue *r = alloc_menai_float(vs, fmod(menai_float_value(a), bv));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3243,7 +3244,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_EXP: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, exp(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3258,7 +3259,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             MenaiValue *r = alloc_menai_float(vs, pow(menai_float_value(a), menai_float_value(b)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3271,13 +3272,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_LOG: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double v = menai_float_value(a);
-            if (v < 0.0) {
+            if (MENAI_UNLIKELY(v < 0.0)) {
                 vm_err = MENAI_ERR_NEGATIVE_ARGUMENT;
                 goto error;
             }
 
             MenaiValue *r = alloc_menai_float(vs, v == 0.0 ? -INFINITY : log(v));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3290,13 +3291,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_LOG10: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double v = menai_float_value(a);
-            if (v < 0.0) {
+            if (MENAI_UNLIKELY(v < 0.0)) {
                 vm_err = MENAI_ERR_NEGATIVE_ARGUMENT;
                 goto error;
             }
 
             MenaiValue *r = alloc_menai_float(vs, v == 0.0 ? -INFINITY : log10(v));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3309,13 +3310,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_LOG2: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double v = menai_float_value(a);
-            if (v < 0.0) {
+            if (MENAI_UNLIKELY(v < 0.0)) {
                 vm_err = MENAI_ERR_NEGATIVE_ARGUMENT;
                 goto error;
             }
 
             MenaiValue *r = alloc_menai_float(vs, v == 0.0 ? -INFINITY : log2(v));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3331,18 +3332,18 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             double av = menai_float_value(a);
             double bv = menai_float_value(b);
-            if (bv <= 0.0 || bv == 1.0) {
+            if (MENAI_UNLIKELY(bv <= 0.0 || bv == 1.0)) {
                 vm_err = MENAI_ERR_INVALID_LOG_BASE;
                 goto error;
             }
 
-            if (av < 0.0) {
+            if (MENAI_UNLIKELY(av < 0.0)) {
                 vm_err = MENAI_ERR_NEGATIVE_ARGUMENT;
                 goto error;
             }
 
             MenaiValue *r = alloc_menai_float(vs, av == 0.0 ? -INFINITY : log(av) / log(bv));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3355,7 +3356,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_SIN: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, sin(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3368,7 +3369,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_COS: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, cos(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3381,7 +3382,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_TAN: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, tan(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3394,13 +3395,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_SQRT: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double v = menai_float_value(a);
-            if (v < 0.0) {
+            if (MENAI_UNLIKELY(v < 0.0)) {
                 vm_err = MENAI_ERR_NEGATIVE_ARGUMENT;
                 goto error;
             }
 
             MenaiValue *r = alloc_menai_float(vs, sqrt(v));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3413,7 +3414,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_FLOOR: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, floor(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3426,7 +3427,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_CEIL: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, ceil(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3439,7 +3440,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_ROUND: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, round(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3456,7 +3457,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             double av = menai_float_value(a);
             double bv = menai_float_value(b);
             MenaiValue *r = alloc_menai_float(vs, av <= bv ? av : bv);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3473,7 +3474,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             double av = menai_float_value(a);
             double bv = menai_float_value(b);
             MenaiValue *r = alloc_menai_float(vs, av >= bv ? av : bv);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3488,7 +3489,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             MenaiValue *r = alloc_menai_float(vs, atan2(menai_float_value(a), menai_float_value(b)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3501,7 +3502,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_COSH: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, cosh(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3514,7 +3515,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_SINH: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, sinh(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3527,7 +3528,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_TANH: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, tanh(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3540,13 +3541,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_ASIN: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double v = menai_float_value(a);
-            if (v < -1.0 || v > 1.0) {
+            if (MENAI_UNLIKELY(v < -1.0 || v > 1.0)) {
                 vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE;
                 goto error;
             }
 
             MenaiValue *r = alloc_menai_float(vs, asin(v));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3559,13 +3560,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_ACOS: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double v = menai_float_value(a);
-            if (v < -1.0 || v > 1.0) {
+            if (MENAI_UNLIKELY(v < -1.0 || v > 1.0)) {
                 vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE;
                 goto error;
             }
 
             MenaiValue *r = alloc_menai_float(vs, acos(v));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3578,7 +3579,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_ATAN: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, atan(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3593,7 +3594,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             MenaiValue *r = alloc_menai_float(vs, hypot(menai_float_value(a), menai_float_value(b)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3606,7 +3607,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_EXP2: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, exp2(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3619,7 +3620,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_CBRT: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, cbrt(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3632,7 +3633,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_EXPM1: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, expm1(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3645,13 +3646,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_LOG1P: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double v = menai_float_value(a);
-            if (v < -1.0) {
+            if (MENAI_UNLIKELY(v < -1.0)) {
                 vm_err = MENAI_ERR_NEGATIVE_ARGUMENT;
                 goto error;
             }
 
             MenaiValue *r = alloc_menai_float(vs, v == -1.0 ? -INFINITY : log1p(v));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3664,7 +3665,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_TRUNC: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_float(vs, trunc(menai_float_value(a)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3679,7 +3680,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             MenaiValue *r = alloc_menai_float(vs, copysign(menai_float_value(a), menai_float_value(b)));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3713,20 +3714,20 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             double frac = modf(menai_float_value(a), &whole);
 
             MenaiValue *r_frac = alloc_menai_float(vs, frac);
-            if (r_frac == NULL) {
+            if (MENAI_UNLIKELY(!r_frac)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
 
             MenaiValue *r_whole = alloc_menai_float(vs, whole);
-            if (r_whole == NULL) {
+            if (MENAI_UNLIKELY(!r_whole)) {
                 menai_value_release(vs, (MenaiValue *)r_frac);
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
 
             MenaiList *head = alloc_menai_list(vs);
-            if (head == NULL) {
+            if (MENAI_UNLIKELY(!head)) {
                 menai_value_release(vs, (MenaiValue *)r_frac);
                 menai_value_release(vs, (MenaiValue *)r_whole);
                 vm_err = MENAI_ERR_NOMEM;
@@ -3734,7 +3735,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiList *tail = alloc_menai_list(vs);
-            if (tail == NULL) {
+            if (MENAI_UNLIKELY(!tail)) {
                 menai_value_release(vs, (MenaiValue *)head);
                 menai_value_release(vs, (MenaiValue *)r_frac);
                 menai_value_release(vs, (MenaiValue *)r_whole);
@@ -3763,20 +3764,20 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             double mantissa = frexp(menai_float_value(a), &exponent);
 
             MenaiValue *r_mantissa = alloc_menai_float(vs, mantissa);
-            if (r_mantissa == NULL) {
+            if (MENAI_UNLIKELY(!r_mantissa)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
 
             MenaiValue *r_exponent = alloc_menai_integer_from_long(vs, (long)exponent);
-            if (r_exponent == NULL) {
+            if (MENAI_UNLIKELY(!r_exponent)) {
                 menai_value_release(vs, (MenaiValue *)r_mantissa);
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
 
             MenaiList *head = alloc_menai_list(vs);
-            if (head == NULL) {
+            if (MENAI_UNLIKELY(!head)) {
                 menai_value_release(vs, (MenaiValue *)r_mantissa);
                 menai_value_release(vs, (MenaiValue *)r_exponent);
                 vm_err = MENAI_ERR_NOMEM;
@@ -3784,7 +3785,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiList *tail = alloc_menai_list(vs);
-            if (tail == NULL) {
+            if (MENAI_UNLIKELY(!tail)) {
                 menai_value_release(vs, (MenaiValue *)head);
                 menai_value_release(vs, (MenaiValue *)r_mantissa);
                 menai_value_release(vs, (MenaiValue *)r_exponent);
@@ -3830,7 +3831,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             double result = ldexp(menai_float_value(a), exp);
 
             MenaiValue *r = alloc_menai_float(vs, result);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3851,7 +3852,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3864,7 +3865,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_FLOAT_TO_STRING: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiString *r = alloc_menai_string_from_float(vs, menai_float_value(a));
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3881,13 +3882,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
              * Creates a MenaiFunction with capture slots initialised to None,
              * ready for PATCH_CLOSURE to fill in.
              */
-            if (src0 >= (int)frame->nchildren) {
+            if (MENAI_UNLIKELY(src0 >= (int)frame->nchildren)) {
                 vm_err = MENAI_ERR_CLOSURE_INDEX_OUT_OF_RANGE;
                 goto error;
             }
 
             MenaiFunction *func = alloc_menai_function(vs, frame->children[src0]);
-            if (func == NULL) {
+            if (MENAI_UNLIKELY(!func)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3904,7 +3905,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
              */
             MenaiFunction *closure = (MenaiFunction *)frame_regs[src0];
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
-            if (src1 >= closure->ncap) {
+            if (MENAI_UNLIKELY(src1 >= closure->ncap)) {
                 vm_err = MENAI_ERR_CLOSURE_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -3976,7 +3977,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_STRING_LENGTH: {
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_integer_from_ssize_t(vs, a->length);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -3990,7 +3991,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t upcase_len = menai_string_upcase_length(a);
             MenaiString *r = alloc_menai_string(vs, upcase_len);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4004,7 +4005,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_STRING_DOWNCASE: {
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiString *r = alloc_menai_string(vs, a->length);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4018,7 +4019,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_STRING_TRIM: {
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiString *r = alloc_menai_string_from_trim(vs, a);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4031,7 +4032,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_STRING_TRIM_LEFT: {
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiString *r = alloc_menai_string_from_trim_left(vs, a);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4044,7 +4045,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_STRING_TRIM_RIGHT: {
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiString *r = alloc_menai_string_from_trim_right(vs, a);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4078,7 +4079,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
              * observed by a dict or set without retaining the value, so a stale one
              * would survive the mutation.  See ADR-0065.
              */
-            if ((tag & 1) == 0 && dest == src0 && a->owner == NULL && b != a &&
+            if ((tag & 1) == 0 && dest == src0 && !a->owner && b != a &&
                     menai_get_pool_header((void *)a)->ob_refcnt == 1) {
                 if (MENAI_UNLIKELY(menai_string_append_slot(vs, &frame_regs[dest], b->data, b->length) < 0)) {
                     vm_err = MENAI_ERR_NOMEM;
@@ -4089,7 +4090,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiString *r = alloc_menai_string(vs, a->length + b->length);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4146,13 +4147,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             ssize_t slen = a->length;
-            if (idx < 0 || idx >= slen) {
+            if (MENAI_UNLIKELY(idx < 0 || idx >= slen)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
 
             MenaiString *r = alloc_menai_string(vs, 1);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4177,7 +4178,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             ssize_t slen = a->length;
-            if (idx < 0 || idx >= slen) {
+            if (MENAI_UNLIKELY(idx < 0 || idx >= slen)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -4206,7 +4207,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
              * observed by a dict or set without retaining the value, so a stale
              * one would survive the mutation.  See ADR-0073.
              */
-            if ((tag & 1) == 0 && dest == src0 && a->owner == NULL &&
+            if ((tag & 1) == 0 && dest == src0 && !a->owner &&
                     menai_get_pool_header((void *)a)->ob_refcnt == 1) {
                 a->data[idx] = ch->data[0];
                 a->hash = -1;
@@ -4220,7 +4221,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiString *r = alloc_menai_string(vs, slen);
-            if (MENAI_UNLIKELY(r == NULL)) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4253,33 +4254,33 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             ssize_t slen = a->length;
-            if (start < 0) {
+            if (MENAI_UNLIKELY(start < 0)) {
                 vm_err = MENAI_ERR_NEGATIVE_SLICE_INDEX;
                 goto error;
             }
 
-            if (end < 0) {
+            if (MENAI_UNLIKELY(end < 0)) {
                 vm_err = MENAI_ERR_NEGATIVE_SLICE_INDEX;
                 goto error;
             }
 
-            if (start > slen) {
+            if (MENAI_UNLIKELY(start > slen)) {
                 vm_err = MENAI_ERR_SLICE_START_OUT_OF_RANGE;
                 goto error;
             }
 
-            if (end > slen) {
+            if (MENAI_UNLIKELY(end > slen)) {
                 vm_err = MENAI_ERR_SLICE_END_OUT_OF_RANGE;
                 goto error;
             }
 
-            if (start > end) {
+            if (MENAI_UNLIKELY(start > end)) {
                 vm_err = MENAI_ERR_SLICE_START_AFTER_END;
                 goto error;
             }
 
             MenaiString *r = alloc_menai_string_from_slice(vs, a, start, end);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4296,7 +4297,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src2 = (int)(word & FIELD_MASK);
             MenaiString *c = (MenaiString *)operand(constants_items, frame_regs, src2, tag & 4);
             MenaiString *r = alloc_menai_string_from_replace(vs, a, b, c);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4319,7 +4320,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiValue *r = alloc_menai_integer_from_ssize_t(vs, idx);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4430,7 +4431,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiValue *r = alloc_menai_integer_from_ssize_t(vs, found);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4443,13 +4444,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_STRING_TO_INTEGER_CODEPOINT: {
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t slen = a->length;
-            if (slen != 1) {
+            if (MENAI_UNLIKELY(slen != 1)) {
                 vm_err = MENAI_ERR_NOT_SINGLE_CHAR_STRING;
                 goto error;
             }
 
             MenaiValue *r = alloc_menai_integer_from_long(vs, (long)a->data[0]);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4470,14 +4471,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            if (radix != 2 && radix != 8 && radix != 10 && radix != 16) {
+            if (MENAI_UNLIKELY(radix != 2 && radix != 8 && radix != 10 && radix != 16)) {
                 vm_err = MENAI_ERR_INVALID_RADIX;
                 goto error;
             }
 
             char buf[64];
             int ok = trim_to_ascii_buf(vs, a, buf, sizeof(buf));
-            if (ok < 0) {
+            if (MENAI_UNLIKELY(ok < 0)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4499,7 +4500,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, sti_tmp);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4514,7 +4515,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
             char buf[64];
             int ok = trim_to_ascii_buf(vs, a, buf, sizeof(buf));
-            if (ok < 0) {
+            if (MENAI_UNLIKELY(ok < 0)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4535,7 +4536,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiValue *r = alloc_menai_float(vs, dv);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4560,14 +4561,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 menai_value_retain((MenaiValue *)r_stl);
                 for (ssize_t i = alen - 1; i >= 0; i--) {
                     MenaiString *r = alloc_menai_string(vs, 1);
-                    if (!r) {
+                    if (MENAI_UNLIKELY(!r)) {
                         menai_value_release(vs, (MenaiValue *)r_stl);
                         vm_err = MENAI_ERR_NOMEM;
                         goto error;
                     }
                     r->data[0] = adata[i];
                     MenaiList *cell = alloc_menai_list(vs);
-                    if (!cell) {
+                    if (MENAI_UNLIKELY(!cell)) {
                         menai_value_release(vs, (MenaiValue *)r);
                         menai_value_release(vs, (MenaiValue *)r_stl);
                         vm_err = MENAI_ERR_NOMEM;
@@ -4595,7 +4596,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 if (match || i == alen) {
                     ssize_t seg_len = i - seg_start;
                     MenaiString *p = alloc_menai_string(vs, seg_len);
-                    if (!p) {
+                    if (MENAI_UNLIKELY(!p)) {
                         menai_value_release(vs, (MenaiValue *)r_parts);
                         vm_err = MENAI_ERR_NOMEM;
                         goto error;
@@ -4603,7 +4604,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
                     memcpy(p->data, adata + seg_start, seg_len * sizeof(uint32_t));
                     MenaiList *cell = alloc_menai_list(vs);
-                    if (!cell) {
+                    if (MENAI_UNLIKELY(!cell)) {
                         menai_value_release(vs, (MenaiValue *)p);
                         menai_value_release(vs, (MenaiValue *)r_parts);
                         vm_err = MENAI_ERR_NOMEM;
@@ -4631,7 +4632,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiList *cur = r_parts;
             while (cur->head) {
                 MenaiList *cell = alloc_menai_list(vs);
-                if (!cell) {
+                if (MENAI_UNLIKELY(!cell)) {
                     menai_value_release(vs, (MenaiValue *)result);
                     menai_value_release(vs, (MenaiValue *)r_parts);
                     vm_err = MENAI_ERR_NOMEM;
@@ -4677,7 +4678,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_BYTES_LENGTH: {
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_integer_from_ssize_t(vs, a->length);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4698,13 +4699,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             ssize_t blen = b->length;
-            if (offset < 0 || offset >= blen) {
+            if (MENAI_UNLIKELY(offset < 0 || offset >= blen)) {
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS;
                 goto error;
             }
 
             MenaiValue *r = alloc_menai_integer_from_long(vs, (long)b->data[offset]);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4724,7 +4725,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            if (val < 0 || val > 255) {
+            if (MENAI_UNLIKELY(val < 0 || val > 255)) {
                 vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE;
                 goto error;
             }
@@ -4743,7 +4744,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
              * observed by a dict or set without retaining the value, so a stale
              * one would survive a mutation.  See ADR-0064.
              */
-            if ((tag & 1) == 0 && dest == src0 && b->owner == NULL &&
+            if ((tag & 1) == 0 && dest == src0 && !b->owner &&
                     menai_get_pool_header((void *)b)->ob_refcnt == 1) {
                 if (MENAI_UNLIKELY(menai_bytes_append_slot(vs, &frame_regs[dest], &byte, 1) < 0)) {
                     vm_err = MENAI_ERR_NOMEM;
@@ -4754,7 +4755,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiBytes *r = alloc_menai_bytes_from_append_u8(vs, b, (uint8_t)val);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4768,7 +4769,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiList *lst = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t n = lst->length;
             MenaiBytes *mb = alloc_menai_bytes(vs, n);
-            if (mb == NULL) {
+            if (MENAI_UNLIKELY(!mb)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4790,7 +4791,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     goto error;
                 }
 
-                if (val < 0 || val > 255) {
+                if (MENAI_UNLIKELY(val < 0 || val > 255)) {
                     vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE;
                     menai_value_release(vs, (MenaiValue *)mb);
                     goto error;
@@ -4826,33 +4827,33 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            if (start < 0) {
+            if (MENAI_UNLIKELY(start < 0)) {
                 vm_err = MENAI_ERR_NEGATIVE_SLICE_INDEX;
                 goto error;
             }
 
-            if (end < 0) {
+            if (MENAI_UNLIKELY(end < 0)) {
                 vm_err = MENAI_ERR_NEGATIVE_SLICE_INDEX;
                 goto error;
             }
 
-            if (start > blen) {
+            if (MENAI_UNLIKELY(start > blen)) {
                 vm_err = MENAI_ERR_SLICE_START_OUT_OF_RANGE;
                 goto error;
             }
 
-            if (end > blen) {
+            if (MENAI_UNLIKELY(end > blen)) {
                 vm_err = MENAI_ERR_SLICE_END_OUT_OF_RANGE;
                 goto error;
             }
 
-            if (start > end) {
+            if (MENAI_UNLIKELY(start > end)) {
                 vm_err = MENAI_ERR_SLICE_START_AFTER_END;
                 goto error;
             }
 
             MenaiBytes *r = alloc_menai_bytes_from_slice(vs, b, start, end);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4883,7 +4884,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiBytes *mb = alloc_menai_bytes(vs, nbytes);
-            if (mb == NULL) {
+            if (MENAI_UNLIKELY(!mb)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4926,19 +4927,19 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 if (c < 0x80) {
                     i += 1;
                 } else if ((c & 0xE0) == 0xC0) {
-                    if (i + 2 > nbytes || (data[i+1] & 0xC0) != 0x80) {
+                    if (MENAI_UNLIKELY(i + 2 > nbytes || (data[i+1] & 0xC0) != 0x80)) {
                         vm_err = MENAI_ERR_INVALID_UTF8;
                         goto error;
                     }
                     i += 2;
                 } else if ((c & 0xF0) == 0xE0) {
-                    if (i + 3 > nbytes || (data[i+1] & 0xC0) != 0x80 || (data[i+2] & 0xC0) != 0x80) {
+                    if (MENAI_UNLIKELY(i + 3 > nbytes || (data[i+1] & 0xC0) != 0x80 || (data[i+2] & 0xC0) != 0x80)) {
                         vm_err = MENAI_ERR_INVALID_UTF8;
                         goto error;
                     }
                     i += 3;
                 } else if ((c & 0xF8) == 0xF0) {
-                    if (i + 4 > nbytes || (data[i+1] & 0xC0) != 0x80 || (data[i+2] & 0xC0) != 0x80 || (data[i+3] & 0xC0) != 0x80) {
+                    if (MENAI_UNLIKELY(i + 4 > nbytes || (data[i+1] & 0xC0) != 0x80 || (data[i+2] & 0xC0) != 0x80 || (data[i+3] & 0xC0) != 0x80)) {
                         vm_err = MENAI_ERR_INVALID_UTF8;
                         goto error;
                     }
@@ -4951,7 +4952,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             uint32_t *cp_buf = (uint32_t *)menai_pool_alloc(vs, (size_t)ncp * sizeof(uint32_t));
-            if (!cp_buf) {
+            if (MENAI_UNLIKELY(!cp_buf)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -4976,7 +4977,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiString *result = alloc_menai_string(vs, ncp);
-            if (result == NULL) {
+            if (MENAI_UNLIKELY(!result)) {
                 menai_pool_free(vs, cp_buf);
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -4997,14 +4998,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             const uint8_t *data = b->data;
             for (ssize_t i = nbytes - 1; i >= 0; i--) {
                 MenaiValue *ival = (MenaiValue *)alloc_menai_integer_from_long(vs, (long)data[i]);
-                if (ival == NULL) {
+                if (MENAI_UNLIKELY(!ival)) {
                     menai_value_release(vs, (MenaiValue *)result);
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
 
                 MenaiList *cell = alloc_menai_list(vs);
-                if (!cell) {
+                if (MENAI_UNLIKELY(!cell)) {
                     menai_value_release(vs, ival);
                     menai_value_release(vs, (MenaiValue *)result);
                     vm_err = MENAI_ERR_NOMEM;
@@ -5028,7 +5029,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             const uint8_t *data = b->data;
 
             uint32_t *cp_buf = (uint32_t *)menai_pool_alloc(vs, (size_t)(nbytes * 2) * sizeof(uint32_t));
-            if (!cp_buf) {
+            if (MENAI_UNLIKELY(!cp_buf)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -5044,7 +5045,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiString *result = alloc_menai_string(vs, nbytes * 2);
-            if (result == NULL) {
+            if (MENAI_UNLIKELY(!result)) {
                 menai_pool_free(vs, cp_buf);
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -5062,14 +5063,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             ssize_t slen = s->length;
             const uint32_t *cp = s->data;
 
-            if (slen % 2 != 0) {
+            if (MENAI_UNLIKELY(slen % 2 != 0)) {
                 vm_err = MENAI_ERR_HEX_EVEN_LENGTH;
                 goto error;
             }
 
             ssize_t nbytes = slen / 2;
             MenaiBytes *mb = alloc_menai_bytes(vs, nbytes);
-            if (mb == NULL) {
+            if (MENAI_UNLIKELY(!mb)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -5096,7 +5097,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     lo_val = lo - 'A' + 10;
                 }
 
-                if (hi_val < 0 || lo_val < 0) {
+                if (MENAI_UNLIKELY(hi_val < 0 || lo_val < 0)) {
                     vm_err = MENAI_ERR_INVALID_HEX_CHAR;
                     menai_value_release(vs, (MenaiValue *)mb);
                     goto error;
@@ -5115,7 +5116,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             uint8_t digest[32];
             menai_sha2_256(b->data, (size_t)b->length, digest);
             MenaiBytes *r = alloc_menai_bytes_from_raw(vs, digest, 32);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -5130,7 +5131,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             uint8_t digest[64];
             menai_sha2_512(b->data, (size_t)b->length, digest);
             MenaiBytes *r = alloc_menai_bytes_from_raw(vs, digest, 64);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -5145,7 +5146,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             uint8_t digest[32];
             menai_sha2_512_256(b->data, (size_t)b->length, digest);
             MenaiBytes *r = alloc_menai_bytes_from_raw(vs, digest, 32);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -5160,7 +5161,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             uint8_t digest[32];
             menai_sha3_256(b->data, (size_t)b->length, digest);
             MenaiBytes *r = alloc_menai_bytes_from_raw(vs, digest, 32);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -5174,7 +5175,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             uint32_t crc = menai_crc32(b->data, (size_t)b->length);
             MenaiValue *r = alloc_menai_integer_from_long_long(vs, (long long)crc);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -5189,7 +5190,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
             MenaiBytes *r = alloc_menai_bytes_from_concat(vs, a, b);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -5239,7 +5240,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiValue *r = alloc_menai_integer_from_ssize_t(vs, found);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -5260,7 +5261,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            if (target < 0 || target > 255) {
+            if (MENAI_UNLIKELY(target < 0 || target > 255)) {
                 vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE;
                 goto error;
             }
@@ -5283,7 +5284,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiValue *r = alloc_menai_integer_from_ssize_t(vs, found);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -5336,14 +5337,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             ssize_t blen = b->length;
-            if (offset < 0 || offset >= blen) {
+            if (MENAI_UNLIKELY(offset < 0 || offset >= blen)) {
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS;
                 goto error;
             }
 
             int8_t val = (int8_t)b->data[offset];
             MenaiValue *r = alloc_menai_integer_from_long(vs, (long)val);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -5368,7 +5369,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             } \
 \
             ssize_t blen = b->length; \
-            if (offset < 0 || offset + (width) > blen) { \
+            if (MENAI_UNLIKELY(offset < 0 || offset + (width) > blen)) { \
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS; \
                 goto error; \
             } \
@@ -5393,7 +5394,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 } \
 \
                 MenaiValue *r = alloc_menai_integer_from_long_long(vs, sval); \
-                if (r == NULL) { \
+                if (MENAI_UNLIKELY(!r)) { \
                     vm_err = MENAI_ERR_NOMEM; \
                     goto error; \
                 } \
@@ -5412,7 +5413,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     } \
 \
                     MenaiValue *r = alloc_menai_integer_from_bigint(vs, big); \
-                    if (r == NULL) { \
+                    if (MENAI_UNLIKELY(!r)) { \
                         vm_err = MENAI_ERR_NOMEM; \
                         goto error; \
                     } \
@@ -5421,7 +5422,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     frame_regs[dest] = (MenaiValue *)r; \
                 } else { \
                     MenaiValue *r = alloc_menai_integer_from_long_long(vs, (long long)uval); \
-                    if (r == NULL) { \
+                    if (MENAI_UNLIKELY(!r)) { \
                         vm_err = MENAI_ERR_NOMEM; \
                         goto error; \
                     } \
@@ -5470,7 +5471,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             } \
 \
             ssize_t blen = b->length; \
-            if (offset < 0 || offset + (width) > blen) { \
+            if (MENAI_UNLIKELY(offset < 0 || offset + (width) > blen)) { \
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS; \
                 goto error; \
             } \
@@ -5481,7 +5482,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             ctype fval; \
             memcpy(&fval, &bits, sizeof(ctype)); \
             MenaiValue *r = alloc_menai_float(vs, (double)fval); \
-            if (r == NULL) { \
+            if (MENAI_UNLIKELY(!r)) { \
                 vm_err = MENAI_ERR_NOMEM; \
                 goto error; \
             } \
@@ -5518,7 +5519,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 \
                 if ((width) < (int)sizeof(long long)) { \
                    long long max_val = (long long)((1ULL << ((width) * 8 - 1)) - 1); \
-                   if (val < -max_val - 1 || val > max_val) { \
+                   if (MENAI_UNLIKELY(val < -max_val - 1 || val > max_val)) { \
                        vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE; \
                        goto error; \
                    } \
@@ -5526,7 +5527,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 unsigned long long uval = (unsigned long long)val; \
                 uint8_t enc[8]; \
                 menai_bytes_encode_u64(enc, uval, (width), le); \
-                if ((tag & 1) == 0 && dest == src0 && b->owner == NULL && \
+                if ((tag & 1) == 0 && dest == src0 && !b->owner && \
                         menai_get_pool_header((void *)b)->ob_refcnt == 1) { \
                     if (MENAI_UNLIKELY(menai_bytes_append_slot(vs, &frame_regs[dest], enc, (width)) < 0)) { \
                         vm_err = MENAI_ERR_NOMEM; \
@@ -5535,7 +5536,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     break; \
                 } \
                 MenaiBytes *r = alloc_menai_bytes_from_append_multi(vs, b, uval, (width), le); \
-                if (r == NULL) { \
+                if (MENAI_UNLIKELY(!r)) { \
                     vm_err = MENAI_ERR_NOMEM; \
                     goto error; \
                 } \
@@ -5544,19 +5545,19 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 frame_regs[dest] = (MenaiValue *)r; \
             } else { \
                 uint64_t uval_ull; \
-                if (menai_integer_to_uint64(v, &uval_ull) < 0) { \
+                if (MENAI_UNLIKELY(menai_integer_to_uint64(v, &uval_ull) < 0)) { \
                     vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE; \
                     goto error; \
                 } \
 \
-                if ((width) < (int)sizeof(uint64_t) && uval_ull > (~0ULL >> (64 - (width) * 8))) { \
+                if (MENAI_UNLIKELY((width) < (int)sizeof(uint64_t) && uval_ull > (~0ULL >> (64 - (width) * 8)))) { \
                     vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE; \
                     goto error; \
                 } \
 \
                 uint8_t enc[8]; \
                 menai_bytes_encode_u64(enc, uval_ull, (width), le); \
-                if ((tag & 1) == 0 && dest == src0 && b->owner == NULL && \
+                if ((tag & 1) == 0 && dest == src0 && !b->owner && \
                         menai_get_pool_header((void *)b)->ob_refcnt == 1) { \
                     if (MENAI_UNLIKELY(menai_bytes_append_slot(vs, &frame_regs[dest], enc, (width)) < 0)) { \
                         vm_err = MENAI_ERR_NOMEM; \
@@ -5565,7 +5566,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     break; \
                 } \
                 MenaiBytes *r = alloc_menai_bytes_from_append_multi(vs, b, uval_ull, (width), le); \
-                if (r == NULL) { \
+                if (MENAI_UNLIKELY(!r)) { \
                     vm_err = MENAI_ERR_NOMEM; \
                     goto error; \
                 } \
@@ -5611,7 +5612,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             memcpy(&bits, &fval, sizeof(ctype)); \
 \
             MenaiBytes *r = alloc_menai_bytes_from_append_multi(vs, b, (unsigned long long)bits, (width), le); \
-            if (r == NULL) { \
+            if (MENAI_UNLIKELY(!r)) { \
                 vm_err = MENAI_ERR_NOMEM; \
                 goto error; \
             } \
@@ -5647,7 +5648,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             } \
 \
             ssize_t blen = b->length; \
-            if (offset < 0 || offset + (width) > blen) { \
+            if (MENAI_UNLIKELY(offset < 0 || offset + (width) > blen)) { \
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS; \
                 goto error; \
             } \
@@ -5655,21 +5656,21 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             uint64_t uval_ull; \
             if (is_signed) { \
                 long long val; \
-                if (menai_integer_to_long_long(v, &val) < 0) { \
+                if (MENAI_UNLIKELY(menai_integer_to_long_long(v, &val) < 0)) { \
                     vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE; \
                     goto error; \
                 } \
 \
                 if ((width) < (int)sizeof(long long)) { \
                     long long max_val = (long long)((1ULL << ((width) * 8 - 1)) - 1); \
-                    if (val < -max_val - 1 || val > max_val) { \
+                    if (MENAI_UNLIKELY(val < -max_val - 1 || val > max_val)) { \
                         vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE; \
                         goto error; \
                     } \
                 } \
                 uval_ull = (uint64_t)val; \
             } else { \
-                if (menai_integer_to_uint64(v, &uval_ull) < 0) { \
+                if (MENAI_UNLIKELY(menai_integer_to_uint64(v, &uval_ull) < 0)) { \
                     vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE; \
                     goto error; \
                 } \
@@ -5680,14 +5681,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     goto error; \
                 } \
             } \
-            if ((tag & 1) == 0 && dest == src0 && b->owner == NULL && \
+            if ((tag & 1) == 0 && dest == src0 && !b->owner && \
                     menai_get_pool_header((void *)b)->ob_refcnt == 1) { \
                 menai_bytes_encode_u64(b->inline_data + offset, uval_ull, (width), le); \
                 b->hash = -1; \
                 break; \
             } \
             MenaiBytes *r = alloc_menai_bytes_from_write_multi(vs, b, offset, uval_ull, (width), le); \
-            if (r == NULL) { \
+            if (MENAI_UNLIKELY(!r)) { \
                 vm_err = MENAI_ERR_NOMEM; \
                 goto error; \
             } \
@@ -5737,7 +5738,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             } \
 \
             ssize_t blen = b->length; \
-            if (offset < 0 || offset + (width) > blen) { \
+            if (MENAI_UNLIKELY(offset < 0 || offset + (width) > blen)) { \
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS; \
                 goto error; \
             } \
@@ -5746,14 +5747,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             uint_bits_t bits = 0; \
             memcpy(&bits, &fval, sizeof(ctype)); \
 \
-            if ((tag & 1) == 0 && dest == src0 && b->owner == NULL && \
+            if ((tag & 1) == 0 && dest == src0 && !b->owner && \
                     menai_get_pool_header((void *)b)->ob_refcnt == 1) { \
                 menai_bytes_encode_u64(b->inline_data + offset, (unsigned long long)bits, (width), le); \
                 b->hash = -1; \
                 break; \
             } \
             MenaiBytes *r = alloc_menai_bytes_from_write_multi(vs, b, offset, (unsigned long long)bits, (width), le); \
-            if (r == NULL) { \
+            if (MENAI_UNLIKELY(!r)) { \
                 vm_err = MENAI_ERR_NOMEM; \
                 goto error; \
             } \
@@ -5784,7 +5785,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             ssize_t blen = b->length;
-            if (offset < 0 || offset >= blen) {
+            if (MENAI_UNLIKELY(offset < 0 || offset >= blen)) {
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS;
                 goto error;
             }
@@ -5795,7 +5796,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             ssize_t pos = offset;
             int byte;
             do {
-                if (pos >= blen) {
+                if (MENAI_UNLIKELY(pos >= blen)) {
                     vm_err = MENAI_ERR_TRUNCATED_LEB128;
                     goto error;
                 }
@@ -5816,27 +5817,27 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     goto error;
                 }
                 val_result = alloc_menai_integer_from_bigint(vs, big);
-                if (val_result == NULL) {
+                if (MENAI_UNLIKELY(!val_result)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
             } else {
                 val_result = alloc_menai_integer_from_long_long(vs, (long long)result);
-                if (val_result == NULL) {
+                if (MENAI_UNLIKELY(!val_result)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
             }
 
             MenaiValue *next_off = alloc_menai_integer_from_ssize_t(vs, pos);
-            if (next_off == NULL) {
+            if (MENAI_UNLIKELY(!next_off)) {
                 menai_value_release(vs, (MenaiValue *)val_result);
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
 
             MenaiList *inner = alloc_menai_list(vs);
-            if (!inner) {
+            if (MENAI_UNLIKELY(!inner)) {
                 menai_value_release(vs, (MenaiValue *)val_result);
                 menai_value_release(vs, (MenaiValue *)next_off);
                 vm_err = MENAI_ERR_NOMEM;
@@ -5849,7 +5850,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             inner->length = 1;
 
             MenaiList *lst = alloc_menai_list(vs);
-            if (!lst) {
+            if (MENAI_UNLIKELY(!lst)) {
                 menai_value_release(vs, (MenaiValue *)inner);
                 menai_value_release(vs, (MenaiValue *)val_result);
                 vm_err = MENAI_ERR_NOMEM;
@@ -5887,7 +5888,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 buf[i] |= 0x80;
             }
 
-            if ((tag & 1) == 0 && dest == src0 && b->owner == NULL &&
+            if ((tag & 1) == 0 && dest == src0 && !b->owner &&
                     menai_get_pool_header((void *)b)->ob_refcnt == 1) {
                 if (MENAI_UNLIKELY(menai_bytes_append_slot(vs, &frame_regs[dest], buf, nbytes) < 0)) {
                     vm_err = MENAI_ERR_NOMEM;
@@ -5902,7 +5903,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             for (int i = 0; i < nbytes; i++) {
                 MenaiBytes *next = alloc_menai_bytes_from_append_u8(vs, result, buf[i]);
                 menai_value_release(vs, (MenaiValue *)result);
-                if (next == NULL) {
+                if (MENAI_UNLIKELY(!next)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -5929,7 +5930,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             ssize_t blen = b->length;
-            if (offset < 0 || offset >= blen) {
+            if (MENAI_UNLIKELY(offset < 0 || offset >= blen)) {
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS;
                 goto error;
             }
@@ -5940,7 +5941,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             ssize_t pos = offset;
             int byte;
             do {
-                if (pos >= blen) {
+                if (MENAI_UNLIKELY(pos >= blen)) {
                     vm_err = MENAI_ERR_TRUNCATED_LEB128;
                     goto error;
                 }
@@ -5957,20 +5958,20 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiValue *val_result = alloc_menai_integer_from_long_long(vs, result);
-            if (val_result == NULL) {
+            if (MENAI_UNLIKELY(!val_result)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
 
             MenaiValue *next_off = alloc_menai_integer_from_ssize_t(vs, pos);
-            if (next_off == NULL) {
+            if (MENAI_UNLIKELY(!next_off)) {
                 menai_value_release(vs, (MenaiValue *)val_result);
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
 
             MenaiList *inner = alloc_menai_list(vs);
-            if (!inner) {
+            if (MENAI_UNLIKELY(!inner)) {
                 menai_value_release(vs, (MenaiValue *)val_result);
                 menai_value_release(vs, (MenaiValue *)next_off);
                 vm_err = MENAI_ERR_NOMEM;
@@ -5983,7 +5984,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             inner->length = 1;
 
             MenaiList *lst = alloc_menai_list(vs);
-            if (!lst) {
+            if (MENAI_UNLIKELY(!lst)) {
                 menai_value_release(vs, (MenaiValue *)inner);
                 menai_value_release(vs, (MenaiValue *)val_result);
                 vm_err = MENAI_ERR_NOMEM;
@@ -6026,7 +6027,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 buf[nbytes++] = byte;
             }
 
-            if ((tag & 1) == 0 && dest == src0 && b->owner == NULL &&
+            if ((tag & 1) == 0 && dest == src0 && !b->owner &&
                     menai_get_pool_header((void *)b)->ob_refcnt == 1) {
                 if (MENAI_UNLIKELY(menai_bytes_append_slot(vs, &frame_regs[dest], buf, nbytes) < 0)) {
                     vm_err = MENAI_ERR_NOMEM;
@@ -6041,7 +6042,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             for (int i = 0; i < nbytes; i++) {
                 MenaiBytes *next = alloc_menai_bytes_from_append_u8(vs, result, buf[i]);
                 menai_value_release(vs, (MenaiValue *)result);
-                if (next == NULL) {
+                if (MENAI_UNLIKELY(!next)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -6072,7 +6073,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int n = (int)((word >> SRC0_SHIFT) & FIELD_MASK);
             int base = frame->local_count;
             MenaiVector *r = alloc_menai_vector(vs, n);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -6119,7 +6120,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_VECTOR_LENGTH: {
             MenaiVector *a = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_integer_from_ssize_t(vs, a->length);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -6140,7 +6141,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             ssize_t vlen = v->length;
-            if (idx < 0 || idx >= vlen) {
+            if (MENAI_UNLIKELY(idx < 0 || idx >= vlen)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -6165,7 +6166,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             ssize_t vlen = v->length;
-            if (idx < 0 || idx >= vlen) {
+            if (MENAI_UNLIKELY(idx < 0 || idx >= vlen)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -6201,7 +6202,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
              * The tag test comes first because a constant src0 holds a pool
              * index, and comparing that index against dest would be meaningless.
              */
-            if ((tag & 1) == 0 && dest == src0 && v->owner == NULL &&
+            if ((tag & 1) == 0 && dest == src0 && !v->owner &&
                     val != (MenaiValue *)v &&
                     menai_get_pool_header((void *)v)->ob_refcnt == 1) {
                 /*
@@ -6225,7 +6226,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiVector *r = alloc_menai_vector_from_set(vs, v, idx, val);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -6259,33 +6260,33 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            if (start < 0) {
+            if (MENAI_UNLIKELY(start < 0)) {
                 vm_err = MENAI_ERR_NEGATIVE_SLICE_INDEX;
                 goto error;
             }
 
-            if (end < 0) {
+            if (MENAI_UNLIKELY(end < 0)) {
                 vm_err = MENAI_ERR_NEGATIVE_SLICE_INDEX;
                 goto error;
             }
 
-            if (start > vlen) {
+            if (MENAI_UNLIKELY(start > vlen)) {
                 vm_err = MENAI_ERR_SLICE_START_OUT_OF_RANGE;
                 goto error;
             }
 
-            if (end > vlen) {
+            if (MENAI_UNLIKELY(end > vlen)) {
                 vm_err = MENAI_ERR_SLICE_END_OUT_OF_RANGE;
                 goto error;
             }
 
-            if (start > end) {
+            if (MENAI_UNLIKELY(start > end)) {
                 vm_err = MENAI_ERR_SLICE_START_AFTER_END;
                 goto error;
             }
 
             MenaiVector *r = alloc_menai_vector_from_slice(vs, v, start, end);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -6300,7 +6301,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiVector *b = (MenaiVector *)operand(constants_items, frame_regs, src1, tag & 2);
             MenaiVector *r = alloc_menai_vector_from_concat(vs, a, b);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -6362,7 +6363,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiValue *r = alloc_menai_integer_from_ssize_t(vs, found);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -6379,7 +6380,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_value_retain((MenaiValue *)r);
             for (ssize_t i = n - 1; i >= 0; i--) {
                 MenaiList *cell = alloc_menai_list(vs);
-                if (!cell) {
+                if (MENAI_UNLIKELY(!cell)) {
                     menai_value_release(vs, (MenaiValue *)r);
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
@@ -6401,7 +6402,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiList *lst = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t n = lst->length;
             MenaiVector *r = alloc_menai_vector(vs, n);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -6452,7 +6453,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t n = a->length;
             MenaiValue *r = alloc_menai_integer_from_ssize_t(vs, n);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -6464,7 +6465,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_LIST_FIRST: {
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
-            if (a->head == NULL) {
+            if (MENAI_UNLIKELY(!a->head)) {
                 vm_err = MENAI_ERR_EMPTY_LIST;
                 goto error;
             }
@@ -6478,7 +6479,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_LIST_REST: {
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
-            if (a->head == NULL) {
+            if (MENAI_UNLIKELY(!a->head)) {
                 vm_err = MENAI_ERR_EMPTY_LIST;
                 goto error;
             }
@@ -6493,7 +6494,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_LIST_LAST: {
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t n = a->length;
-            if (n == 0) {
+            if (MENAI_UNLIKELY(n == 0)) {
                 vm_err = MENAI_ERR_EMPTY_LIST;
                 goto error;
             }
@@ -6522,7 +6523,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             ssize_t n = a->length;
-            if (idx < 0 || idx >= n) {
+            if (MENAI_UNLIKELY(idx < 0 || idx >= n)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -6544,7 +6545,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
             MenaiList *r = alloc_menai_list(vs);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -6662,7 +6663,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             ssize_t n = a->length;
-            if (idx < 0 || idx >= n) {
+            if (MENAI_UNLIKELY(idx < 0 || idx >= n)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -6683,7 +6684,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             ssize_t remaining = n;
             for (ssize_t i = 0; i < idx; i++) {
                 MenaiList *cell = alloc_menai_list(vs);
-                if (MENAI_UNLIKELY(cell == NULL)) {
+                if (MENAI_UNLIKELY(!cell)) {
                     if (first) {
                         menai_value_release(vs, (MenaiValue *)first);
                     }
@@ -6707,7 +6708,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiList *replaced = alloc_menai_list(vs);
-            if (MENAI_UNLIKELY(replaced == NULL)) {
+            if (MENAI_UNLIKELY(!replaced)) {
                 if (first) {
                     menai_value_release(vs, (MenaiValue *)first);
                 }
@@ -6739,7 +6740,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiList *cur = a;
             while (cur->head) {
                 MenaiList *cell = alloc_menai_list(vs);
-                if (!cell) {
+                if (MENAI_UNLIKELY(!cell)) {
                     menai_value_release(vs, (MenaiValue *)r);
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
@@ -6850,7 +6851,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiValue *r = alloc_menai_integer_from_ssize_t(vs, found);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -6880,27 +6881,27 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             ssize_t n = a->length;
-            if (start < 0) {
+            if (MENAI_UNLIKELY(start < 0)) {
                 vm_err = MENAI_ERR_NEGATIVE_SLICE_INDEX;
                 goto error;
             }
 
-            if (end < 0) {
+            if (MENAI_UNLIKELY(end < 0)) {
                 vm_err = MENAI_ERR_NEGATIVE_SLICE_INDEX;
                 goto error;
             }
 
-            if (start > n) {
+            if (MENAI_UNLIKELY(start > n)) {
                 vm_err = MENAI_ERR_SLICE_START_OUT_OF_RANGE;
                 goto error;
             }
 
-            if (end > n) {
+            if (MENAI_UNLIKELY(end > n)) {
                 vm_err = MENAI_ERR_SLICE_END_OUT_OF_RANGE;
                 goto error;
             }
 
-            if (start > end) {
+            if (MENAI_UNLIKELY(start > end)) {
                 vm_err = MENAI_ERR_SLICE_START_AFTER_END;
                 goto error;
             }
@@ -6995,7 +6996,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             while (cur) {
                 cur->length = remaining;
                 remaining--;
-                if (cur->tail == NULL) {
+                if (!cur->tail) {
                     cur->tail = menai_empty_list(vs);
                     menai_value_retain((MenaiValue *)cur->tail);
                     break;
@@ -7041,7 +7042,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             uint32_t *lts_buf = total > 0 ? (uint32_t *)menai_pool_alloc(vs, (size_t)total * sizeof(uint32_t)) : NULL;
-            if (total > 0 && !lts_buf) {
+            if (MENAI_UNLIKELY(total > 0 && !lts_buf)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -7066,7 +7067,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiString *r = alloc_menai_string(vs, total);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 menai_pool_free(vs, lts_buf);
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -7083,7 +7084,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t n = a->length;
             MenaiSet *r = alloc_menai_set(vs, n);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -7163,7 +7164,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_DICT_LENGTH: {
             MenaiDict *a = (MenaiDict *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_integer_from_ssize_t(vs, a->length);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -7180,7 +7181,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_value_retain((MenaiValue *)r);
             for (ssize_t i = n - 1; i >= 0; i--) {
                 MenaiList *cell = alloc_menai_list(vs);
-                if (!cell) {
+                if (MENAI_UNLIKELY(!cell)) {
                     menai_value_release(vs, (MenaiValue *)r);
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
@@ -7206,7 +7207,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_value_retain((MenaiValue *)r);
             for (ssize_t i = n - 1; i >= 0; i--) {
                 MenaiList *cell = alloc_menai_list(vs);
-                if (!cell) {
+                if (MENAI_UNLIKELY(!cell)) {
                     menai_value_release(vs, (MenaiValue *)r);
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
@@ -7230,7 +7231,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *key = operand(constants_items, frame_regs, src1, tag & 2);
             hash_t h = menai_value_hash(key);
-            if (h == -1) {
+            if (MENAI_UNLIKELY(h == -1)) {
                 vm_err = MENAI_ERR_UNHASHABLE_KEY;
                 goto error;
             }
@@ -7246,7 +7247,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *key = operand(constants_items, frame_regs, src1, tag & 2);
             hash_t h = menai_value_hash(key);
-            if (h == -1) {
+            if (MENAI_UNLIKELY(h == -1)) {
                 vm_err = MENAI_ERR_UNHASHABLE_KEY;
                 goto error;
             }
@@ -7276,7 +7277,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src2 = (int)(word & FIELD_MASK);
             MenaiValue *val = operand(constants_items, frame_regs, src2, tag & 4);
             hash_t h = menai_value_hash(key);
-            if (h == -1) {
+            if (MENAI_UNLIKELY(h == -1)) {
                 vm_err = MENAI_ERR_UNHASHABLE_KEY;
                 goto error;
             }
@@ -7316,7 +7317,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 menai_value_retain(key);
                 menai_value_retain(val);
                 MenaiDictElement *elem = alloc_menai_dict_element(vs, key, val, h);
-                if (!elem) {
+                if (MENAI_UNLIKELY(!elem)) {
                     menai_value_release(vs, key);
                     menai_value_release(vs, val);
                     vm_err = MENAI_ERR_NOMEM;
@@ -7335,7 +7336,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                  * changed.  It either succeeds, or leaves the table untouched and the
                  * error path releases an unchanged dictionary.
                  */
-                if (menai_ht_ensure(vs, &a->ht, n + 1) < 0) {
+                if (MENAI_UNLIKELY(menai_ht_ensure(vs, &a->ht, n + 1) < 0)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -7343,7 +7344,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 menai_value_retain(key);
                 menai_value_retain(val);
                 MenaiDictElement *elem = alloc_menai_dict_element(vs, key, val, h);
-                if (!elem) {
+                if (MENAI_UNLIKELY(!elem)) {
                     menai_value_release(vs, key);
                     menai_value_release(vs, val);
                     vm_err = MENAI_ERR_NOMEM;
@@ -7366,7 +7367,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
              */
             ssize_t new_cap = (exclusive && replace_idx < 0) ? new_n * 2 : new_n;
             MenaiDict *result = alloc_menai_dict(vs, new_cap);
-            if (!result) {
+            if (MENAI_UNLIKELY(!result)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -7377,7 +7378,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_value_retain(key);
             menai_value_retain(val);
             MenaiDictElement *new_elem = alloc_menai_dict_element(vs, key, val, h);
-            if (!new_elem) {
+            if (MENAI_UNLIKELY(!new_elem)) {
                 menai_value_release(vs, key);
                 menai_value_release(vs, val);
                 menai_value_release(vs, (MenaiValue *)result);
@@ -7427,7 +7428,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *key = operand(constants_items, frame_regs, src1, tag & 2);
             hash_t h = menai_value_hash(key);
-            if (h == -1) {
+            if (MENAI_UNLIKELY(h == -1)) {
                 vm_err = MENAI_ERR_UNHASHABLE_KEY;
                 goto error;
             }
@@ -7477,7 +7478,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiDict *r = alloc_menai_dict(vs, new_n);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -7535,7 +7536,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                  * Sizing the table for the worst case is the only fallible step, so it
                  * happens before any entry is touched.  Over-sizing is harmless.
                  */
-                if (menai_ht_ensure(vs, &a->ht, cap) < 0) {
+                if (MENAI_UNLIKELY(menai_ht_ensure(vs, &a->ht, cap) < 0)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -7572,7 +7573,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
              * fold of merges does not rebuild from scratch at every step.
              */
             MenaiDict *r = alloc_menai_dict(vs, exclusive ? cap * 2 : cap);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -7652,7 +7653,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_SET_LENGTH: {
             MenaiSet *a = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *r = alloc_menai_integer_from_ssize_t(vs, a->length);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -7667,7 +7668,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
             hash_t h = menai_value_hash(item);
-            if (h == -1) {
+            if (MENAI_UNLIKELY(h == -1)) {
                 vm_err = MENAI_ERR_UNHASHABLE_KEY;
                 goto error;
             }
@@ -7682,7 +7683,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
             hash_t h = menai_value_hash(item);
-            if (h == -1) {
+            if (MENAI_UNLIKELY(h == -1)) {
                 vm_err = MENAI_ERR_UNHASHABLE_KEY;
                 goto error;
             }
@@ -7707,14 +7708,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 menai_get_pool_header((void *)a)->ob_refcnt == 1;
 
             if (exclusive && n < a->cap) {
-                if (menai_ht_ensure(vs, &a->ht, n + 1) < 0) {
+                if (MENAI_UNLIKELY(menai_ht_ensure(vs, &a->ht, n + 1) < 0)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
 
                 menai_value_retain(item);
                 MenaiSetElement *elem = alloc_menai_set_element(vs, item, h);
-                if (!elem) {
+                if (MENAI_UNLIKELY(!elem)) {
                     menai_value_release(vs, item);
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
@@ -7733,7 +7734,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
              */
             ssize_t new_cap = exclusive ? (n + 1) * 2 : n + 1;
             MenaiSet *r = alloc_menai_set(vs, new_cap);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -7747,7 +7748,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
             menai_value_retain(item);
             MenaiSetElement *new_elem = alloc_menai_set_element(vs, item, h);
-            if (!new_elem) {
+            if (MENAI_UNLIKELY(!new_elem)) {
                 menai_value_release(vs, item);
                 menai_value_release(vs, (MenaiValue *)r);
                 vm_err = MENAI_ERR_NOMEM;
@@ -7777,7 +7778,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
             hash_t h = menai_value_hash(item);
-            if (h == -1) {
+            if (MENAI_UNLIKELY(h == -1)) {
                 vm_err = MENAI_ERR_UNHASHABLE_KEY;
                 goto error;
             }
@@ -7820,7 +7821,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiSet *r = alloc_menai_set(vs, new_n);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -7872,7 +7873,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 b != a;
 
             if (exclusive && a->cap >= cap) {
-                if (menai_ht_ensure(vs, &a->ht, cap) < 0) {
+                if (MENAI_UNLIKELY(menai_ht_ensure(vs, &a->ht, cap) < 0)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
@@ -7893,7 +7894,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiSet *r = alloc_menai_set(vs, exclusive ? cap * 2 : cap);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -7978,7 +7979,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiSet *r = alloc_menai_set(vs, na);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -8052,7 +8053,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiSet *r = alloc_menai_set(vs, na);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -8116,7 +8117,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_value_retain((MenaiValue *)r);
             for (ssize_t i = set_n - 1; i >= 0; i--) {
                 MenaiList *cell = alloc_menai_list(vs);
-                if (!cell) {
+                if (MENAI_UNLIKELY(!cell)) {
                     menai_value_release(vs, (MenaiValue *)r);
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
@@ -8158,7 +8159,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            if (step == 0) {
+            if (MENAI_UNLIKELY(step == 0)) {
                 vm_err = MENAI_ERR_RANGE_ZERO_STEP;
                 goto error;
             }
@@ -8176,14 +8177,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int64_t val = start + (int64_t)(n - 1) * step;
             for (ssize_t i = 0; i < n; i++) {
                 MenaiValue *mi = alloc_menai_integer_from_long(vs, val);
-                if (mi == NULL) {
+                if (MENAI_UNLIKELY(!mi)) {
                     menai_value_release(vs, (MenaiValue *)r);
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
 
                 MenaiList *cell = alloc_menai_list(vs);
-                if (!cell) {
+                if (MENAI_UNLIKELY(!cell)) {
                     menai_value_release(vs, (MenaiValue *)mi);
                     menai_value_release(vs, (MenaiValue *)r);
                     vm_err = MENAI_ERR_NOMEM;
@@ -8215,7 +8216,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_value_retain((MenaiValue *)r);
             for (int i = n - 1; i >= 0; i--) {
                 MenaiList *cell = alloc_menai_list(vs);
-                if (!cell) {
+                if (MENAI_UNLIKELY(!cell)) {
                     menai_value_release(vs, (MenaiValue *)r);
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
@@ -8246,7 +8247,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int n = (int)((word >> SRC0_SHIFT) & FIELD_MASK);
             int base = frame->local_count;
             MenaiSet *r = alloc_menai_set(vs, n);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -8264,7 +8265,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             for (int i = 0; i < n; i++) {
                 MenaiValue *elem = frame_regs[base + i];
                 hash_t h = menai_value_hash(elem);
-                if (h == -1) {
+                if (MENAI_UNLIKELY(h == -1)) {
                     vm_err = MENAI_ERR_UNHASHABLE_KEY;
                     r->length = out;
                     menai_value_release(vs, (MenaiValue *)r);
@@ -8318,7 +8319,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int n = (int)((word >> SRC0_SHIFT) & FIELD_MASK);
             int base = frame->local_count;
             MenaiDict *r = alloc_menai_dict(vs, (ssize_t)n);
-            if (!r) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -8337,7 +8338,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 MenaiValue *k = frame_regs[base + i * 2];
                 MenaiValue *v = frame_regs[base + i * 2 + 1];
                 hash_t h = menai_value_hash(k);
-                if (h == -1) {
+                if (MENAI_UNLIKELY(h == -1)) {
                     vm_err = MENAI_ERR_UNHASHABLE_KEY;
                     r->length = out;
                     menai_value_release(vs, (MenaiValue *)r);
@@ -8403,7 +8404,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiStructType *struct_type = (MenaiStructType *)frame_regs[base];
             int n_fields = (int)((word >> SRC0_SHIFT) & FIELD_MASK);
             MenaiStruct *instance = alloc_menai_struct(vs, struct_type, n_fields);
-            if (instance == NULL) {
+            if (MENAI_UNLIKELY(!instance)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -8431,7 +8432,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiEnumType *enum_type = (MenaiEnumType *)operand(constants_items, frame_regs, src0, tag & 1);
             int variant_index = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiEnum *instance = alloc_menai_enum(vs, enum_type, variant_index);
-            if (instance == NULL) {
+            if (MENAI_UNLIKELY(!instance)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -8465,7 +8466,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiString *field_name = field_sym->name;
             hash_t h = menai_string_hash(field_name);
             int fi = (int)menai_ht_lookup(&stype->field_ht, (MenaiValue *)field_name, h);
-            if (fi < 0) {
+            if (MENAI_UNLIKELY(fi < 0)) {
                 vm_err = MENAI_ERR_STRUCT_FIELD_NOT_FOUND;
                 goto error;
             }
@@ -8489,7 +8490,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             ssize_t nf = ((MenaiStruct *)val)->nfields;
-            if (fi < 0 || fi >= nf) {
+            if (MENAI_UNLIKELY(fi < 0 || fi >= nf)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -8509,7 +8510,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiString *field_name = field_sym->name;
             hash_t h = menai_string_hash(field_name);
             int fi = (int)menai_ht_lookup(&stype->field_ht, (MenaiValue *)field_name, h);
-            if (fi < 0) {
+            if (MENAI_UNLIKELY(fi < 0)) {
                 vm_err = MENAI_ERR_STRUCT_FIELD_NOT_FOUND;
                 goto error;
             }
@@ -8530,7 +8531,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiStruct *r = alloc_menai_struct_from_set_operation(vs, sval, fi, new_val);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -8550,7 +8551,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             ssize_t nf = sval->nfields;
-            if (fi < 0 || fi >= nf) {
+            if (MENAI_UNLIKELY(fi < 0 || fi >= nf)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -8571,7 +8572,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             MenaiStruct *r = alloc_menai_struct_from_set_operation(vs, sval, fi, new_val);
-            if (r == NULL) {
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -8622,13 +8623,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_value_retain((MenaiValue *)r);
             for (int i = n - 1; i >= 0; i--) {
                 MenaiSymbol *sym = alloc_menai_symbol(vs, st->fields[i].name);
-                if (sym == NULL) {
+                if (MENAI_UNLIKELY(!sym)) {
                     menai_value_release(vs, (MenaiValue *)r);
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
                 MenaiList *cell = alloc_menai_list(vs);
-                if (!cell) {
+                if (MENAI_UNLIKELY(!cell)) {
                     menai_value_release(vs, (MenaiValue *)sym);
                     menai_value_release(vs, (MenaiValue *)r);
                     vm_err = MENAI_ERR_NOMEM;
@@ -8692,7 +8693,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiEnum *e = (MenaiEnum *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiEnumType *et = e->enum_type;
             MenaiSymbol *sym = alloc_menai_symbol(vs, et->variants[e->variant_index].name);
-            if (sym == NULL) {
+            if (MENAI_UNLIKELY(!sym)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -8765,14 +8766,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_value_retain((MenaiValue *)r);
             for (int i = n - 1; i >= 0; i--) {
                 MenaiSymbol *sym = alloc_menai_symbol(vs, et->variants[i].name);
-                if (sym == NULL) {
+                if (MENAI_UNLIKELY(!sym)) {
                     menai_value_release(vs, (MenaiValue *)r);
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
 
                 MenaiList *cell = alloc_menai_list(vs);
-                if (!cell) {
+                if (MENAI_UNLIKELY(!cell)) {
                     menai_value_release(vs, (MenaiValue *)sym);
                     menai_value_release(vs, (MenaiValue *)r);
                     vm_err = MENAI_ERR_NOMEM;
@@ -8958,7 +8959,7 @@ menai_vm_execute_native(MenaiVMState *vs, MenaiCodeObject *code)
     vs->error.backtrace_count = 0;
 
     /* Size and zero the trace arrays for this code tree (no-op if disabled). */
-    if (menai_vm_prepare_trace(vs, code) != MENAI_OK) {
+    if (MENAI_UNLIKELY(menai_vm_prepare_trace(vs, code) != MENAI_OK)) {
         vs->error.code = MENAI_ERR_NOMEM;
         return NULL;
     }
@@ -8969,7 +8970,7 @@ menai_vm_execute_native(MenaiVMState *vs, MenaiCodeObject *code)
         num_regs = needed;
     }
     MenaiValue **regs = (MenaiValue **)menai_pool_alloc(vs, num_regs * sizeof(MenaiValue *));
-    if (regs == NULL) {
+    if (MENAI_UNLIKELY(!regs)) {
         vs->error.code = MENAI_ERR_NOMEM;
         return NULL;
     }

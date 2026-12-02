@@ -37,7 +37,25 @@ typedef ptrdiff_t ssize_t;
 _Static_assert(sizeof(void *) == 8, "the C VM requires 64-bit pointers for tagged fixnums");
 _Static_assert(sizeof(ssize_t) == sizeof(int64_t), "ssize_t and int64_t must be the same width");
 
-#if defined(__GNUC__) || defined(__clang__)
+/*
+ * Branch prediction hints.
+ *
+ * MENAI_LIKELY is for a test that normally succeeds as part of doing work: the
+ * fixnum fast paths in the arithmetic opcodes are the whole of its use.
+ *
+ * MENAI_UNLIKELY is for a test whose true edge leaves the opcode without doing
+ * its work, which is every error and exceptional path: allocation failure, an
+ * arity or type mismatch, a range, slice, radix or offset violation, a division
+ * by zero, an unhashable key.  A branch nested inside an already-cold block is
+ * not a candidate; the outer test is the one that costs.
+ *
+ * They are enabled for GCC only.  Clang defines __GNUC__ for compatibility, so
+ * the test has to exclude it by name: with the hints enabled clang compiles this
+ * VM slower on the benchmark corpus, because it feeds the probabilities to its
+ * block placer and execute_loop grows by 4-5% at -O2.  A compiler that defines
+ * neither __GNUC__ nor __clang__ gets the plain expression.
+ */
+#if defined(__GNUC__) && !defined(__clang__)
 #define MENAI_LIKELY(x) __builtin_expect(!!(x), 1)
 #define MENAI_UNLIKELY(x) __builtin_expect(!!(x), 0)
 #else

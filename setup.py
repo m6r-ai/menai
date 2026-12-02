@@ -15,10 +15,27 @@ Usage:
 import sys
 import os
 import subprocess
+import sysconfig
 
 from setuptools import Extension, setup
 
 _MENAI_VM_SRC = "src/menai/vm"
+
+
+def _posix_optimisation_level() -> str:
+    """
+    Return the optimisation level to use with GCC or Clang.
+
+    Clang is measurably fastest on this extension at -O3, while GCC is left at
+    -O2.  The compiler is read from CC and then from the configuration of the
+    interpreter being extended, because CPython is built with either compiler on
+    several platforms and the two do not agree on which level is fastest.  A
+    compiler that cannot be identified gets -O2.
+    """
+    compiler = str(os.environ.get("CC") or sysconfig.get_config_var("CC") or "")
+
+    return "-O3" if "clang" in compiler.lower() else "-O2"
+
 
 #
 # Generate the opcode header from the Python Opcode enum before compiling.
@@ -27,6 +44,11 @@ _MENAI_VM_SRC = "src/menai/vm"
 #
 subprocess.run([sys.executable, "-m", "tools.gen_opcode_defs"], check=True)
 
+#
+# The optimisation level is chosen per compiler, as described above.  It is
+# applied last so that it wins over the level distutils puts on the command line
+# of its own accord.
+#
 extensions = [
     Extension(
         name="menai.vm.menai_vm_c",
@@ -60,7 +82,7 @@ extensions = [
         include_dirs=[_MENAI_VM_SRC],
         extra_compile_args=(
             ["/O2", "/std:c11", "/WX"] if sys.platform == "win32"
-            else ["-O2", "-std=c11", "-Werror"]
+            else [_posix_optimisation_level(), "-std=c11", "-Werror"]
         ),
         define_macros=(
             [("MENAI_DEBUG_LEAKS", "1")] if os.environ.get("MENAI_DEBUG_LEAKS") else []
