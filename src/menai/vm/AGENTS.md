@@ -199,6 +199,22 @@ until the frame is reused, so its arguments arrive with a reference each from th
 duplicate there is real and is not in the same place: it would have to be paid for by donating
 the cells of a uniquely-owned argument list.
 
+### `dest == src0` saves a retain and a release for a list accumulator too
+
+`OP_LIST_PREPEND` follows the same rule as the collection update opcodes, with the same test:
+when `dest == src0` and `src0` is a register, the reference the slot held for the tail chain is
+handed to the new cell instead of being retained into it and released from the slot. The two
+cancel exactly, so both are dropped. That is the shape every fold that builds a list has,
+because the emitter writes the result straight back into the accumulator.
+
+It is a transfer of *this* reference and not a claim of uniqueness, so it holds even when
+something else also holds the list — unlike the in-place updates, no refcount test is needed.
+The `(tag & 1) == 0` test is needed, because a constant `src0` holds a pool index and comparing
+that against `dest` would be meaningless.
+
+Over the whole corpus this measures at the noise floor; it is kept because it completes an
+existing rule for two instructions of branch, not because it moves the clock.
+
 The `MAKE_*` opcodes follow the same rule for their elements. A collection literal stages each
 element in the outgoing zone and then hands that reference to the new collection, clearing the
 slot; retaining instead would leave a reference in the zone that nothing reads again and cost a

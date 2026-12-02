@@ -11,6 +11,8 @@ New features:
 - A staged argument is transferred whenever nothing can read its slot afterwards, not
   only when it is the last use of its definition: 69.5% of staging instructions are
   transfers now, against 46.1%.
+- `list-prepend` into the accumulator it prepends to hands the accumulator's reference to
+  the new cell instead of retaining it and releasing the slot, which cancel.
 - A tail call hands each argument to the callee instead of retaining it, so a collection
   accumulator it passes arrives with one reference and stays in place.
 - Returning a value hands it to the caller for the same reason: the frame is popped, so

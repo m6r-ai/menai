@@ -6549,6 +6549,33 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
+            /*
+             * The new cell takes the accumulator's reference over rather than
+             * taking one of its own and having the slot release the old one,
+             * which is what dest == src0 makes possible: the write consumes the
+             * reference the slot held.  In
+             *
+             *     (fold-list (lambda (acc x) (list-prepend acc x)) (list) lst)
+             *
+             * the emitter writes the result straight back into the accumulator,
+             * so that is the shape every fold that builds a list has, and the
+             * retain and release it avoids cancel exactly.
+             *
+             * It is a transfer of this reference, not a claim of uniqueness, so
+             * it holds even when something else also holds the list.  The tag
+             * test comes first because a constant src0 holds a pool index, and
+             * comparing that index against dest would be meaningless.
+             */
+            if ((tag & 1) == 0 && dest == src0) {
+                menai_value_retain(item);
+                r->head = item;
+                r->tail = a;
+                r->length = a->length + 1;
+
+                frame_regs[dest] = (MenaiValue *)r;
+                break;
+            }
+
             menai_value_retain(item);
             r->head = item;
             r->tail = a;
