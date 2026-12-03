@@ -642,7 +642,7 @@
                       (loop (integer+ i 1) (list-prepend acc #none))))))
            (loop 0 (list)))))
 
-      ; regexp \u2014 the compiled-regexp struct type.  Fields: the source pattern, the
+      ; regexp - the compiled-regexp struct type.  Fields: the source pattern, the
       ; numbered node tree, the literal prefix and first-character set used by the
       ; fast path, and the number of capturing groups the pattern declares.
       (regexp (struct (source node prefix first-ranges groups)))
