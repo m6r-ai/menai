@@ -823,25 +823,14 @@
                  (forward-rows
                    samples
                    (integer+ y 1)
-                   (vector-with
-                     (vector-with
-                       (vector-with
-                         (vector-with
-                           (vector-with
-                             (vector-with
-                               (vector-with (vector-with temp b (vector-nth out 0)) (integer+ b 1) (vector-nth out 1))
-                               (integer+ b 2)
-                               (vector-nth out 2))
-                             (integer+ b 3)
-                             (vector-nth out 3))
-                           (integer+ b 4)
-                           (vector-nth out 4))
-                         (integer+ b 5)
-                         (vector-nth out 5))
-                       (integer+ b 6)
-                       (vector-nth out 6))
-                     (integer+ b 7)
-                     (vector-nth out 7))))))))
+                   ; The eight results replace a contiguous run of `temp`, so the
+                   ; row is spliced in with one concatenation of the two
+                   ; untouched slices, rather than eight single-element updates
+                   ; of a vector the caller still holds (which can never update
+                   ; in place, ADR-0063).
+                   (vector-concat
+                     (vector-concat (vector-slice temp 0 b) out)
+                     (vector-slice temp (integer+ b 8) (vector-length temp)))))))))
 
       ; The column pass: butterfly each column of `temp`, the outputs laid down as
       ; row v of the result.
