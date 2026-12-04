@@ -282,6 +282,23 @@ menai`. Currently it includes:
   accepts.  The package's structural parts, `[Content_Types].xml` and
   `_rels/.rels`, are generated from the parts present, so this is a value
   round-trip rather than a byte round-trip (`encode`)
+- `gif-decode.menai` — decodes GIF files (as bytes) to a dict containing the
+  logical screen descriptor, the global colour table, the comments and
+  application extensions the file carries, and every frame.  A frame is a dict
+  of its screen position, its own colour table (or `#none`), delay, disposal
+  method, transparent index and pixel grid, the grid being rows of palette
+  indices in raster order even when the image is stored interlaced.  A pixel is
+  an index into a colour table rather than a colour, so a palette entry's colour
+  is `(vector-nth palette index)`; that keeps the shared table and the two
+  indices that name one colour, which normalising to RGB would destroy (`decode`)
+- `gif-encode.menai` — encodes a decoded GIF description (as a dict) to a GIF
+  file, writing the indices, colour tables, comments, application extensions,
+  frame positions, delays, disposal methods and transparent indices the value
+  describes, with the image data LZW compressed and a frame's pixels stored in
+  the order its `"interlaced"` flag asks for.  The inverse of `gif-decode`, so
+  `(decode (encode v))` reproduces `v` for every value `v` that `encode` accepts;
+  the one field it does not preserve is the format version, which is always
+  written as `GIF89a` (`encode`)
 - `gzip-compress.menai` — compresses bytes to a gzip stream (RFC 1952), writing
   the fixed 10-byte header, delegating the DEFLATE data to `deflate-compress`,
   and appending the CRC-32 and ISIZE trailer; the optional second argument

@@ -1,0 +1,422 @@
+; gif-decode — decodes GIF files.
+;
+; A GIF file is a header naming the format version, a logical screen descriptor,
+; an optional global colour table, and then a stream of blocks: image
+; descriptors, graphic control extensions, comments and application extensions,
+; ended by a trailer.  An image's data is LZW-compressed into a chain of
+; sub-blocks; it is decompressed here, and an image stored interlaced has its
+; rows put back into raster order.
+;
+; A pixel is a palette index, not a colour.  GIF stores an index into a colour
+; table, two indices may name the same colour, and a table is shared by every
+; frame that references it, so normalising to RGB would destroy the structure
+; the format is built on and leave an encoder nothing to reproduce.  A pixel's
+; colour is a lookup in the frame's own palette when the frame has one, otherwise
+; in the screen's global palette:
+;
+;   (vector-nth palette index)  ->  (vector r g b)
+;
+; Any number of frames may be present, each with its own position on the screen,
+; delay and disposal method, so an animated GIF decodes to all of its frames.
+;
+; Every file decodes regardless of version, but the format version is reported
+; as it is stored.
+;
+; A colour table's size is stored as a packed field whose low three bits are an
+; exponent: the table holds 2^(exponent + 1) entries, so a 4-entry table is
+; field 1 and a 256-entry table is field 7.
+
+(let ((table-entries
+       (lambda (field)
+         (integer-bit-shift-left 2 (integer-bit-and field 7))))
+
+      ; Whether `b` holds `n` bytes from `pos`, so that a fixed-offset read can
+      ; be attempted without a builtin index error standing in for a diagnosis.
+      (has-bytes?
+       (lambda (b pos n)
+         (integer<=? (integer+ pos n) (bytes-length b))))
+
+      ; Read the colour table of `count` entries that starts at byte `start`.
+      ; Returns a vector of (vector r g b) entries.
+      (read-palette
+       (lambda (b start count)
+         (let ((loop
+                (lambda (i acc)
+                  (if (integer>=? i count)
+                      (list->vector (list-reverse acc))
+                      (let ((at (integer+ start (integer* i 3))))
+                        (loop
+                          (integer+ i 1)
+                          (list-prepend
+                            acc
+                            (vector (bytes-nth b at) (bytes-nth b (integer+ at 1)) (bytes-nth b (integer+ at 2))))))))))
+           (if (has-bytes? b start (integer* count 3))
+               (loop 0 (list))
+               (error "Malformed GIF: the colour table is truncated")))))
+
+      ; Read the chain of data sub-blocks that starts at `pos`, returning
+      ; (list <bytes> <position after the terminating zero-length block>).
+      (read-sub-blocks
+       (lambda (b pos)
+         (let ((loop
+                (lambda (at acc)
+                  (if (has-bytes? b at 1)
+                      (let ((size (bytes-nth b at)))
+                        (if (integer=? size 0)
+                            (list acc (integer+ at 1))
+                            (if (has-bytes? b (integer+ at 1) size)
+                                (loop
+                                  (integer+ at size 1)
+                                  (bytes-concat acc (bytes-slice b (integer+ at 1) (integer+ at size 1))))
+                                (error "Malformed GIF: a data sub-block runs past the end of the file"))))
+                      (error "Malformed GIF: the file ends inside a block")))))
+           (loop pos (bytes-concat)))))
+
+      ; The logical screen descriptor, as a dict of the fields it stores.
+      (parse-header
+       (lambda (b)
+         (let ((flags (bytes-nth b 10)))
+           (dict "version" (bytes->string (bytes-slice b 0 6))
+                 "width" (bytes-nth-u16-le b 6)
+                 "height" (bytes-nth-u16-le b 8)
+                 "colour-resolution" (integer-bit-and (integer-bit-shift-right flags 4) 7)
+                 "sorted" (integer=? (integer-bit-and flags 8) 8)
+                 "background-index" (bytes-nth b 11)
+                 "aspect-ratio" (bytes-nth b 12)))))
+
+      ; Read one LZW code of `width` bits at bit position `bit-pos`, returning
+      ; (list <code> <bit-pos + width>).  Codes are packed least-significant bit
+      ; first within each byte.  The bits are gathered from the whole bytes that
+      ; span the code rather than one at a time, so the cost does not grow with
+      ; the code size.
+      (read-code
+       (lambda (data bit-pos width)
+         (let ((start-byte (integer/ bit-pos 8))
+               (start-bit (integer% bit-pos 8))
+               (nbytes (integer/ (integer+ (integer+ start-bit width) 7) 8)))
+           (if (has-bytes? data start-byte nbytes)
+               (let ((gather
+                      (lambda (k acc)
+                        (if (integer>=? k nbytes)
+                            acc
+                            (gather
+                              (integer+ k 1)
+                              (integer-bit-or
+                                acc
+                                (integer-bit-shift-left (bytes-nth data (integer+ start-byte k)) (integer* 8 k))))))))
+                 (list
+                   (integer-bit-and
+                     (integer-bit-shift-right (gather 0 0) start-bit)
+                     (integer- (integer-bit-shift-left 1 width) 1))
+                   (integer+ bit-pos width)))
+               (error "Malformed GIF: the image data ends in the middle of a code")))))
+
+      ; The dictionary entry a code names.  `previous` is the entry the previous
+      ; code named (#none immediately after a clear code), which the deferred case
+      ; repeats with its own first index appended.
+      (entry-of
+       (lambda (entries code clear-code next-code previous)
+         (if (integer<? code clear-code)
+             (bytes-append-u8 (bytes-concat) code)
+             (if (integer<? code next-code)
+                 (dict-get entries code)
+                 (if (integer=? code next-code)
+                     (if (none? previous)
+                         (error "Malformed GIF: the image data names a code the dictionary does not hold")
+                         (bytes-concat previous (bytes-slice previous 0 1)))
+                     (error
+                       (string-concat
+                         "Malformed GIF: the image data names code "
+                         (integer->string code)
+                         ", which the dictionary does not hold")))))))
+
+      ; Decompress the LZW stream in `data`, returning the index of each pixel as
+      ; a bytes value, in the order the stream stores them.
+      ;
+      ; The code size starts at one bit more than `min-code-size` and grows by one
+      ; bit each time the next free dictionary index reaches the largest code the
+      ; current size can hold, up to 12 bits.  A clear code resets the dictionary
+      ; and the size.  The dictionary is a dict of code to entry, so a lookup and
+      ; an insertion are both constant time; an entry is appended to the output as
+      ; soon as it is known.
+      (lzw-decompress
+       (lambda (data min-code-size)
+         (let ((clear-code (integer-bit-shift-left 1 min-code-size))
+               (end-code (integer+ (integer-bit-shift-left 1 min-code-size) 1)))
+           (if (integer>? min-code-size 8)
+               (error
+                 (string-concat
+                   "Unsupported GIF: an LZW minimum code size of "
+                   (integer->string min-code-size)
+                   " is not valid (it must be at most 8)"))
+               (let ((loop
+                      (lambda (bit-pos code-size next-code entries previous acc)
+                        (let ((read (read-code data bit-pos code-size))
+                              (code (list-first read)))
+                          (if (integer=? code clear-code)
+                              (loop (list-nth read 1) (integer+ min-code-size 1) (integer+ end-code 1) (dict) #none acc)
+                              (if (integer=? code end-code)
+                                  acc
+                                  (let ((entry (entry-of entries code clear-code next-code previous)))
+                                    ; The index the dictionary reserves next belongs to the
+                                    ; previous entry with this entry's first index appended.  The
+                                    ; first entry of a dictionary has no previous entry to extend,
+                                    ; so it does not consume an index; without that, every later
+                                    ; code would be read one dictionary entry out of step.
+                                    (if (or (none? previous)
+                                            (integer>=? next-code 4096))
+                                        (loop
+                                          (list-nth read 1)
+                                          code-size
+                                          next-code
+                                          entries
+                                          entry
+                                          (bytes-concat acc entry))
+                                        (loop
+                                          (list-nth read 1)
+                                          (if (and (integer=?
+                                                     (integer+ next-code 1)
+                                                     (integer-bit-shift-left 1 code-size))
+                                                   (integer<? code-size 12))
+                                              (integer+ code-size 1)
+                                              code-size)
+                                          (integer+ next-code 1)
+                                          (dict-with entries next-code (bytes-concat previous (bytes-slice entry 0 1)))
+                                          entry
+                                          (bytes-concat acc entry))))))))))
+                 (loop 0 (integer+ min-code-size 1) (integer+ end-code 1) (dict) #none (bytes-concat)))))))
+
+      ; The row indices of an interlaced image, in the order the file stores
+      ; them: four passes taking every eighth row from row 0, every eighth from
+      ; row 4, every fourth from row 2, and every second from row 1.
+      (interlace-order
+       (lambda (height)
+         (let ((pass
+                (lambda (start step)
+                  (let ((loop
+                         (lambda (y acc)
+                           (if (integer>=? y height)
+                               (list-reverse acc)
+                               (loop (integer+ y step) (list-prepend acc y))))))
+                    (loop start (list))))))
+           (list-concat (pass 0 8) (pass 4 8) (pass 2 4) (pass 1 2)))))
+
+      ; Split the pixel indices of one image into a list of rows, each a vector of
+      ; indices, in the order the stream stores them.
+      (split-rows
+       (lambda (indices width height)
+         (let ((row
+                (lambda (y)
+                  (let ((start (integer* y width)))
+                    (let ((loop
+                           (lambda (x acc)
+                             (if (integer>=? x width)
+                                 (list->vector (list-reverse acc))
+                                 (loop (integer+ x 1) (list-prepend acc (bytes-nth indices (integer+ start x))))))))
+                      (loop 0 (list)))))))
+           (let ((loop
+                  (lambda (y acc)
+                    (if (integer>=? y height)
+                        (list-reverse acc)
+                        (loop (integer+ y 1) (list-prepend acc (row y)))))))
+             (loop 0 (list))))))
+
+      ; Build one frame's dict from its image descriptor and its decoded data.
+      ; The rows are reordered into raster order when the image is interlaced.
+      (build-frame
+       (lambda (control left top width height interlaced palette indices)
+         (if (integer>? (integer* width height) (bytes-length indices))
+             (error "Malformed GIF: the image data holds fewer pixels than the image has")
+             (let ((rows (split-rows indices width height)))
+               (dict "left" left
+                     "top" top
+                     "width" width
+                     "height" height
+                     "interlaced" interlaced
+                     "palette" palette
+                     "delay" (dict-get control "delay" 0)
+                     "disposal" (dict-get control "disposal" 0)
+                     "transparent-index" (dict-get control "transparent-index" #none)
+                     "pixels" (if interlaced
+                                  (list->vector
+                                    (map-list
+                                      list-last
+                                      (sort-list
+                                        (lambda (a b)
+                                          (integer<? (list-first a) (list-first b)))
+                                        (list-zip (interlace-order height) rows))))
+                                  (list->vector rows)))))))
+
+      ; Read the blocks that follow the screen's colour table, one at a time,
+      ; accumulating the frames, comments and application extensions that have
+      ; been seen and the graphic control extension waiting for its image.  The
+      ; trailer ends the walk and returns the decoded value.
+      (parse-blocks
+       (lambda (b pos global-palette control frames comments applications)
+         (let ((introducer (bytes-nth b pos)))
+           (match introducer
+             (#x21
+              (if (has-bytes? b pos 2)
+                  (let ((label (bytes-nth b (integer+ pos 1))))
+                    (match label
+                      (#xf9
+                       (if (has-bytes? b pos 8)
+                           (let ((size (bytes-nth b (integer+ pos 2)))
+                                 (flags (bytes-nth b (integer+ pos 3))))
+                             (parse-blocks
+                               b
+                               (integer+ pos 4 size)
+                               global-palette
+                               (dict "delay" (bytes-nth-u16-le b (integer+ pos 4))
+                                     "disposal" (integer-bit-and (integer-bit-shift-right flags 2) 7)
+                                     "transparent-index" (if (integer=? (integer-bit-and flags 1) 1)
+                                                             (bytes-nth b (integer+ pos 6))
+                                                             #none))
+                               frames
+                               comments
+                               applications))
+                           (error "Malformed GIF: the graphic control extension is truncated")))
+                      (#xfe
+                       (if (has-bytes? b pos 3)
+                           (let ((read (read-sub-blocks b (integer+ pos 2))))
+                             (parse-blocks
+                               b
+                               (list-nth read 1)
+                               global-palette
+                               control
+                               frames
+                               (list-prepend comments (bytes->string (list-first read)))
+                               applications))
+                           (error "Malformed GIF: the comment extension is truncated")))
+                      (#xff
+                       (if (has-bytes? b pos 3)
+                           (let ((size (bytes-nth b (integer+ pos 2))))
+                             (if (has-bytes? b (integer+ pos 3) size)
+                                 (let ((read (read-sub-blocks b (integer+ pos 3 size))))
+                                   (parse-blocks
+                                     b
+                                     (list-nth read 1)
+                                     global-palette
+                                     control
+                                     frames
+                                     comments
+                                     (list-prepend
+                                       applications
+                                       (dict "identifier" (bytes->string
+                                                            (bytes-slice b (integer+ pos 3) (integer+ pos 3 size)))
+                                             "data" (list-first read)))))
+                                 (error "Malformed GIF: the application extension is truncated")))
+                           (error "Malformed GIF: the application extension is truncated")))
+                      (_
+                       (if (has-bytes? b pos 2)
+                           (let ((read (read-sub-blocks b (integer+ pos 2))))
+                             (parse-blocks b (list-nth read 1) global-palette control frames comments applications))
+                           (error "Malformed GIF: the file ends inside an extension")))))
+                  (error "Malformed GIF: the file ends inside an extension")))
+             (#x2c
+              (if (has-bytes? b pos 10)
+                  (let ((left (bytes-nth-u16-le b (integer+ pos 1)))
+                        (top (bytes-nth-u16-le b (integer+ pos 3)))
+                        (width (bytes-nth-u16-le b (integer+ pos 5)))
+                        (height (bytes-nth-u16-le b (integer+ pos 7)))
+                        (flags (bytes-nth b (integer+ pos 9)))
+
+                        (palette-entries
+                         (if (integer=? (integer-bit-and flags 128) 128)
+                             (table-entries flags)
+                             0))
+
+                        (palette-start (integer+ pos 10))
+                        (code-size-pos (integer+ palette-start (integer* palette-entries 3))))
+                    (if (has-bytes? b code-size-pos 1)
+                        (let ((min-code-size (bytes-nth b code-size-pos))
+                              (read (read-sub-blocks b (integer+ code-size-pos 1))))
+                          (parse-blocks
+                            b
+                            (list-nth read 1)
+                            global-palette
+                            #none
+                            (list-prepend
+                              frames
+                              (build-frame
+                                control
+                                left
+                                top
+                                width
+                                height
+                                (integer=? (integer-bit-and flags 64) 64)
+                                (if (integer>? palette-entries 0)
+                                    (read-palette b palette-start palette-entries)
+                                    #none)
+                                (lzw-decompress (list-first read) min-code-size)))
+                            comments
+                            applications))
+                        (error "Malformed GIF: the image descriptor is truncated")))
+                  (error "Malformed GIF: the image descriptor is truncated")))
+             (#x3b
+              (dict "header" (parse-header b)
+                    "palette" global-palette
+                    "applications" (list->vector (list-reverse applications))
+                    "comments" (list->vector (list-reverse comments))
+                    "frames" (list->vector (list-reverse frames))
+                    "meta" (dict "format" "gif" "frames" (list-length frames))))
+             (_
+              (error
+                (string-concat
+                  "Malformed GIF: unexpected block introducer "
+                  (integer->string introducer 16)
+                  " at byte "
+                  (integer->string pos))))))))
+
+      ; Decode a bytes value containing a GIF file into a dict describing it, in
+      ; the following form:
+      ;
+      ;   (dict
+      ;     "header" (dict "version" ... "width" ... "height" ...
+      ;                    "colour-resolution" ... "sorted" ...
+      ;                    "background-index" ... "aspect-ratio" ...)
+      ;     "palette" (vector of (vector r g b), or #none when the file has no
+      ;               global colour table)
+      ;     "applications" (vector of (dict "identifier" ... "data" ...))
+      ;     "comments" (vector of strings)
+      ;     "frames" (vector of frame dicts)
+      ;     "meta" (dict "format" "gif" "frames" ...))
+      ;
+      ; A frame dict holds "left", "top", "width", "height", "interlaced",
+      ; "palette" (its own colour table, or #none), "delay" (hundredths of a
+      ; second), "disposal", "transparent-index" (or #none), and "pixels" (a
+      ; vector of rows, top-down, each a vector of palette indices).
+      ;
+      ; "colour-resolution" is the packed field as stored, which is the number of
+      ; bits per primary colour minus one.  "aspect-ratio" is likewise the stored
+      ; field, where 0 means no ratio is given.
+      (decode
+       (lambda (b)
+         (if (has-bytes? b 0 13)
+             (let ((version (bytes-slice b 0 6)))
+               (if (or (bytes=? version (string->bytes "GIF87a"))
+                       (bytes=? version (string->bytes "GIF89a")))
+                   (let ((palette-entries
+                          (if (integer=? (integer-bit-and (bytes-nth b 10) 128) 128)
+                              (table-entries (bytes-nth b 10))
+                              0)))
+                     (if (has-bytes? b 13 (integer* palette-entries 3))
+                         (parse-blocks
+                           b
+                           (integer+ 13 (integer* palette-entries 3))
+                           (if (integer>? palette-entries 0)
+                               (read-palette b 13 palette-entries)
+                               #none)
+                           (dict)
+                           (list)
+                           (list)
+                           (list))
+                         (error "Malformed GIF: the global colour table is truncated")))
+                   (error
+                     (string-concat
+                       "Not a GIF file: "
+                       (bytes->string-hex version)
+                       " is not a GIF87a or GIF89a signature"))))
+             (error "Not a GIF file: too short to contain a header")))))
+
+  (export decode))

@@ -1,0 +1,123 @@
+; Round-trip tests for the gif-decode and gif-encode pair.
+;
+; The pair carries the contract decode(encode(v)) == v for every GIF value tree v
+; that encode accepts.  These tests exercise that contract; the per-operation
+; behaviour of each half is tested in its own suite.
+;
+; The signature is the one field the round-trip does not preserve: decode reports
+; the version a file stores, and encode writes GIF89a, so a GIF87a file comes back
+; as GIF89a.  Every value the tests take from a 89a file therefore round-trips
+; unchanged.
+
+(let ((gif-decode (import "gif-decode"))
+      (gif-encode (import "gif-encode"))
+      (t (import "menai-test"))
+      (decode (:: gif-decode decode))
+      (encode (:: gif-encode encode))
+      (assert-equal (:: t assert-equal))
+      (expect-pass (:: t expect-pass))
+
+      ; A 2x2 still image with a four-entry global colour table, no extensions.
+      (plain (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff2c0000000002000200000203443405003b"))
+
+      ; A two-frame animation with a loop count, delays, disposal methods and a
+      ; transparent index.
+      (animated
+       (string-hex->bytes
+         "47494638396102000200f10000000000ff000000ff000000ff21ff0b4e45545343415045322e30030103000021f90409070000002c00000000020002000002034402050021f90404190000002c01000100010001000002025c01003b"))
+
+      ; A 3x1 file with a comment and a colour table of its own.
+      (local-palette
+       (string-hex->bytes
+         "47494638396103000100f10000000000ff000000ff000000ff21fe0968656c6c6f20676966002c0000000003000100810102030405060708090a0b0c02024454003b"))
+
+      ; A 4x9 interlaced file.
+      (interlaced
+       (string-hex->bytes
+         "47494638396104000900f10000000000ff000000ff000000ff2c000000000400090040020b848f26cb1b1f861c30ce02003b"))
+
+      ; A 2x1 file with no global colour table.
+      (no-global-palette (string-hex->bytes "474946383961020001007000002c0000000002000100800909090808080202440a003b"))
+
+      ; A still image is reproduced through decode then encode then decode.
+      (test-plain
+       (lambda ()
+         (let ((value (decode plain)))
+           (assert-equal (decode (encode value)) value))))
+
+      ; An animation is reproduced through decode then encode then decode.
+      (test-animated
+       (lambda ()
+         (let ((value (decode animated)))
+           (assert-equal (decode (encode value)) value))))
+
+      ; A file with a comment and a frame's own colour table is reproduced.
+      (test-local-palette
+       (lambda ()
+         (let ((value (decode local-palette)))
+           (assert-equal (decode (encode value)) value))))
+
+      ; An interlaced file is reproduced with its frame still marked interlaced.
+      (test-interlaced
+       (lambda ()
+         (let ((value (decode interlaced)))
+           (assert-equal (decode (encode value)) value))))
+
+      ; A file with no global colour table is reproduced without one.
+      (test-no-global-palette
+       (lambda ()
+         (let ((value (decode no-global-palette)))
+           (assert-equal (decode (encode value)) value))))
+
+      ; A value built rather than decoded round-trips, including a transparent
+      ; index and a delay that require a graphic control extension.
+      (test-built-value
+       (lambda ()
+         (let ((value
+                (dict "header" (dict "width" 2 "height" 2)
+                      "palette" (vector (vector 1 2 3) (vector 4 5 6) (vector 7 8 9) (vector 10 11 12))
+                      "comments" (vector "made up" "by hand")
+                      "frames" (vector
+                                 (dict "width" 2
+                                       "height" 2
+                                       "delay" 40
+                                       "disposal" 3
+                                       "transparent-index" 2
+                                       "pixels" (vector (vector 0 1) (vector 2 3)))))))
+           (let ((round-tripped (decode (encode value))))
+             (assert-equal
+               (let ((frame (vector-nth (dict-get round-tripped "frames") 0)))
+                 (list
+                   (dict-get round-tripped "palette")
+                   (dict-get round-tripped "comments")
+                   (dict-get frame "delay")
+                   (dict-get frame "disposal")
+                   (dict-get frame "transparent-index")
+                   (dict-get frame "pixels")))
+               (list
+                 (vector (vector 1 2 3) (vector 4 5 6) (vector 7 8 9) (vector 10 11 12))
+                 (vector "made up" "by hand")
+                 40
+                 3
+                 2
+                 (vector (vector 0 1) (vector 2 3))))))))
+
+      ; A comment is carried through a round trip as a string.
+      (test-comment-survives
+       (lambda ()
+         (assert-equal (dict-get (decode (encode (decode local-palette))) "comments") (vector "hello gif"))))
+
+      (tests
+       (list
+         (list
+           "round-trips"
+           (list
+             (expect-pass "a still image is reproduced" test-plain)
+             (expect-pass "an animation is reproduced" test-animated)
+             (expect-pass "a comment and a local colour table are reproduced" test-local-palette)
+             (expect-pass "an interlaced frame stays interlaced" test-interlaced)
+             (expect-pass "a file without a global colour table is reproduced" test-no-global-palette)
+             (expect-pass "a value built by hand is reproduced" test-built-value)
+             (expect-pass "a comment survives a round trip" test-comment-survives))))))
+
+  (export tests))

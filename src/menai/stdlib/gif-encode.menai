@@ -1,0 +1,473 @@
+; gif-encode — encodes a decoded GIF description as a GIF file.
+;
+; The input is the value gif-decode produces, so a pixel is a palette index, not
+; a colour, and the encoder writes exactly the indices, colour tables, frames and
+; extensions that value describes.  That makes the pair a value round-trip:
+; (decode (encode v)) reproduces v for every value v that encode accepts.
+;
+; Everything the format requires is written: the signature and logical screen
+; descriptor, the global colour table when the value has one, the application
+; extensions and comments in order, then each frame's graphic control
+; extension, image descriptor, colour table when the frame has its own, its
+; LZW-compressed pixel data, and finally the trailer.  A frame's pixels are
+; stored in the order its "interlaced" flag asks for.
+;
+; Image data is LZW compressed, restarting the dictionary whenever it is full,
+; which is what every decoder expects.  A frame's LZW minimum code size is
+; derived from the colour table its indices address: at least 2, and otherwise
+; the number of bits that table needs.
+;
+; A frame's graphic control extension is written only when it carries something:
+; a non-zero delay, a non-zero disposal method, or a transparent index.  A frame
+; with none of those needs no extension, and omitting it is what lets a still
+; image round-trip without one.
+
+(let ((signature "GIF89a")
+
+      ; The number of bits an index into a colour table of `count` entries
+      ; needs, and therefore the LZW minimum code size for that table.
+      (code-size-for
+       (lambda (count)
+         (let ((loop
+                (lambda (bits)
+                  (if (integer>=? (integer-bit-shift-left 1 bits) count)
+                      (integer-max bits 2)
+                      (loop (integer+ bits 1))))))
+           (loop 1))))
+
+      ; The bytes of a colour table, three per entry.
+      (palette-bytes
+       (lambda (palette)
+         (let ((count (vector-length palette)))
+           (if (and (integer>? count 0)
+                    (integer<=? count 256)
+                    (integer=? (integer-bit-and count (integer- count 1)) 0))
+               (let ((loop
+                      (lambda (i acc)
+                        (if (integer>=? i count)
+                            (apply bytes-concat (list-reverse acc))
+                            (let ((entry (vector-nth palette i)))
+                              (if (and (vector? entry)
+                                       (integer=? (vector-length entry) 3))
+                                  (loop
+                                    (integer+ i 1)
+                                    (list-prepend
+                                      acc
+                                      (bytes-concat
+                                        (bytes-append-u8 (bytes-concat) (vector-nth entry 0))
+                                        (bytes-append-u8 (bytes-concat) (vector-nth entry 1))
+                                        (bytes-append-u8 (bytes-concat) (vector-nth entry 2)))))
+                                  (error "gif-encode: each palette entry must be a vector of three channels")))))))
+                 (loop 0 (list)))
+               (error "gif-encode: a colour table must hold a power-of-two number of entries from 1 to 256")))))
+
+      ; The size field of a packed colour-table descriptor: one less than the
+      ; exponent of the table size, so a 2-entry table is 0, a 4-entry table 1
+      ; and a 256-entry table 7.  This is the table's own size, not the LZW code
+      ; size, which is never below 2.
+      (table-size-field
+       (lambda (count)
+         (let ((loop
+                (lambda (field)
+                  (if (integer>=? (integer-bit-shift-left 2 field) count)
+                      field
+                      (loop (integer+ field 1))))))
+           (loop 0))))
+
+      ; Split `data` into a chain of length-prefixed sub-blocks, ended by a
+      ; zero-length block.
+      (sub-blocks
+       (lambda (data)
+         (let ((loop
+                (lambda (start acc)
+                  (if (integer>=? start (bytes-length data))
+                      (bytes-concat (apply bytes-concat (list-reverse acc)) (bytes-append-u8 (bytes-concat) 0))
+                      (let ((end (integer-min (integer+ start 255) (bytes-length data))))
+                        (loop
+                          end
+                          (list-prepend
+                            acc
+                            (bytes-concat
+                              (bytes-append-u8 (bytes-concat) (integer- end start))
+                              (bytes-slice data start end)))))))))
+           (loop 0 (list)))))
+
+      ; Append `code` to the pending bits, writing out every complete byte.
+      ; Returns (list <pending bits> <pending bit count> <reversed output bytes>),
+      ; the output being a reversed list of byte values so that a byte costs a
+      ; list cell rather than a fresh bytes value.
+      (emit
+       (lambda (code width bitbuf bitcnt out)
+         (let ((filled (integer+ bitbuf (integer-bit-shift-left code bitcnt)))
+               (bits (integer+ bitcnt width)))
+           (let ((loop
+                  (lambda (buf pending acc)
+                    (if (integer<? pending 8)
+                        (list buf pending acc)
+                        (loop
+                          (integer-bit-shift-right buf 8)
+                          (integer- pending 8)
+                          (list-prepend acc (integer-bit-and buf 255)))))))
+             (loop filled bits out)))))
+
+      ; The row indices of an interlaced image in the order the file stores them:
+      ; four passes taking every eighth row from row 0, every eighth from row 4,
+      ; every fourth from row 2, and every second from row 1.
+      (interlace-order
+       (lambda (height)
+         (let ((pass
+                (lambda (start step)
+                  (let ((loop
+                         (lambda (y acc)
+                           (if (integer>=? y height)
+                               (list-reverse acc)
+                               (loop (integer+ y step) (list-prepend acc y))))))
+                    (loop start (list))))))
+           (list-concat (pass 0 8) (pass 4 8) (pass 2 4) (pass 1 2)))))
+
+      ; The pixel indices of a frame as a bytes value, one byte per pixel, in the
+      ; order the image data stores them.
+      ;
+      ; The accumulator is created here and threaded through one loop over rows
+      ; and columns, so every append after the first updates it in place.  A
+      ; per-row helper handed the accumulator would give it a second reference
+      ; and copy the row built so far on its first append.  See ADR-0064.
+      (flatten-pixels
+       (lambda (pixels width height interlaced)
+         (if (vector? pixels)
+             (if (integer=? (vector-length pixels) height)
+                 (let ((order
+                        (if interlaced
+                            (interlace-order height)
+                            (range 0 height))))
+                   (let ((loop
+                          (lambda (rows x acc)
+                            (if (list-null? rows)
+                                acc
+                                (if (integer>=? x width)
+                                    (loop (list-rest rows) 0 acc)
+                                    (let ((raw (vector-nth pixels (list-first rows))))
+                                      (if (vector? raw)
+                                          (if (integer=? (vector-length raw) width)
+                                              (let ((index (vector-nth raw x)))
+                                                (if (and (integer? index)
+                                                         (integer>=? index 0)
+                                                         (integer<=? index 255))
+                                                    (loop rows (integer+ x 1) (bytes-append-u8 acc index))
+                                                    (error "gif-encode: each pixel must be a palette index in 0..255")))
+                                              (error "gif-encode: each row must have \"width\" pixels"))
+                                          (error "gif-encode: each row must be a vector of pixels"))))))))
+                     (loop order 0 (bytes-concat))))
+                 (error "gif-encode: \"pixels\" must have one row per \"height\""))
+             (error "gif-encode: \"pixels\" must be a vector of rows"))))
+
+      ; Compress `indices` with LZW, returning the sub-block chain that carries
+      ; the codes.  The dictionary's code size grows as the dictionary grows and
+      ; restarts at 4096 entries, which the format requires a decoder to expect.
+      ;
+      ; The dictionary maps a prefix code and a following index to the code for
+      ; the two together, keyed by the prefix times 256 plus the index, so a
+      ; lookup and an insertion are both constant time.  The output bytes are a
+      ; reversed list, converted once at the end.
+      (lzw-compress
+       (lambda (indices min-code-size)
+         (let ((clear-code (integer-bit-shift-left 1 min-code-size))
+               (end-code (integer+ (integer-bit-shift-left 1 min-code-size) 1))
+               (opening (emit clear-code (integer+ min-code-size 1) 0 0 (list)))
+
+               ; Write the pending phrase and then the end code, and flush the
+               ; bits that do not fill a byte.
+               (finish
+                (lambda (last-code code-size bitbuf bitcnt out)
+                  (let ((phrase (emit last-code code-size bitbuf bitcnt out)))
+                    (let ((ended (emit end-code code-size (list-first phrase) (list-nth phrase 1) (list-nth phrase 2))))
+                      (let ((pending (list-first ended))
+                            (bits (list-nth ended 1))
+                            (bytes (list-nth ended 2)))
+                        (sub-blocks
+                          (list->bytes
+                            (list-reverse
+                              (if (integer>? bits 0)
+                                  (list-prepend bytes pending)
+                                  bytes)))))))))
+
+               (loop
+                (lambda (pos prefix code-size next-code dict bitbuf bitcnt out)
+                  (if (integer>=? pos (bytes-length indices))
+                      (finish prefix code-size bitbuf bitcnt out)
+                      (let ((index (bytes-nth indices pos)))
+                        (if (none? prefix)
+                            (loop (integer+ pos 1) index code-size next-code dict bitbuf bitcnt out)
+                            (let ((key (integer+ (integer* prefix 256) index)))
+                              (let ((known (dict-get dict key #none)))
+                                (if (none? known)
+                                    (let ((written (emit prefix code-size bitbuf bitcnt out)))
+                                      (if (integer=? next-code 4096)
+                                          (let ((restart
+                                                 (emit
+                                                   clear-code
+                                                   code-size
+                                                   (list-first written)
+                                                   (list-nth written 1)
+                                                   (list-nth written 2))))
+                                            (loop
+                                              (integer+ pos 1)
+                                              index
+                                              (integer+ min-code-size 1)
+                                              (integer+ end-code 1)
+                                              (dict)
+                                              (list-first restart)
+                                              (list-nth restart 1)
+                                              (list-nth restart 2)))
+                                          (loop
+                                            (integer+ pos 1)
+                                            index
+                                            (if (and (integer=? next-code (integer-bit-shift-left 1 code-size))
+                                                     (integer<? code-size 12))
+                                                (integer+ code-size 1)
+                                                code-size)
+                                            (integer+ next-code 1)
+                                            (dict-with dict key next-code)
+                                            (list-first written)
+                                            (list-nth written 1)
+                                            (list-nth written 2))))
+                                    (loop (integer+ pos 1) known code-size next-code dict bitbuf bitcnt out))))))))))
+           (loop
+             0
+             #none
+             (integer+ min-code-size 1)
+             (integer+ end-code 1)
+             (dict)
+             (list-first opening)
+             (list-nth opening 1)
+             (list-nth opening 2)))))
+
+      ; One frame's blocks: its graphic control extension when it carries
+      ; anything, then its image descriptor, colour table and image data.
+      (frame-bytes
+       (lambda (frame index palette)
+         (let ((left (dict-get frame "left" 0))
+               (top (dict-get frame "top" 0))
+               (width (dict-get frame "width"))
+               (height (dict-get frame "height"))
+               (local (dict-get frame "palette" #none))
+
+               (interlaced
+                (let ((flag (dict-get frame "interlaced" #f)))
+                  (if (boolean? flag)
+                      flag
+                      #f)))
+
+               (delay (dict-get frame "delay" 0))
+               (disposal (dict-get frame "disposal" 0))
+               (transparent (dict-get frame "transparent-index" #none)))
+           (if (and (integer? width)
+                    (integer? height)
+                    (integer>? width 0)
+                    (integer>? height 0))
+               (let ((local-palette
+                      (if (vector? local)
+                          local
+                          #none))
+
+                     (colour-table
+                      (if (vector? local)
+                          local
+                          palette)))
+                 (if (vector? colour-table)
+                     (let ((min-code-size (code-size-for (vector-length colour-table)))
+                           (indices (flatten-pixels (dict-get frame "pixels") width height interlaced))
+
+                           (control
+                            (if (and (integer=? delay 0)
+                                     (integer=? disposal 0)
+                                     (none? transparent))
+                                (bytes-concat)
+                                (bytes-concat
+                                  (bytes-append-u8 (bytes-append-u8 (bytes-concat) #x21) #xf9)
+                                  (bytes-append-u8 (bytes-concat) 4)
+                                  (bytes-append-u8
+                                    (bytes-concat)
+                                    (integer+
+                                      (integer-bit-shift-left disposal 2)
+                                      (if (none? transparent)
+                                          0
+                                          1)))
+                                  (bytes-append-u16-le (bytes-concat) delay)
+                                  (bytes-append-u8
+                                    (bytes-append-u8
+                                      (bytes-concat)
+                                      (if (none? transparent)
+                                          0
+                                          transparent))
+                                    0)))))
+                       (if (integer=? (bytes-length indices) (integer* width height))
+                           (bytes-concat
+                             control
+                             (bytes-append-u16-le (bytes-append-u8 (bytes-concat) #x2c) left)
+                             (bytes-concat
+                               (bytes-append-u16-le (bytes-concat) top)
+                               (bytes-append-u16-le (bytes-concat) width)
+                               (bytes-append-u16-le (bytes-concat) height)
+                               (bytes-append-u8
+                                 (bytes-concat)
+                                 (if (vector? local-palette)
+                                     (integer+
+                                       128
+                                       (table-size-field (vector-length local-palette))
+                                       (if interlaced 64 0))
+                                     (if interlaced 64 0))))
+                             (if (vector? local-palette)
+                                 (palette-bytes local-palette)
+                                 (bytes-concat))
+                             (bytes-append-u8 (bytes-concat) min-code-size)
+                             (lzw-compress indices min-code-size))
+                           (error
+                             (string-concat
+                               "gif-encode: frame "
+                               (integer->string index)
+                               " has \"width\" times \"height\" pixels, which its \"pixels\" does not match"))))
+                     (error
+                       (string-concat
+                         "gif-encode: frame "
+                         (integer->string index)
+                         " has no colour table of its own and the file has no global one"))))
+               (error
+                 (string-concat
+                   "gif-encode: frame "
+                   (integer->string index)
+                   " must have a positive integer \"width\" and \"height\""))))))
+
+      ; The application extensions, each an identifier followed by its data.
+      (application-bytes
+       (lambda (application)
+         (let ((identifier (dict-get application "identifier")))
+           (if (string? identifier)
+               (if (integer<=? (string-length identifier) 12)
+                   (bytes-concat
+                     (bytes-append-u8 (bytes-append-u8 (bytes-concat) #x21) #xff)
+                     (bytes-append-u8 (bytes-concat) (string-length identifier))
+                     (string->bytes identifier)
+                     (sub-blocks (dict-get application "data")))
+                   (error "gif-encode: an application identifier must be at most 12 bytes"))
+               (error "gif-encode: each application must have a string \"identifier\"")))))
+
+      ; A comment extension.
+      (comment-bytes
+       (lambda (comment)
+         (if (string? comment)
+             (bytes-concat
+               (bytes-append-u8 (bytes-append-u8 (bytes-concat) #x21) #xfe)
+               (sub-blocks (string->bytes comment)))
+             (error "gif-encode: each comment must be a string"))))
+
+      (all-application-bytes
+       (lambda (applications)
+         (if (vector? applications)
+             (let ((loop
+                    (lambda (i acc)
+                      (if (integer>=? i (vector-length applications))
+                          (apply bytes-concat (list-reverse acc))
+                          (loop (integer+ i 1) (list-prepend acc (application-bytes (vector-nth applications i))))))))
+               (loop 0 (list)))
+             (error "gif-encode: \"applications\" must be a vector"))))
+
+      (all-comment-bytes
+       (lambda (comments)
+         (if (vector? comments)
+             (let ((loop
+                    (lambda (i acc)
+                      (if (integer>=? i (vector-length comments))
+                          (apply bytes-concat (list-reverse acc))
+                          (loop (integer+ i 1) (list-prepend acc (comment-bytes (vector-nth comments i))))))))
+               (loop 0 (list)))
+             (error "gif-encode: \"comments\" must be a vector"))))
+
+      (all-frame-bytes
+       (lambda (frames palette)
+         (if (vector? frames)
+             (if (integer>? (vector-length frames) 0)
+                 (let ((loop
+                        (lambda (i acc)
+                          (if (integer>=? i (vector-length frames))
+                              (apply bytes-concat (list-reverse acc))
+                              (loop (integer+ i 1) (list-prepend acc (frame-bytes (vector-nth frames i) i palette)))))))
+                   (loop 0 (list)))
+                 (error "gif-encode: a file must have at least one frame"))
+             (error "gif-encode: \"frames\" must be a vector"))))
+
+      ; The logical screen descriptor and the global colour table.
+      (screen-bytes
+       (lambda (header palette)
+         (let ((width (dict-get header "width"))
+               (height (dict-get header "height"))
+               (colour-resolution (dict-get header "colour-resolution" 7))
+
+               (sorted
+                (let ((flag (dict-get header "sorted" #f)))
+                  (if (boolean? flag)
+                      flag
+                      #f)))
+
+               (background (dict-get header "background-index" 0))
+               (aspect (dict-get header "aspect-ratio" 0)))
+           (if (and (integer? width)
+                    (integer? height)
+                    (integer>? width 0)
+                    (integer>? height 0))
+               (bytes-concat
+                 (string->bytes signature)
+                 (bytes-append-u16-le (bytes-append-u16-le (bytes-concat) width) height)
+                 (bytes-append-u8
+                   (bytes-concat)
+                   (integer+
+                     (integer-bit-shift-left (integer-bit-and colour-resolution 7) 4)
+                     (if sorted 8 0)
+                     (if (vector? palette)
+                         (integer+ 128 (table-size-field (vector-length palette)))
+                         0)))
+                 (bytes-append-u8 (bytes-append-u8 (bytes-concat) background) aspect)
+                 (if (vector? palette)
+                     (palette-bytes palette)
+                     (bytes-concat)))
+               (error "gif-encode: \"header\" must have a positive integer \"width\" and \"height\"")))))
+
+      ; Encode the dict that gif-decode produces into a bytes value containing a
+      ; GIF file, so that (decode (encode v)) reproduces v for every value v that
+      ; this accepts.
+      ;
+      ; The input dict has the shape gif-decode produces:
+      ;
+      ;   (dict
+      ;     "header" (dict "version" ... "width" ... "height" ...
+      ;                    "colour-resolution" ... "sorted" ...
+      ;                    "background-index" ... "aspect-ratio" ...)
+      ;     "palette" (vector of (vector r g b), or #none)
+      ;     "applications" (vector of (dict "identifier" ... "data" ...))
+      ;     "comments" (vector of strings)
+      ;     "frames" (vector of frame dicts)
+      ;     "meta" ...)
+      ;
+      ; "palette" is written as the global colour table when it is a vector, and
+      ; a frame's own "palette" as its local one.  Every frame must be able to
+      ; address a colour table: its own, or the global one.
+      (encode
+       (lambda (container)
+         (if (dict? container)
+             (let ((header (dict-get container "header")))
+               (if (dict? header)
+                   (let ((palette
+                          (let ((value (dict-get container "palette" #none)))
+                            (if (vector? value)
+                                value
+                                #none))))
+                     (bytes-concat
+                       (screen-bytes header palette)
+                       (all-application-bytes (dict-get container "applications" (vector)))
+                       (all-comment-bytes (dict-get container "comments" (vector)))
+                       (all-frame-bytes (dict-get container "frames" (vector)) palette)
+                       (bytes-append-u8 (bytes-concat) #x3b)))
+                   (error "gif-encode: \"header\" must be a dict")))
+             (error "gif-encode: encode expects a dict")))))
+
+  (export encode))

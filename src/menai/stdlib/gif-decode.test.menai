@@ -1,0 +1,254 @@
+; Tests for gif-decode.menai
+
+(let ((gif (import "gif-decode"))
+      (t (import "menai-test"))
+      (decode (:: gif decode))
+      (assert-equal (:: t assert-equal))
+      (expect-pass (:: t expect-pass))
+      (expect-fail (:: t expect-fail))
+
+      ; A 2x2 GIF87a file with a four-entry global colour table and one image.
+      (plain (string-hex->bytes "47494638376102000200f10000000000ff000000ff000000ff2c0000000002000200000203443405003b"))
+
+      ; A 4x9 interlaced file whose row y is filled with the index y modulo 4.
+      (interlaced
+       (string-hex->bytes
+         "47494638396104000900f10000000000ff000000ff000000ff2c000000000400090040020b848f26cb1b1f861c30ce02003b"))
+
+      ; A two-frame file with a loop count, a delay, a disposal method and a
+      ; transparent index on the first frame, and a one-pixel second frame
+      ; positioned inside the screen.
+      (animated
+       (string-hex->bytes
+         "47494638396102000200f10000000000ff000000ff000000ff21ff0b4e45545343415045322e30030103000021f90409070000002c00000000020002000002034402050021f90404190000002c01000100010001000002025c01003b"))
+
+      ; A 3x1 file carrying a comment and a four-entry table of its own, whose
+      ; entries differ from the global ones.
+      (local-palette
+       (string-hex->bytes
+         "47494638396103000100f10000000000ff000000ff000000ff21fe0968656c6c6f20676966002c0000000003000100810102030405060708090a0b0c02024454003b"))
+
+      ; A 2x1 file with no global colour table at all.
+      (no-global-palette (string-hex->bytes "474946383961020001007000002c0000000002000100800909090808080202440a003b"))
+
+      ; The logical screen descriptor is reported field by field.
+      (test-header
+       (lambda ()
+         (assert-equal
+           (dict-get (decode plain) "header")
+           (dict "version" "GIF87a"
+                 "width" 2
+                 "height" 2
+                 "colour-resolution" 7
+                 "sorted" #f
+                 "background-index" 0
+                 "aspect-ratio" 0))))
+
+      ; The global colour table is reported as a vector of entries.
+      (test-global-palette
+       (lambda ()
+         (assert-equal
+           (dict-get (decode plain) "palette")
+           (vector (vector 0 0 0) (vector 255 0 0) (vector 0 255 0) (vector 0 0 255)))))
+
+      ; A file without a global colour table reports #none for it.
+      (test-no-global-palette
+       (lambda ()
+         (assert-equal (dict-get (decode no-global-palette) "palette") #none)))
+
+      ; A pixel is a palette index, so the grid is the indices as stored.
+      (test-pixels
+       (lambda ()
+         (assert-equal
+           (dict-get (vector-nth (dict-get (decode plain) "frames") 0) "pixels")
+           (vector (vector 0 1) (vector 2 3)))))
+
+      ; The metadata names the format and counts the frames.
+      (test-meta
+       (lambda ()
+         (assert-equal (dict-get (decode plain) "meta") (dict "format" "gif" "frames" 1))))
+
+      ; An interlaced frame is reported interlaced with its rows in raster order.
+      (test-interlaced-rows
+       (lambda ()
+         (let ((frame (vector-nth (dict-get (decode interlaced) "frames") 0)))
+           (assert-equal
+             (list
+               (dict-get frame "interlaced")
+               (dict-get frame "width")
+               (dict-get frame "height")
+               (dict-get frame "pixels"))
+             (list
+               #t
+               4
+               9
+               (vector
+                 (vector 0 0 0 0)
+                 (vector 1 1 1 1)
+                 (vector 2 2 2 2)
+                 (vector 3 3 3 3)
+                 (vector 0 0 0 0)
+                 (vector 1 1 1 1)
+                 (vector 2 2 2 2)
+                 (vector 3 3 3 3)
+                 (vector 0 0 0 0)))))))
+
+      ; A file's frames are all reported, in order.
+      (test-frame-count
+       (lambda ()
+         (assert-equal (vector-length (dict-get (decode animated) "frames")) 2)))
+
+      ; The first frame's graphic control fields are reported.
+      (test-frame-control
+       (lambda ()
+         (let ((frame (vector-nth (dict-get (decode animated) "frames") 0)))
+           (assert-equal
+             (list
+               (dict-get frame "delay")
+               (dict-get frame "disposal")
+               (dict-get frame "transparent-index")
+               (dict-get frame "pixels"))
+             (list 7 2 0 (vector (vector 0 1) (vector 1 0)))))))
+
+      ; A frame's position on the screen is reported.
+      (test-frame-position
+       (lambda ()
+         (let ((frame (vector-nth (dict-get (decode animated) "frames") 1)))
+           (assert-equal
+             (list
+               (dict-get frame "left")
+               (dict-get frame "top")
+               (dict-get frame "width")
+               (dict-get frame "height")
+               (dict-get frame "pixels"))
+             (list 1 1 1 1 (vector (vector 3)))))))
+
+      ; A frame with no graphic control extension reports no delay, no disposal
+      ; and no transparent index.
+      (test-frame-without-control
+       (lambda ()
+         (let ((frame (vector-nth (dict-get (decode plain) "frames") 0)))
+           (assert-equal
+             (list (dict-get frame "delay") (dict-get frame "disposal") (dict-get frame "transparent-index"))
+             (list 0 0 #none)))))
+
+      ; The loop count extension is reported as an application extension.
+      (test-application-extensions
+       (lambda ()
+         (let ((applications (dict-get (decode animated) "applications")))
+           (assert-equal
+             (list
+               (vector-length applications)
+               (dict-get (vector-nth applications 0) "identifier")
+               (bytes->list (dict-get (vector-nth applications 0) "data")))
+             (list 1 "NETSCAPE2.0" (list 1 3 0))))))
+
+      ; Comments are reported in order, as strings.
+      (test-comments
+       (lambda ()
+         (assert-equal (dict-get (decode local-palette) "comments") (vector "hello gif"))))
+
+      ; A frame's own colour table is reported in its "palette", leaving the
+      ; file's global one untouched.
+      (test-local-palette
+       (lambda ()
+         (let ((result (decode local-palette)))
+           (assert-equal
+             (list (dict-get result "palette") (dict-get (vector-nth (dict-get result "frames") 0) "palette"))
+             (list
+               (vector (vector 0 0 0) (vector 255 0 0) (vector 0 255 0) (vector 0 0 255))
+               (vector (vector 1 2 3) (vector 4 5 6) (vector 7 8 9) (vector 10 11 12)))))))
+
+      ; A file of two bytes is rejected as too short.
+      (test-rejects-short-file
+       (lambda ()
+         (decode (string-hex->bytes "4749"))))
+
+      ; A file that does not begin with a GIF signature is rejected.
+      (test-rejects-bad-signature
+       (lambda ()
+         (decode
+           (string-hex->bytes "58494638396102000200f10000000000ff000000ff000000ff2c0000000002000200000203443405003b"))))
+
+      ; A block introducer that the format does not define is rejected.
+      (test-rejects-unknown-block
+       (lambda ()
+         (decode
+           (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff0000000002000200000203443405003b"))))
+
+      ; A file that ends before the trailer is rejected.
+      (test-rejects-truncated
+       (lambda ()
+         (decode
+           (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff2c0000000002000200000203443405"))))
+
+      ; A data sub-block that claims more bytes than the file holds is rejected.
+      (test-rejects-overlong-sub-block
+       (lambda ()
+         (decode
+           (string-hex->bytes
+             "47494638396102000200f10000000000ff000000ff000000ff2c00000000020002000002ff44340500003b"))))
+
+      ; Image data that ends in the middle of a code is rejected.
+      (test-rejects-truncated-code
+       (lambda ()
+         (decode
+           (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff2c000000000200020000020144003b"))))
+
+      ; Image data naming a code the dictionary does not hold is rejected.
+      (test-rejects-bad-code
+       (lambda ()
+         (decode
+           (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff2c00000000020002000002027c01003b"))))
+
+      (tests
+       (list
+         (list
+           "header"
+           (list
+             (expect-pass "the screen descriptor is reported" test-header)
+             (expect-pass "the global colour table is reported" test-global-palette)
+             (expect-pass "a missing global colour table is #none" test-no-global-palette)
+             (expect-pass "the metadata names the format" test-meta)))
+
+         (list
+           "image"
+           (list
+             (expect-pass "pixels are palette indices" test-pixels)
+             (expect-pass "an interlaced frame is reported in raster order" test-interlaced-rows)
+             (expect-pass "a frame without a control extension reports defaults" test-frame-without-control)))
+
+         (list
+           "animation"
+           (list
+             (expect-pass "every frame is reported" test-frame-count)
+             (expect-pass "a frame's delay, disposal and transparency are reported" test-frame-control)
+             (expect-pass "a frame's position is reported" test-frame-position)
+             (expect-pass "a loop count is reported as an application extension" test-application-extensions)))
+
+         (list
+           "extensions"
+           (list
+             (expect-pass "comments are reported" test-comments)
+             (expect-pass "a frame's own colour table is reported" test-local-palette)))
+
+         (list
+           "errors"
+           (list
+             (expect-fail "rejects a file too short to hold a header" test-rejects-short-file "too short")
+             (expect-fail "rejects a file without a GIF signature" test-rejects-bad-signature "Not a GIF file")
+             (expect-fail "rejects an undefined block introducer"
+                          test-rejects-unknown-block
+                          "unexpected block introducer")
+             (expect-fail "rejects a file that ends inside a block" test-rejects-truncated "ends inside a block")
+             (expect-fail "rejects a sub-block longer than the file"
+                          test-rejects-overlong-sub-block
+                          "runs past the end of the file")
+             (expect-fail "rejects image data ending in the middle of a code"
+                          test-rejects-truncated-code
+                          "ends in the middle of a code")
+             (expect-fail "rejects image data naming an unknown code"
+                          test-rejects-bad-code
+                          "which the dictionary does not hold"))))))
+
+  (export tests))

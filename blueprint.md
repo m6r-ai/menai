@@ -17,8 +17,8 @@ value — for example a BMP image into a dict of header fields plus a normalised
 pixel grid, or a DOCX package into the parts it contains. The standard library
 ships decoders for JSON (`json-decode`), CSV (`csv-decode`), XML (`xml-decode`),
 HTML (`html-decode`), BMP (`bmp-decode`), PNG (`png-decode`), JPEG
-(`jpeg-decode`), the OOXML packages DOCX, XLSX and PPTX (`docx-decode`,
-`xlsx-decode`, `pptx-decode`), ZIP (`zip-entries`, `zip-extract`), tar
+(`jpeg-decode`), GIF (`gif-decode`), the OOXML packages DOCX, XLSX and PPTX
+(`docx-decode`, `xlsx-decode`, `pptx-decode`), ZIP (`zip-entries`, `zip-extract`), tar
 (`tar-entries`, `tar-extract`), zlib (`zlib-decompress`), gzip
 (`gzip-decompress`), raw DEFLATE (`deflate-decompress`) and Base64
 (`base64-decode`), with the matching encoders and compressors alongside them, and

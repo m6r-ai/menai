@@ -4,6 +4,9 @@
 
 New features:
 
+- `gif-decode` decodes GIF files and `gif-encode` writes them back, as a codec
+  pair.  A pixel is a palette index rather than a colour, so the shared colour
+  tables, animation and transparency survive the round trip.
 - Renamed the old `MOVE` VM opcode to `COPY` because it has copy semantics, not
   move semantics.
 - Added a new `MOVE` opcode that has move semantics (doesn't change the reference
@@ -28,6 +31,14 @@ New features:
   update into the parameter's own slot.
 - A self-loop back edge that resets a parameter to a constant no longer costs a
   `MOVE` for the other parameters it updates.
+
+Bug fixes:
+
+- Jump-over-jump elimination rewrote a conditional and the jump after it when a
+  label between them was another jump's target, so a block that control could
+  enter at that label lost its exit and ran on into the wrong block.  The
+  branch/load/return fold skipped targeted labels the same way, dropping a load
+  that a path entering between the branch and the return could reach.
 
 ## v0.13.0 (2026-11-30)
 

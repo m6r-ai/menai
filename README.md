@@ -36,6 +36,7 @@ written entirely in Menai. It implements useful binary and text processing featu
 | `csv-decode` / `csv-encode` | Read and write RFC 4180 CSV |
 | `deflate-compress` / `deflate-decompress` | Compress and decompress raw DEFLATE streams (RFC 1951) |
 | `docx-decode` / `docx-encode` | Decode a DOCX package into its parts as a value tree, and encode it back |
+| `gif-decode` / `gif-encode` | Read and write GIF files, including palettes, animation and transparency |
 | `gzip-compress` / `gzip-decompress` | Compress and decompress gzip streams (RFC 1952) |
 | `html-decode` / `html-encode` | Parse an HTML document into a value tree, and serialise it back |
 | `jpeg-decode` / `jpeg-encode` | Read and write baseline sequential JPEG images |

@@ -1,0 +1,211 @@
+; Tests for gif-encode.menai
+
+(let ((gif-encode (import "gif-encode"))
+      (gif-decode (import "gif-decode"))
+      (t (import "menai-test"))
+      (encode (:: gif-encode encode))
+      (decode (:: gif-decode decode))
+      (assert-equal (:: t assert-equal))
+      (expect-pass (:: t expect-pass))
+      (expect-fail (:: t expect-fail))
+
+      ; A 2x2 file with a four-entry global colour table and no extensions.
+      (plain "47494638376102000200f10000000000ff000000ff000000ff2c0000000002000200000203443405003b")
+
+      ; A two-frame file with a loop count, delays, disposal methods and a
+      ; transparent index.
+      (animated
+       "47494638396102000200f10000000000ff000000ff000000ff21ff0b4e45545343415045322e30030103000021f90409070000002c00000000020002000002034402050021f90404190000002c01000100010001000002025c01003b")
+
+      ; A 3x1 file carrying a comment and a four-entry colour table of its own.
+      (local-palette
+       "47494638396103000100f10000000000ff000000ff000000ff21fe0968656c6c6f20676966002c0000000003000100810102030405060708090a0b0c02024454003b")
+
+      ; A 4x9 interlaced file.
+      (interlaced
+       "47494638396104000900f10000000000ff000000ff000000ff2c000000000400090040020b848f26cb1b1f861c30ce02003b")
+
+      ; The signature the encoder writes, which needs no 89a extension here.
+      (signature (string->bytes "GIF89a"))
+
+      ; A file value with one frame and a four-entry global colour table.
+      (make-plain
+       (lambda ()
+         (dict "header" (dict "width" 2 "height" 2)
+               "palette" (vector (vector 0 0 0) (vector 255 0 0) (vector 0 255 0) (vector 0 0 255))
+               "frames" (vector (dict "width" 2 "height" 2 "pixels" (vector (vector 0 1) (vector 2 3)))))))
+
+      ; A still image is written byte for byte, apart from the signature the
+      ; encoder always uses.
+      (test-plain-bytes
+       (lambda ()
+         (assert-equal
+           (bytes->string-hex (encode (make-plain)))
+           (bytes->string-hex
+             (bytes-concat
+               signature
+               (bytes-slice (string-hex->bytes plain) 6 (bytes-length (string-hex->bytes plain))))))))
+
+      ; The two-frame file is written byte for byte.
+      (test-animated-bytes
+       (lambda ()
+         (assert-equal
+           (bytes->string-hex (encode (decode (string-hex->bytes animated))))
+           (bytes->string-hex (string-hex->bytes animated)))))
+
+      ; A comment and a frame's own colour table are written byte for byte.
+      (test-local-palette-bytes
+       (lambda ()
+         (assert-equal
+           (bytes->string-hex (encode (decode (string-hex->bytes local-palette))))
+           (bytes->string-hex (string-hex->bytes local-palette)))))
+
+      ; An interlaced frame is written with its rows in interlace order.
+      (test-interlaced-bytes
+       (lambda ()
+         (assert-equal
+           (bytes->string-hex (encode (decode (string-hex->bytes interlaced))))
+           (bytes->string-hex (string-hex->bytes interlaced)))))
+
+      ; A frame that carries no delay, disposal method or transparent index is
+      ; written without a graphic control extension.
+      (test-no-control-extension
+       (lambda ()
+         (assert-equal (bytes-index (encode (make-plain)) (string-hex->bytes "21f9")) #none)))
+
+      ; A frame with a delay is written with a graphic control extension.
+      (test-control-extension-present
+       (lambda ()
+         (let ((value (make-plain)))
+           (let ((frame (dict-with (vector-nth (dict-get value "frames") 0) "delay" 12)))
+             (assert-equal
+               (bytes-index (encode (dict-with value "frames" (vector frame))) (string-hex->bytes "21f90400"))
+               25)))))
+
+      ; A loop count written as an application extension is written back.
+      (test-application-extension
+       (lambda ()
+         (assert-equal (bytes-index (encode (decode (string-hex->bytes animated))) (string->bytes "NETSCAPE2.0")) 28)))
+
+      ; A non-dict argument is rejected.
+      (test-rejects-non-dict
+       (lambda ()
+         (encode "not a dict")))
+
+      ; A value with no header is rejected.
+      (test-rejects-missing-header
+       (lambda ()
+         (encode (dict "frames" (vector)))))
+
+      ; A file must have at least one frame.
+      (test-rejects-no-frames
+       (lambda ()
+         (encode (dict "header" (dict "width" 1 "height" 1) "frames" (vector)))))
+
+      ; A frame's pixel grid must hold one row per row of the frame.
+      (test-rejects-pixel-count
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 2 "height" 2)
+                 "palette" (vector (vector 0 0 0) (vector 255 255 255))
+                 "frames" (vector (dict "width" 2 "height" 2 "pixels" (vector (vector 0 1))))))))
+
+      ; A pixel must be an index in 0..255.
+      (test-rejects-pixel-index
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "palette" (vector (vector 0 0 0) (vector 255 255 255))
+                 "frames" (vector (dict "width" 1 "height" 1 "pixels" (vector (vector 300))))))))
+
+      ; A frame whose row is not a vector is rejected.
+      (test-rejects-non-vector-row
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "palette" (vector (vector 0 0 0) (vector 255 255 255))
+                 "frames" (vector (dict "width" 1 "height" 1 "pixels" (vector "not a row")))))))
+
+      ; A frame that can address no colour table is rejected.
+      (test-rejects-no-colour-table
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "frames" (vector (dict "width" 1 "height" 1 "pixels" (vector (vector 0))))))))
+
+      ; A colour table whose length is not a power of two is rejected.
+      (test-rejects-bad-palette-size
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "palette" (vector (vector 0 0 0) (vector 1 1 1) (vector 2 2 2))
+                 "frames" (vector (dict "width" 1 "height" 1 "pixels" (vector (vector 0))))))))
+
+      ; A colour table entry that is not three channels is rejected.
+      (test-rejects-bad-palette-entry
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "palette" (vector (vector 0 0) (vector 1 1 1))
+                 "frames" (vector (dict "width" 1 "height" 1 "pixels" (vector (vector 0))))))))
+
+      ; A comment that is not a string is rejected.
+      (test-rejects-non-string-comment
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "palette" (vector (vector 0 0 0) (vector 1 1 1))
+                 "comments" (vector 42)
+                 "frames" (vector (dict "width" 1 "height" 1 "pixels" (vector (vector 0))))))))
+
+      ; An application identifier longer than a block header can carry is
+      ; rejected.
+      (test-rejects-long-identifier
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "palette" (vector (vector 0 0 0) (vector 1 1 1))
+                 "applications" (vector (dict "identifier" "NETSCAPE2.0EXTRA" "data" (bytes-concat)))
+                 "frames" (vector (dict "width" 1 "height" 1 "pixels" (vector (vector 0))))))))
+
+      (tests
+       (list
+         (list
+           "bytes"
+           (list
+             (expect-pass "a still image is written byte for byte" test-plain-bytes)
+             (expect-pass "an animation is written byte for byte" test-animated-bytes)
+             (expect-pass "a comment and a colour table are written byte for byte" test-local-palette-bytes)
+             (expect-pass "an interlaced frame is written in interlace order" test-interlaced-bytes)))
+
+         (list
+           "blocks"
+           (list
+             (expect-pass "a frame carrying nothing has no control extension" test-no-control-extension)
+             (expect-pass "a frame with a delay has a control extension" test-control-extension-present)
+             (expect-pass "an application extension is written" test-application-extension)))
+
+         (list
+           "errors"
+           (list
+             (expect-fail "rejects a non-dict argument" test-rejects-non-dict "expects a dict")
+             (expect-fail "rejects a missing header" test-rejects-missing-header "\"header\" must be a dict")
+             (expect-fail "rejects a file with no frames" test-rejects-no-frames "at least one frame")
+             (expect-fail "rejects a pixel grid with too few rows" test-rejects-pixel-count "one row per")
+             (expect-fail "rejects a pixel that is not an index" test-rejects-pixel-index "palette index")
+             (expect-fail "rejects a row that is not a vector" test-rejects-non-vector-row "must be a vector of pixels")
+             (expect-fail "rejects a frame with no colour table" test-rejects-no-colour-table "no colour table")
+             (expect-fail "rejects a colour table that is not a power of two"
+                          test-rejects-bad-palette-size
+                          "power-of-two")
+             (expect-fail "rejects a colour table entry that is not three channels"
+                          test-rejects-bad-palette-entry
+                          "three channels")
+             (expect-fail "rejects a comment that is not a string"
+                          test-rejects-non-string-comment
+                          "each comment must be a string")
+             (expect-fail "rejects an over-long application identifier"
+                          test-rejects-long-identifier
+                          "at most 12 bytes"))))))
+
+  (export tests))
