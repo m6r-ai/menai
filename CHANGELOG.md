@@ -32,6 +32,10 @@ New features:
 - A self-loop back edge that resets a parameter to a constant no longer costs a
   `MOVE` for the other parameters it updates.
 
+Internal structure changes:
+
+- Added `gif-decode` and `gif-encode` benchmark suites.
+
 Bug fixes:
 
 - Jump-over-jump elimination rewrote a conditional and the jump after it when a

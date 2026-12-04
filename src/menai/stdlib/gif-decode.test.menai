@@ -15,6 +15,12 @@
        (string-hex->bytes
          "47494638396104000900f10000000000ff000000ff000000ff2c000000000400090040020b848f26cb1b1f861c30ce02003b"))
 
+      ; A 2x4 file of two stacked 2x2 frames, neither carrying a graphic control
+      ; extension, and whose pixels differ so the frames are told apart.
+      (two-frames
+       (string-hex->bytes
+         "47494638396102000400f100000028ff0745fc0e62f9157ff62c0000000002000200000203442205002c0000020002000200000203d40605003b"))
+
       ; A two-frame file with a loop count, a delay, a disposal method and a
       ; transparent index on the first frame, and a one-pixel second frame
       ; positioned inside the screen.
@@ -131,6 +137,20 @@
            (assert-equal
              (list (dict-get frame "delay") (dict-get frame "disposal") (dict-get frame "transparent-index"))
              (list 0 0 #none)))))
+
+      ; A frame that follows another in a file with no graphic control extension
+      ; reports the same defaults, and its pixels are read at its own position.
+      (test-later-frame-without-control
+       (lambda ()
+         (let ((frame (vector-nth (dict-get (decode two-frames) "frames") 1)))
+           (assert-equal
+             (list
+               (dict-get frame "top")
+               (dict-get frame "delay")
+               (dict-get frame "disposal")
+               (dict-get frame "transparent-index")
+               (dict-get frame "pixels"))
+             (list 2 0 0 #none (vector (vector 2 3) (vector 3 0)))))))
 
       ; The loop count extension is reported as an application extension.
       (test-application-extensions
@@ -301,6 +321,8 @@
            (list
              (expect-pass "every frame is reported" test-frame-count)
              (expect-pass "a frame's delay, disposal and transparency are reported" test-frame-control)
+             (expect-pass "a frame following one with no control extension reports defaults"
+                          test-later-frame-without-control)
              (expect-pass "a frame's position is reported" test-frame-position)
              (expect-pass "a loop count is reported as an application extension" test-application-extensions)))
 

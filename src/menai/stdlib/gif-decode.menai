@@ -333,7 +333,7 @@
                             b
                             (list-nth read 1)
                             global-palette
-                            #none
+                            (dict)
                             (list-prepend
                               frames
                               (build-frame
