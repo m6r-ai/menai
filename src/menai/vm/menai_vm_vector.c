@@ -30,10 +30,87 @@ alloc_menai_vector(MenaiVMState *vs, ssize_t n)
 
     MENAI_SET_MAGIC((MenaiValue *)obj);
     obj->length = n;
+    obj->cap = n;
     obj->owner = NULL;
     obj->data = obj->inline_data;
 
     return obj;
+}
+
+/*
+ * menai_vector_reserve — return a vector able to hold `extra` more elements.
+ *
+ * Returns v itself when it already has the room, otherwise a replacement with
+ * cap = 2 * (length + extra) whose first length slots are a retained copy of v's.
+ * The replacement is a new reference and v is left intact, so the caller must
+ * release v when it swaps one for the other — this mirrors menai_bytes_reserve.
+ *
+ * Returns NULL on allocation failure.
+ */
+MenaiVector *
+menai_vector_reserve(MenaiVMState *vs, MenaiVector *v, ssize_t extra)
+{
+    if (extra <= v->cap - v->length) {
+        return v;
+    }
+
+    ssize_t length = v->length;
+    ssize_t new_cap = (length + extra) * 2;
+    MenaiVector *obj = alloc_menai_vector(vs, new_cap);
+    if (obj == NULL) {
+        return NULL;
+    }
+
+    for (ssize_t i = 0; i < length; i++) {
+        menai_value_retain(v->data[i]);
+        obj->inline_data[i] = v->data[i];
+    }
+
+    obj->length = length;
+
+    return obj;
+}
+
+/*
+ * menai_vector_append_slot — append the elements of b to the value in *slot.
+ *
+ * The caller must have established that the value is unobservable — the four
+ * conditions at OP_VECTOR_CONCAT — because this grows the object the slot holds
+ * and leaves the reference in the slot either way.  When the buffer is full the
+ * replacement is installed in the slot and the old object released, so the
+ * instruction that called this simply breaks.
+ *
+ * b is left untouched and its elements are retained once for the receiver.
+ * A vector holds values that can retain, so unlike bytes there is no
+ * self-reference case to consider here: the caller's `b != a` test has already
+ * excluded a source aliasing the receiver.
+ *
+ * Returns 0 on success and -1 on allocation failure, having left *slot alone.
+ */
+int
+menai_vector_append_slot(MenaiVMState *vs, MenaiValue **slot, MenaiVector *b)
+{
+    MenaiVector *v = (MenaiVector *)*slot;
+    MenaiVector *grown = menai_vector_reserve(vs, v, b->length);
+    if (grown == NULL) {
+        return -1;
+    }
+
+    if (grown != v) {
+        menai_value_release(vs, *slot);
+        *slot = (MenaiValue *)grown;
+    }
+
+    ssize_t at = grown->length;
+    for (ssize_t i = 0; i < b->length; i++) {
+        MenaiValue *elem = b->data[i];
+        menai_value_retain(elem);
+        grown->data[at + i] = elem;
+    }
+
+    grown->length = at + b->length;
+
+    return 0;
 }
 
 MenaiVector *
@@ -55,6 +132,7 @@ alloc_menai_vector_from_slice(MenaiVMState *vs, MenaiVector *v, ssize_t start, s
     view->owner = owner;
     view->data = v->data + start;
     view->length = end - start;
+    view->cap = view->length;
 
     return view;
 }

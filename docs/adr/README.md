@@ -153,3 +153,4 @@ What costs, risks, or constraints does this decision impose?
 | [0074](0074-complex-is-a-standard-library-capability.md) | Complex numbers are a standard library capability, not a language type | Accepted |
 | [0075](0075-a-copy-and-a-move-are-different-operations.md) | A copy and a move are different operations | Accepted |
 | [0076](0076-move-transfers-a-value.md) | MOVE transfers a value out of its source slot | Accepted |
+| [0077](0077-vector-growth-in-place.md) | A vector grows in place, and `vector-fill` is an opcode | Accepted |

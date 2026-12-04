@@ -260,6 +260,61 @@ class TestVectors:
         with pytest.raises(MenaiEvalError):
             menai.evaluate('(vector-slice (vector 1 2 3) 0 2.5)')
 
+    def test_concat_leaves_the_original_unchanged(self, menai):
+        """An observable vector is unchanged by a concat onto it."""
+        expression = (
+            '(let ((v (vector 1 2)))'
+            '  (list (vector->list v) (vector->list (vector-concat v (vector 3 4)))))'
+        )
+        assert menai.evaluate(expression) == [[1, 2], [1, 2, 3, 4]]
+
+    def test_concat_in_a_loop_builds_every_piece(self, menai):
+        """A loop-carried accumulator concatenates each piece in order."""
+        expression = (
+            '(let ((piece (vector "a" "b")))'
+            '  (let ((loop (lambda (i acc)'
+            '               (if (integer=? i 3) acc (loop (integer+ i 1) (vector-concat acc piece))))))'
+            '    (vector->list (loop 0 (vector)))))'
+        )
+        assert menai.evaluate(expression) == ["a", "b", "a", "b", "a", "b"]
+
+    def test_concat_leaves_a_live_binding_unchanged(self, menai):
+        """Two concats from one value each produce their own result."""
+        expression = (
+            '(let ((keep (vector 1)))'
+            '  (let ((a (vector-concat keep (vector 2)))'
+            '        (c (vector-concat keep (vector 3))))'
+            '    (list (vector->list keep) (vector->list a) (vector->list c))))'
+        )
+        assert menai.evaluate(expression) == [[1], [1, 2], [1, 3]]
+
+    def test_concat_through_a_slice_leaves_the_parent_unchanged(self, menai):
+        """Concatenating onto a slice view neither grows it in place nor touches its parent."""
+        expression = (
+            '(let ((parent (vector 1 2 3 4)))'
+            '  (let ((view (vector-slice parent 1 3)))'
+            '    (list (vector->list (vector-concat view (vector 9))) (vector->list parent))))'
+        )
+        assert menai.evaluate(expression) == [[2, 3, 9], [1, 2, 3, 4]]
+
+    def test_concat_of_a_value_with_itself(self, menai):
+        """An accumulator concatenated with itself doubles its own contents."""
+        expression = (
+            '(let ((loop (lambda (i acc)'
+            '               (if (integer=? i 3) acc (loop (integer+ i 1) (vector-concat acc acc))))))'
+            '  (vector->list (loop 0 (vector 1 2))))'
+        )
+        assert menai.evaluate(expression) == [1, 2] * 8
+
+    def test_concat_of_an_empty_piece_leaves_the_accumulator_alone(self, menai):
+        """Concatenating nothing returns an equal vector without disturbing the accumulator."""
+        expression = (
+            '(let ((loop (lambda (i acc)'
+            '               (if (integer=? i 3) acc (loop (integer+ i 1) (vector-concat acc (vector)))))))'
+            '  (vector->list (loop 0 (vector 7))))'
+        )
+        assert menai.evaluate(expression) == [7]
+
     @pytest.mark.parametrize("expression,expected", [
         ('(vector-concat (vector) (vector))', '#vector()'),
         ('(vector-concat (vector 1 2) (vector))', '#vector(1 2)'),
@@ -331,6 +386,34 @@ class TestVectors:
 
         with pytest.raises(MenaiEvalError):
             menai.evaluate('(list->vector (vector 1 2))')
+
+    @pytest.mark.parametrize("expression,expected", [
+        ('(vector-fill 3 0)', '#vector(0 0 0)'),
+        ('(vector-fill 0 9)', '#vector()'),
+        ('(vector-fill 1 "a")', '#vector("a")'),
+        ('(vector-length (vector-fill 100000 7))', '100000'),
+    ])
+    def test_vector_fill(self, menai, expression, expected):
+        """Test vector-fill builds a vector of n copies of a value."""
+        assert menai.evaluate_and_format(expression) == expected
+
+    def test_vector_fill_copies_of_a_heap_value_are_independent(self, menai):
+        """Every element of a filled vector is a reference to the same value, unchanged by use."""
+        expression = (
+            '(let ((v (vector-fill 2 (vector 1 2))))'
+            '  (list (vector->list (vector-nth v 0)) (vector->list (vector-nth (vector-with v 1 (vector 9)) 0))))'
+        )
+        assert menai.evaluate(expression) == [[1, 2], [1, 2]]
+
+    def test_vector_fill_rejects_a_negative_count(self, menai):
+        """A negative element count is rejected rather than producing a vector."""
+        with pytest.raises(MenaiEvalError):
+            menai.evaluate('(vector-fill -1 0)')
+
+    def test_vector_fill_rejects_a_non_integer_count(self, menai):
+        """A count that is not an integer is rejected."""
+        with pytest.raises(MenaiEvalError):
+            menai.evaluate('(vector-fill "3" 0)')
 
     @pytest.mark.parametrize("expression,expected", [
         ('(map-vector (lambda (x) (integer* x 2)) (vector 1 2 3))', '#vector(2 4 6)'),

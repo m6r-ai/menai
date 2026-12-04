@@ -385,13 +385,13 @@ Syntax: (operator arg1 arg2 ...)
 - Vectors support fixed-arity destructuring: (: vector a b c) binds three elements; an arity mismatch falls through
 - Vectors are NOT hashable (cannot be set members or dict keys)
 - Construction: (vector 1 2 3) → #vector(1 2 3), (vector) → #vector(); no literal syntax
-- Repeated construction: (vector-fill n x) → vector of n copies of x: (vector-fill 3 0) → #vector(0 0 0), (vector-fill 0 9) → #vector()
+- Repeated construction: (vector-fill n x) → vector of n copies of x: (vector-fill 3 0) → #vector(0 0 0), (vector-fill 0 9) → #vector(); a negative or non-integer n is an error
 - Type predicate: (vector? x) → #t
 - Equality: (vector=? a b), (vector!=? a b) — element-wise, order matters
 - Access: (vector-nth v i) → element at 0-based index (O(1)); (vector-length v) → integer
 - Functional update: (vector-with v i val) → new vector with element at index i replaced (original unchanged)
 - Slicing: (vector-slice v start) → from start to end, (vector-slice v start end) → from start to end (exclusive); out of bounds raises an error (matching list-slice); shares backing array
-- Concatenation: (vector-concat a b) → new vector with elements of a followed by b
+- Concatenation: (vector-concat a b) → new vector with elements of a followed by b; a loop that concatenates onto its own accumulator builds it in place
 - Empty: (vector-empty? v) → #t if length is 0
 - Membership: (vector-member? v x) → #t if x is in v; (vector-index v x) → 0-based index of first occurrence, or #none
 - Conversions: (vector->list v) → list, (list->vector lst) → vector

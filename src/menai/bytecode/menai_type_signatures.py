@@ -346,6 +346,7 @@ BUILTIN_TYPE_SIGNATURES: dict[str, TypeSignature] = {
     'vector-index': (['vector', 'any'], None),
     'vector->list': (['vector'], 'list'),
     'list->vector': (['list'], 'vector'),
+    'vector-fill': (['integer', 'any'], 'vector'),
 }
 
 

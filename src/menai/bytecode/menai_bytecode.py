@@ -484,6 +484,9 @@ class Opcode(IntEnum):
     LIST_WITH = _op(341, 3, _FOLD_SRC012)           # r_dest = (list-with r_src0 r_src1 r_src2)
     STRING_WITH = _op(342, 3, _FOLD_SRC012)         # r_dest = (string-with r_src0 r_src1 r_src2)
 
+    # Repeated construction
+    VECTOR_FILL = _op(343, 2, _FOLD_SRC01)          # r_dest = (vector-fill r_src0 r_src1)
+
 
 # Packed instruction encoding
 #

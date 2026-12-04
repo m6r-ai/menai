@@ -926,10 +926,18 @@ struct MenaiValue {
  * array member.  Slice views allocate only the header (sizeof(MenaiVector)),
  * point data into the owner's inline buffer at an offset, and retain the
  * owner — exactly the same structural sharing pattern as MenaiBytes.
+ *
+ * cap is the number of element slots inline_data can hold and may exceed length,
+ * the same way MenaiBytes' cap may exceed its length: a concatenation that can be
+ * done in place uses the spare room and grows geometrically, so a sequence of
+ * concatenations is linear.  Slack is only ever requested by the in-place path,
+ * so a shared vector is still allocated tight, and a view's cap always equals its
+ * length.
  */
 struct MenaiVector {
     MENAI_MAGIC_FIELD
     ssize_t length;                     /* logical element count */
+    ssize_t cap;                        /* element slots available in inline_data, >= length */
     MenaiVector *owner;                 /* non-NULL when this is a slice view */
     MenaiValue **data;                  /* points to inline_data for owners, into owner for views */
     MenaiValue *inline_data[];          /* FAM — storage for owning vectors */
@@ -2346,6 +2354,8 @@ menai_symbol_hash(MenaiSymbol *sym)
 }
 
 MenaiVector *alloc_menai_vector(MenaiVMState *vs, ssize_t n);
+MenaiVector *menai_vector_reserve(MenaiVMState *vs, MenaiVector *v, ssize_t extra);
+int menai_vector_append_slot(MenaiVMState *vs, MenaiValue **slot, MenaiVector *b);
 
 static inline void
 menai_vector_final(MenaiVMState *vs, MenaiVector *self)

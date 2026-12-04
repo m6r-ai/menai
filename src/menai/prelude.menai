@@ -1931,12 +1931,7 @@
 
       (vector-fill
        (lambda (n x)
-         (let ((loop
-                (lambda (i acc)
-                  (if ($integer=? i n)
-                      ($list->vector acc)
-                      (loop ($integer+ i 1) ($list-prepend acc x))))))
-           (loop 0 (list)))))
+         ($vector-fill n x)))
 
       (vector?
        (lambda (x)

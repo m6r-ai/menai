@@ -158,6 +158,12 @@ are listed at the `OP_VECTOR_WITH` fast path; the two that are easy to get wrong
   ownership test is required here. A view is always allocated exactly tight, so an append to
   one would copy on growth in any case — the test states the invariant rather than depending
   on that. A string also caches its hash, under the same obligation as bytes'.
+- Vectors work the same way (`menai_vector_reserve`, ADR-0077), with two differences. They
+  carry no hash, so there is nothing to clear; and their elements hold references, so
+  `menai_vector_append_slot` retains each element it stores while `menai_vector_reserve`
+  copies with a retain and lets the displaced vector release its own. Getting that pairing
+  wrong drifts element reference counts rather than corrupting a byte array, so it is a leak
+  rather than a wrong value: the leak and magic builds are the check.
 
 The fallback is always correct — it is what the opcode did before — so this is an optimisation
 that can only cost time. Never express the prediction as an `assert`: a constant-pool entry, a

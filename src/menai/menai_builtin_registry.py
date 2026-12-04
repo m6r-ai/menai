@@ -346,6 +346,7 @@ BUILTINS: dict[str, MenaiBuiltinInfo] = {
     'vector-index': MenaiBuiltinInfo(Opcode.VECTOR_INDEX, 2, 2, may_raise=False),
     'vector->list': MenaiBuiltinInfo(Opcode.VECTOR_TO_LIST, 1, 1, may_raise=False),
     'list->vector': MenaiBuiltinInfo(Opcode.LIST_TO_VECTOR, 1, 1, may_raise=False),
+    'vector-fill': MenaiBuiltinInfo(Opcode.VECTOR_FILL, 2, 2, may_raise=True),
 }
 
 class MenaiBuiltinRegistry:

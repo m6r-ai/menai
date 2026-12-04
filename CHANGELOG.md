@@ -31,21 +31,27 @@ New features:
   update into the parameter's own slot.
 - A self-loop back edge that resets a parameter to a constant no longer costs a
   `MOVE` for the other parameters it updates.
-
-Internal structure changes:
-
-- Added `gif-decode` and `gif-encode` benchmark suites.
-
-Bug fixes:
-
 - `bytes-concat` appends in place when its receiver is uniquely owned, as
   ADR-0064 intended and `string-concat` already did. Building 256 KB one append
   per iteration took 456 ms and now takes 1.6 ms, linear rather than quadratic.
+- `vector-concat` appends in place under the same conditions, which vectors were
+  the last collection to be left out of; building 102,400 elements one piece per
+  iteration took 278 ms and now takes 0.20 ms.
+- `vector-fill` is an opcode rather than a prelude loop that built a list and
+  converted it: 15.5 ns/element against 0.5 ns/element, and it rejects a
+  negative count instead of looping forever.
+
+Bug fixes:
+
 - Jump-over-jump elimination rewrote a conditional and the jump after it when a
   label between them was another jump's target, so a block that control could
   enter at that label lost its exit and ran on into the wrong block.  The
   branch/load/return fold skipped targeted labels the same way, dropping a load
   that a path entering between the branch and the return could reach.
+
+Internal structure changes:
+
+- Added `gif-decode` and `gif-encode` benchmark suites.
 
 ## v0.13.0 (2026-11-30)
 

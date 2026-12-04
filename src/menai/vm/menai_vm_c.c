@@ -6125,6 +6125,43 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             break;
         }
 
+        case OP_VECTOR_FILL: {
+            MenaiValue *count_val = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
+            int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
+            MenaiValue *elem = operand(constants_items, frame_regs, src1, tag & 2);
+            ssize_t n;
+            if (MENAI_UNLIKELY(menai_integer_to_fixnum(count_val, &n) < 0)) {
+                vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE;
+                goto error;
+            }
+
+            if (MENAI_UNLIKELY(n < 0)) {
+                vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE;
+                goto error;
+            }
+
+            /*
+             * One allocation of exactly the final size: the elements are written
+             * straight into it, so building n copies costs n stores rather than
+             * a list of n cells and a conversion.  Each slot holds its own
+             * reference, which the finaliser releases one at a time.
+             */
+            MenaiVector *r = alloc_menai_vector(vs, n);
+            if (MENAI_UNLIKELY(!r)) {
+                vm_err = MENAI_ERR_NOMEM;
+                goto error;
+            }
+
+            for (ssize_t i = 0; i < n; i++) {
+                menai_value_retain(elem);
+                r->inline_data[i] = elem;
+            }
+
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = (MenaiValue *)r;
+            break;
+        }
+
         case OP_VECTOR_P: {
             bool_store(vs, frame_regs, dest, IS_MENAI_VECTOR(operand(constants_items, frame_regs, src0, tag & 1)));
             break;
@@ -6329,6 +6366,34 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiVector *a = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiVector *b = (MenaiVector *)operand(constants_items, frame_regs, src1, tag & 2);
+
+            /*
+             * Append in place when nothing else can observe the receiver.  The
+             * conditions are OP_STRING_CONCAT's and OP_BYTES_CONCAT's: dest ==
+             * src0 so the write consumes the single reference, a count of one,
+             * and a value that owns its element array (a slice view's pointer
+             * targets its owner's storage).
+             *
+             * `b != a` is the self-reference test every two-operand operation
+             * needs: both operands may read the same register, so a count of one
+             * does not exclude them being the same value.  Appending a vector to
+             * itself has to read every element it writes, and a growth step
+             * would move the storage out from under the source.  A vector also
+             * cannot contain itself, so no cycle can arise from the copy.
+             *
+             * A vector is not hashable, so unlike bytes and strings there is no
+             * cached hash to clear.
+             */
+            if ((tag & 1) == 0 && dest == src0 && !a->owner && b != a &&
+                    menai_get_pool_header((void *)a)->ob_refcnt == 1) {
+                if (MENAI_UNLIKELY(menai_vector_append_slot(vs, &frame_regs[dest], b) < 0)) {
+                    vm_err = MENAI_ERR_NOMEM;
+                    goto error;
+                }
+
+                break;
+            }
+
             MenaiVector *r = alloc_menai_vector_from_concat(vs, a, b);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
