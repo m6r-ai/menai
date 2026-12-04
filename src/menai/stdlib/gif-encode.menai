@@ -93,9 +93,11 @@
            (loop 0 (list)))))
 
       ; Append `code` to the pending bits, writing out every complete byte.
-      ; Returns (list <pending bits> <pending bit count> <reversed output bytes>),
-      ; the output being a reversed list of byte values so that a byte costs a
-      ; list cell rather than a fresh bytes value.
+      ; Returns (list <pending bits> <pending bit count> <output bytes>).
+      ;
+      ; `out` is a bytes value the caller threads through, so a byte written here
+      ; updates it in place rather than extending a structure the caller must
+      ; convert at the end.  See ADR-0064.
       (emit
        (lambda (code width bitbuf bitcnt out)
          (let ((filled (integer+ bitbuf (integer-bit-shift-left code bitcnt)))
@@ -107,7 +109,7 @@
                         (loop
                           (integer-bit-shift-right buf 8)
                           (integer- pending 8)
-                          (list-prepend acc (integer-bit-and buf 255)))))))
+                          (bytes-append-u8 acc (integer-bit-and buf 255)))))))
              (loop filled bits out)))))
 
       ; The row indices of an interlaced image in the order the file stores them:
@@ -132,6 +134,9 @@
       ; and columns, so every append after the first updates it in place.  A
       ; per-row helper handed the accumulator would give it a second reference
       ; and copy the row built so far on its first append.  See ADR-0064.
+      ;
+      ; The rows are resolved and checked once, before the pixel loop, so the
+      ; loop itself holds one row vector at a time and reads a pixel by index.
       (flatten-pixels
        (lambda (pixels width height interlaced)
          (if (vector? pixels)
@@ -140,24 +145,29 @@
                         (if interlaced
                             (interlace-order height)
                             (range 0 height))))
-                   (let ((loop
-                          (lambda (rows x acc)
-                            (if (list-null? rows)
-                                acc
-                                (if (integer>=? x width)
-                                    (loop (list-rest rows) 0 acc)
-                                    (let ((raw (vector-nth pixels (list-first rows))))
-                                      (if (vector? raw)
-                                          (if (integer=? (vector-length raw) width)
-                                              (let ((index (vector-nth raw x)))
-                                                (if (and (integer? index)
-                                                         (integer>=? index 0)
-                                                         (integer<=? index 255))
-                                                    (loop rows (integer+ x 1) (bytes-append-u8 acc index))
-                                                    (error "gif-encode: each pixel must be a palette index in 0..255")))
-                                              (error "gif-encode: each row must have \"width\" pixels"))
-                                          (error "gif-encode: each row must be a vector of pixels"))))))))
-                     (loop order 0 (bytes-concat))))
+                   (let ((rows
+                          (map-list
+                            (lambda (index)
+                              (let ((raw (vector-nth pixels index)))
+                                (if (vector? raw)
+                                    (if (integer=? (vector-length raw) width)
+                                        raw
+                                        (error "gif-encode: each row must have \"width\" pixels"))
+                                    (error "gif-encode: each row must be a vector of pixels"))))
+                            order)))
+                     (let ((loop
+                            (lambda (pending row x acc)
+                              (if (integer>=? x width)
+                                  (if (list-null? pending)
+                                      acc
+                                      (loop (list-rest pending) (list-first pending) 0 acc))
+                                  (let ((index (vector-nth row x)))
+                                    (if (and (integer? index)
+                                             (integer>=? index 0)
+                                             (integer<=? index 255))
+                                        (loop pending row (integer+ x 1) (bytes-append-u8 acc index))
+                                        (error "gif-encode: each pixel must be a palette index in 0..255")))))))
+                       (loop (list-rest rows) (list-first rows) 0 (bytes-concat)))))
                  (error "gif-encode: \"pixels\" must have one row per \"height\""))
              (error "gif-encode: \"pixels\" must be a vector of rows"))))
 
@@ -167,13 +177,12 @@
       ;
       ; The dictionary maps a prefix code and a following index to the code for
       ; the two together, keyed by the prefix times 256 plus the index, so a
-      ; lookup and an insertion are both constant time.  The output bytes are a
-      ; reversed list, converted once at the end.
+      ; lookup and an insertion are both constant time.
       (lzw-compress
        (lambda (indices min-code-size)
          (let ((clear-code (integer-bit-shift-left 1 min-code-size))
                (end-code (integer+ (integer-bit-shift-left 1 min-code-size) 1))
-               (opening (emit clear-code (integer+ min-code-size 1) 0 0 (list)))
+               (opening (emit clear-code (integer+ min-code-size 1) 0 0 (bytes-concat)))
 
                ; Write the pending phrase and then the end code, and flush the
                ; bits that do not fill a byte.
@@ -185,11 +194,9 @@
                             (bits (list-nth ended 1))
                             (bytes (list-nth ended 2)))
                         (sub-blocks
-                          (list->bytes
-                            (list-reverse
-                              (if (integer>? bits 0)
-                                  (list-prepend bytes pending)
-                                  bytes)))))))))
+                          (if (integer>? bits 0)
+                              (bytes-append-u8 bytes pending)
+                              bytes)))))))
 
                (loop
                 (lambda (pos prefix code-size next-code dict bitbuf bitcnt out)

@@ -85,30 +85,28 @@
                  "aspect-ratio" (bytes-nth b 12)))))
 
       ; Read one LZW code of `width` bits at bit position `bit-pos`, returning
-      ; (list <code> <bit-pos + width>).  Codes are packed least-significant bit
-      ; first within each byte.  The bits are gathered from the whole bytes that
-      ; span the code rather than one at a time, so the cost does not grow with
-      ; the code size.
+      ; the code itself.  The position after the code follows from its width, so
+      ; the caller computes that rather than receiving it back, which keeps a code
+      ; out of a fresh pair.
+      ;
+      ; Codes are packed least-significant bit first within each byte.  The bits
+      ; are gathered from the whole bytes that span the code rather than one at a
+      ; time, and up to three of those bytes are read with one builtin, so the
+      ; cost does not grow with the code size.
       (read-code
        (lambda (data bit-pos width)
          (let ((start-byte (integer/ bit-pos 8))
                (start-bit (integer% bit-pos 8))
                (nbytes (integer/ (integer+ (integer+ start-bit width) 7) 8)))
            (if (has-bytes? data start-byte nbytes)
-               (let ((gather
-                      (lambda (k acc)
-                        (if (integer>=? k nbytes)
-                            acc
-                            (gather
-                              (integer+ k 1)
-                              (integer-bit-or
-                                acc
-                                (integer-bit-shift-left (bytes-nth data (integer+ start-byte k)) (integer* 8 k))))))))
-                 (list
-                   (integer-bit-and
-                     (integer-bit-shift-right (gather 0 0) start-bit)
-                     (integer- (integer-bit-shift-left 1 width) 1))
-                   (integer+ bit-pos width)))
+               (let ((bits
+                      (match nbytes
+                        (1 (bytes-nth data start-byte))
+                        (2 (bytes-nth-u16-le data start-byte))
+                        (_ (bytes-nth-u24-le data start-byte)))))
+                 (integer-bit-and
+                   (integer-bit-shift-right bits start-bit)
+                   (integer- (integer-bit-shift-left 1 width) 1)))
                (error "Malformed GIF: the image data ends in the middle of a code")))))
 
       ; The dictionary entry a code names.  `previous` is the entry the previous
@@ -152,9 +150,10 @@
                (let ((loop
                       (lambda (bit-pos code-size next-code entries previous acc)
                         (let ((read (read-code data bit-pos code-size))
-                              (code (list-first read)))
+                              (code read)
+                              (next-bit-pos (integer+ bit-pos code-size)))
                           (if (integer=? code clear-code)
-                              (loop (list-nth read 1) (integer+ min-code-size 1) (integer+ end-code 1) (dict) #none acc)
+                              (loop next-bit-pos (integer+ min-code-size 1) (integer+ end-code 1) (dict) #none acc)
                               (if (integer=? code end-code)
                                   acc
                                   (let ((entry (entry-of entries code clear-code next-code previous)))
@@ -165,15 +164,9 @@
                                     ; code would be read one dictionary entry out of step.
                                     (if (or (none? previous)
                                             (integer>=? next-code 4096))
+                                        (loop next-bit-pos code-size next-code entries entry (bytes-concat acc entry))
                                         (loop
-                                          (list-nth read 1)
-                                          code-size
-                                          next-code
-                                          entries
-                                          entry
-                                          (bytes-concat acc entry))
-                                        (loop
-                                          (list-nth read 1)
+                                          next-bit-pos
                                           (if (and (integer=?
                                                      (integer+ next-code 1)
                                                      (integer-bit-shift-left 1 code-size))
@@ -203,17 +196,17 @@
 
       ; Split the pixel indices of one image into a list of rows, each a vector of
       ; indices, in the order the stream stores them.
+      ;
+      ; A row is one slice of the indices converted whole, so the per-pixel work is
+      ; done by the builtin rather than by a loop here.  The cost does not depend
+      ; on how the rows are shaped: a row of one pixel and a row of a thousand
+      ; both take the same number of conversions.
       (split-rows
        (lambda (indices width height)
          (let ((row
                 (lambda (y)
                   (let ((start (integer* y width)))
-                    (let ((loop
-                           (lambda (x acc)
-                             (if (integer>=? x width)
-                                 (list->vector (list-reverse acc))
-                                 (loop (integer+ x 1) (list-prepend acc (bytes-nth indices (integer+ start x))))))))
-                      (loop 0 (list)))))))
+                    (list->vector (bytes->list (bytes-slice indices start (integer+ start width))))))))
            (let ((loop
                   (lambda (y acc)
                     (if (integer>=? y height)

@@ -16,6 +16,10 @@ _ITERATIONS = 5
 # `animation-16-frames-48x48` holds exactly the pixels of `still-192x192`,
 # divided into sixteen frames rather than one, so the pair measures the
 # per-frame cost against the per-pixel cost.
+#
+# `still-256x256` is the largest case and the most expensive: noise in 256
+# colours is close to incompressible, so the encoder emits an output byte for
+# almost every input pixel, which is the path whose cost grows with the output.
 
 _LONG_COMMENT = "gif benchmark comment " * 20
 
@@ -110,6 +114,28 @@ _FIXTURES: tuple[_Fixture, ...] = (
                 interlaced=False,
                 palette_size=None,
                 pattern="gradient",
+                delay=0,
+                disposal=0,
+                transparent_index=None,
+            ),
+        ),
+    ),
+    _Fixture(
+        name="still-256x256",
+        width=256,
+        height=256,
+        palette_size=256,
+        loop=False,
+        comments=(),
+        frames=(
+            _Frame(
+                left=0,
+                top=0,
+                width=256,
+                height=256,
+                interlaced=False,
+                palette_size=None,
+                pattern="noise",
                 delay=0,
                 disposal=0,
                 transparent_index=None,

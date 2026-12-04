@@ -21,6 +21,10 @@ _EXPR = '(let ((gif (import "gif-decode"))) ((:: gif decode) (dict-get inputs "i
 # LZW decompression is where the decoder's cost is, so the cases differ mainly in
 # how many codes the stream holds: a long run costs one code per phrase, noise
 # costs close to one code per pixel.
+#
+# `still-256x256` is the largest case and the most expensive: noise in 256
+# colours makes close to one code per pixel and fills the LZW dictionary until it
+# restarts, so it is the case that measures the per-code path at scale.
 # `animation-16-frames-48x48` holds exactly the pixels of `still-192x192`, drawn
 # with the same pattern and divided into sixteen frames rather than one, so the
 # pair measures the per-frame cost against the per-pixel cost.
@@ -118,6 +122,28 @@ _FIXTURES: tuple[_Fixture, ...] = (
                 interlaced=False,
                 palette_size=None,
                 pattern="gradient",
+                delay=0,
+                disposal=0,
+                transparent_index=None,
+            ),
+        ),
+    ),
+    _Fixture(
+        name="still-256x256",
+        width=256,
+        height=256,
+        palette_size=256,
+        loop=False,
+        comments=(),
+        frames=(
+            _Frame(
+                left=0,
+                top=0,
+                width=256,
+                height=256,
+                interlaced=False,
+                palette_size=None,
+                pattern="noise",
                 delay=0,
                 disposal=0,
                 transparent_index=None,

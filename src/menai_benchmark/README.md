@@ -307,26 +307,32 @@ timing measures encoding alone.
 
 ### GIF Decode
 Decodes GIF files: a header, colour tables, extensions and LZW-compressed image
-data.  Six cases cover a still image with a small table at 64x64, a 128x128
+data.  Seven cases cover a still image with a small table at 64x64, a 128x128
 image whose high-entropy pixels fill the LZW dictionary until it restarts, a
 192x192 gradient whose long runs build deep dictionary entries, an interlaced
 128x96 image, a sixteen-frame animation and three frames that each address a
 colour table of their own with no global one (with a comment long enough to
-span several sub-blocks).  Cost is dominated by LZW decompression, so the cases
-differ mainly in how many codes a stream holds rather than in pixel count.  The
-animation holds exactly the pixels of the 192x192 still, drawn with the same
-pattern and divided between sixteen frames, so the pair separates the per-frame
-cost from the per-pixel cost.  Inputs are generated fixtures (see
+span several sub-blocks).  A 256x256 still of noise in 256 colours is the
+largest and most expensive case, and the one to trust for a change to the
+per-code path: it takes around 25ms, where the small cases are fractions of a
+millisecond.  Cost is dominated by LZW decompression, so the cases differ mainly
+in how many codes a stream holds rather than in pixel count.  The animation
+holds exactly the pixels of the 192x192 still, drawn with the same pattern and
+divided between sixteen frames, so the pair separates the per-frame cost from
+the per-pixel cost.  Inputs are generated fixtures (see
 [Fixtures](#fixtures)): the suite writes its own GIF files from the frame spec
 each case declares, including the LZW compressor, which mirrors `gif-encode`'s.
 
 ### GIF Encode
 Encodes GIF values: the colour tables, extensions, per-frame descriptors and
-LZW-compressed image data of each frame.  Six cases mirror the GIF Decode cases
-(the same six files, from the write direction), and each case's value encodes to
-the bytes of its decode counterpart.  The value trees are constructed as Menai
-expressions rather than parsed from bytes, so the timing measures encoding
-alone.
+LZW-compressed image data of each frame.  Seven cases mirror the GIF Decode cases
+(the same seven files, from the write direction), and each case's value encodes
+to the bytes of its decode counterpart.  A 256x256 still of noise in 256 colours
+is the largest and most expensive case, at around 8ms; it is nearly
+incompressible, so it emits an output byte for almost every input pixel, which is
+the path whose cost grows with the encoded size.  The value trees are constructed
+as Menai expressions rather than parsed from bytes, so the timing measures
+encoding alone.
 
 ### HTML Decode
 Decodes HTML documents: a string parsed into the same element tree `xml-decode`

@@ -38,6 +38,9 @@ Internal structure changes:
 
 Bug fixes:
 
+- `bytes-concat` appends in place when its receiver is uniquely owned, as
+  ADR-0064 intended and `string-concat` already did. Building 256 KB one append
+  per iteration took 456 ms and now takes 1.6 ms, linear rather than quadratic.
 - Jump-over-jump elimination rewrote a conditional and the jump after it when a
   label between them was another jump's target, so a block that control could
   enter at that label lost its exit and ran on into the wrong block.  The
