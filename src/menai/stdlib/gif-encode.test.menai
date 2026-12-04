@@ -1,4 +1,9 @@
 ; Tests for gif-encode.menai
+;
+; Every instruction of the module is executed by this suite except one: a jump
+; the compiler emits as a duplicated loop exit for a loop written as a
+; self-recursive call, which tail merging leaves unreachable.  It is inside the
+; inlined `lzw-compress` loop and cannot be reached from any input.
 
 (let ((gif-encode (import "gif-encode"))
       (gif-decode (import "gif-decode"))
@@ -168,6 +173,195 @@
                  "applications" (vector (dict "identifier" "NETSCAPE2.0EXTRA" "data" (bytes-concat)))
                  "frames" (vector (dict "width" 1 "height" 1 "pixels" (vector (vector 0))))))))
 
+      ; An application whose identifier is not a string is rejected.
+      (test-rejects-non-string-identifier
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "palette" (vector (vector 0 0 0) (vector 1 1 1))
+                 "applications" (vector (dict "identifier" 42 "data" (bytes-concat)))
+                 "frames" (vector (dict "width" 1 "height" 1 "pixels" (vector (vector 0))))))))
+
+      ; An "applications" value that is not a vector is rejected.
+      (test-rejects-non-vector-applications
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "palette" (vector (vector 0 0 0) (vector 1 1 1))
+                 "applications" "not a vector"
+                 "frames" (vector (dict "width" 1 "height" 1 "pixels" (vector (vector 0))))))))
+
+      ; A "comments" value that is not a vector is rejected.
+      (test-rejects-non-vector-comments
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "palette" (vector (vector 0 0 0) (vector 1 1 1))
+                 "comments" "not a vector"
+                 "frames" (vector (dict "width" 1 "height" 1 "pixels" (vector (vector 0))))))))
+
+      ; A "frames" value that is not a vector is rejected.
+      (test-rejects-non-vector-frames
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "palette" (vector (vector 0 0 0) (vector 1 1 1))
+                 "frames" "not a vector"))))
+
+      ; A pixel grid that is not a vector is rejected.
+      (test-rejects-non-vector-pixels
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "palette" (vector (vector 0 0 0) (vector 1 1 1))
+                 "frames" (vector (dict "width" 1 "height" 1 "pixels" "not a vector"))))))
+
+      ; A row holding fewer pixels than the frame is wide is rejected.
+      (test-rejects-short-row
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 2 "height" 1)
+                 "palette" (vector (vector 0 0 0) (vector 1 1 1))
+                 "frames" (vector (dict "width" 2 "height" 1 "pixels" (vector (vector 0))))))))
+
+      ; A header with no positive size is rejected.
+      (test-rejects-header-without-size
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 0 "height" 1)
+                 "palette" (vector (vector 0 0 0) (vector 1 1 1))
+                 "frames" (vector (dict "width" 1 "height" 1 "pixels" (vector (vector 0))))))))
+
+      ; A frame with no positive size is rejected.
+      (test-rejects-frame-without-size
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "palette" (vector (vector 0 0 0) (vector 1 1 1))
+                 "frames" (vector (dict "width" 1 "height" 0 "pixels" (vector (vector 0))))))))
+
+      ; An "interlaced" value that is not a boolean is treated as false, so the
+      ; frame is written in raster order.
+      (test-non-boolean-interlaced
+       (lambda ()
+         (let ((value (make-plain)))
+           (let ((frame (dict-with (vector-nth (dict-get value "frames") 0) "interlaced" #none)))
+             (let ((decoded (decode (encode (dict-with value "frames" (vector frame))))))
+               (assert-equal
+                 (list
+                   (dict-get (vector-nth (dict-get decoded "frames") 0) "interlaced")
+                   (dict-get (vector-nth (dict-get decoded "frames") 0) "pixels"))
+                 (list #f (vector (vector 0 1) (vector 2 3)))))))))
+
+      ; An interlaced frame addressed through its own colour table is written
+      ; interlaced with that table.
+      (test-interlaced-with-local-palette
+       (lambda ()
+         (let ((palette (vector (vector 9 9 9) (vector 8 8 8) (vector 7 7 7) (vector 6 6 6))))
+           (let ((decoded
+                  (decode
+                    (encode
+                      (dict "header" (dict "width" 2 "height" 2)
+                            "frames" (vector
+                                       (dict "width" 2
+                                             "height" 2
+                                             "interlaced" #t
+                                             "palette" palette
+                                             "pixels" (vector (vector 0 1) (vector 2 3)))))))))
+             (let ((frame (vector-nth (dict-get decoded "frames") 0)))
+               (assert-equal
+                 (list (dict-get frame "interlaced") (dict-get frame "palette") (dict-get frame "pixels"))
+                 (list #t palette (vector (vector 0 1) (vector 2 3)))))))))
+
+      ; A "sorted" flag the value sets is written and reported back.
+      (test-sorted-preserved
+       (lambda ()
+         (let ((value (make-plain)))
+           (let ((header (dict-with (dict-get value "header") "sorted" #t)))
+             (let ((decoded (decode (encode (dict-with value "header" header)))))
+               (assert-equal (dict-get (dict-get decoded "header") "sorted") #t))))))
+
+      ; A "sorted" flag that is not a boolean is treated as false.
+      (test-non-boolean-sorted
+       (lambda ()
+         (let ((value (make-plain)))
+           (let ((header (dict-with (dict-get value "header") "sorted" #none)))
+             (let ((decoded (decode (encode (dict-with value "header" header)))))
+               (assert-equal (dict-get (dict-get decoded "header") "sorted") #f))))))
+
+      ; A file with no global colour table writes each frame's own table.
+      (test-frames-without-a-global-palette
+       (lambda ()
+         (let ((decoded
+                (decode
+                  (encode
+                    (dict "header" (dict "width" 1 "height" 1)
+                          "frames" (vector
+                                     (dict "width" 1
+                                           "height" 1
+                                           "palette" (vector (vector 1 2 3) (vector 4 5 6))
+                                           "pixels" (vector (vector 1)))))))))
+           (assert-equal
+             (list
+               (dict-get decoded "palette")
+               (dict-get (vector-nth (dict-get decoded "frames") 0) "palette")
+               (dict-get (vector-nth (dict-get decoded "frames") 0) "pixels"))
+             (list #none (vector (vector 1 2 3) (vector 4 5 6)) (vector (vector 1)))))))
+
+      ; Image data whose codes fill whole bytes leaves no pending bits to flush.
+      (test-whole-byte-payload
+       (lambda ()
+         (let ((palette
+                (list->vector
+                  (map-list
+                    (lambda (i)
+                      (vector i i i))
+                    (range 0 8)))))
+           (assert-equal
+             (dict-get
+               (vector-nth
+                 (dict-get
+                   (decode
+                     (encode
+                       (dict "header" (dict "width" 4 "height" 1)
+                             "palette" palette
+                             "frames" (vector (dict "width" 4 "height" 1 "pixels" (vector (vector 0 1 2 3)))))))
+                   "frames")
+                 0)
+               "pixels")
+             (vector (vector 0 1 2 3))))))
+
+      ; An image large enough to fill the dictionary is written and read back,
+      ; which is what exercises the mid-stream dictionary restart.
+      (test-dictionary-restart
+       (lambda ()
+         (let ((pixel-at
+                (lambda (n)
+                  (integer% (integer/ (integer* n 2654435761) 256) 256)))
+
+               (row
+                (lambda (y)
+                  (list->vector
+                    (map-list
+                      (lambda (x)
+                        (pixel-at (integer+ (integer* y 120) x)))
+                      (range 0 120)))))
+
+               (palette
+                (list->vector
+                  (map-list
+                    (lambda (i)
+                      (vector i i i))
+                    (range 0 256)))))
+           (let ((pixels (list->vector (map-list row (range 0 120)))))
+             (let ((decoded
+                    (decode
+                      (encode
+                        (dict "header" (dict "width" 120 "height" 120)
+                              "palette" palette
+                              "frames" (vector (dict "width" 120 "height" 120 "pixels" pixels)))))))
+               (assert-equal (dict-get (vector-nth (dict-get decoded "frames") 0) "pixels") pixels))))))
+
       (tests
        (list
          (list
@@ -184,6 +378,26 @@
              (expect-pass "a frame carrying nothing has no control extension" test-no-control-extension)
              (expect-pass "a frame with a delay has a control extension" test-control-extension-present)
              (expect-pass "an application extension is written" test-application-extension)))
+
+         (list
+           "header"
+           (list
+             (expect-pass "a sorted flag is preserved" test-sorted-preserved)
+             (expect-pass "a non-boolean sorted flag means unsorted" test-non-boolean-sorted)
+             (expect-pass "a file without a global colour table writes frame tables"
+                          test-frames-without-a-global-palette)))
+
+         (list
+           "interlace"
+           (list
+             (expect-pass "a non-boolean interlace flag means raster order" test-non-boolean-interlaced)
+             (expect-pass "an interlaced frame keeps its own colour table" test-interlaced-with-local-palette)))
+
+         (list
+           "large image"
+           (list
+             (expect-pass "a payload filling whole bytes leaves nothing to flush" test-whole-byte-payload)
+             (expect-pass "an image that fills the dictionary round-trips" test-dictionary-restart)))
 
          (list
            "errors"
@@ -204,8 +418,26 @@
              (expect-fail "rejects a comment that is not a string"
                           test-rejects-non-string-comment
                           "each comment must be a string")
-             (expect-fail "rejects an over-long application identifier"
-                          test-rejects-long-identifier
-                          "at most 12 bytes"))))))
+             (expect-fail "rejects an over-long application identifier" test-rejects-long-identifier "at most 12 bytes")
+             (expect-fail "rejects an application with no string identifier"
+                          test-rejects-non-string-identifier
+                          "string \"identifier\"")
+             (expect-fail "rejects a non-vector \"applications\""
+                          test-rejects-non-vector-applications
+                          "\"applications\" must be a vector")
+             (expect-fail "rejects a non-vector \"comments\""
+                          test-rejects-non-vector-comments
+                          "\"comments\" must be a vector")
+             (expect-fail "rejects a non-vector \"frames\""
+                          test-rejects-non-vector-frames
+                          "\"frames\" must be a vector")
+             (expect-fail "rejects a non-vector pixel grid"
+                          test-rejects-non-vector-pixels
+                          "\"pixels\" must be a vector of rows")
+             (expect-fail "rejects a row shorter than the frame is wide" test-rejects-short-row "each row must have")
+             (expect-fail "rejects a header with no positive size" test-rejects-header-without-size "positive integer")
+             (expect-fail "rejects a frame with no positive size"
+                          test-rejects-frame-without-size
+                          "positive integer"))))))
 
   (export tests))

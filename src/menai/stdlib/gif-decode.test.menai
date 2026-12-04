@@ -201,6 +201,84 @@
          (decode
            (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff2c00000000020002000002027c01003b"))))
 
+      ; A screen descriptor that declares a colour table the file does not hold
+      ; is rejected.
+      (test-rejects-truncated-global-palette
+       (lambda ()
+         (decode (string-hex->bytes "47494638396102000200f70000"))))
+
+      ; An LZW minimum code size above 8 is rejected, since an index cannot need
+      ; more bits than a byte.
+      (test-rejects-large-code-size
+       (lambda ()
+         (decode (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff2c00000000020002000009003b"))))
+
+      ; A graphic control extension the file ends inside is rejected.
+      (test-rejects-truncated-control
+       (lambda ()
+         (decode (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff21f90400000000"))))
+
+      ; An application extension with no room for its block size is rejected.
+      (test-rejects-truncated-application
+       (lambda ()
+         (decode (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff21ff"))))
+
+      ; An application extension whose identifier runs past the end of the file
+      ; is rejected.
+      (test-rejects-short-application-identifier
+       (lambda ()
+         (decode (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff21ff054142"))))
+
+      ; Image data that expands to fewer pixels than the frame has is rejected.
+      (test-rejects-short-image-data
+       (lambda ()
+         (decode
+           (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff2c00000000020002000002024401003b"))))
+
+      ; An extension label the format does not define is skipped, so the image
+      ; that follows it still decodes.
+      (test-skips-unknown-extension
+       (lambda ()
+         (assert-equal
+           (dict-get
+             (vector-nth
+               (dict-get
+                 (decode
+                   (string-hex->bytes
+                     "47494638396102000200f10000000000ff000000ff000000ff219903010203020405002c0000000002000200000203443405003b"))
+                 "frames")
+               0)
+             "pixels")
+           (vector (vector 0 1) (vector 2 3)))))
+
+      ; Image data whose first code after a clear names an entry the dictionary
+      ; has not built yet is rejected.
+      (test-rejects-unknown-first-code
+       (lambda ()
+         (decode
+           (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff2c00000000020002000002027401003b"))))
+
+      ; A file that ends before an extension's label is rejected.
+      (test-rejects-extension-without-label
+       (lambda ()
+         (decode (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff21"))))
+
+      ; A file that ends inside a comment extension is rejected.
+      (test-rejects-truncated-comment
+       (lambda ()
+         (decode (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff21fe"))))
+
+      ; A file that ends inside an image descriptor is rejected.
+      (test-rejects-truncated-descriptor
+       (lambda ()
+         (decode (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff2c0000"))))
+
+      ; A file that ends between an image descriptor and its LZW minimum code
+      ; size is rejected.
+      (test-rejects-descriptor-without-code-size
+       (lambda ()
+         (decode (string-hex->bytes "47494638396102000200f10000000000ff000000ff000000ff2c000000000000000000"))))
+
       (tests
        (list
          (list
@@ -232,6 +310,8 @@
              (expect-pass "comments are reported" test-comments)
              (expect-pass "a frame's own colour table is reported" test-local-palette)))
 
+         (list "unknown blocks" (list (expect-pass "an undefined extension is skipped" test-skips-unknown-extension)))
+
          (list
            "errors"
            (list
@@ -249,6 +329,37 @@
                           "ends in the middle of a code")
              (expect-fail "rejects image data naming an unknown code"
                           test-rejects-bad-code
-                          "which the dictionary does not hold"))))))
+                          "which the dictionary does not hold")
+             (expect-fail "rejects a truncated global colour table"
+                          test-rejects-truncated-global-palette
+                          "the global colour table is truncated")
+             (expect-fail "rejects an LZW minimum code size above 8" test-rejects-large-code-size "must be at most 8")
+             (expect-fail "rejects a truncated graphic control extension"
+                          test-rejects-truncated-control
+                          "graphic control extension is truncated")
+             (expect-fail "rejects an application extension with no block size"
+                          test-rejects-truncated-application
+                          "application extension is truncated")
+             (expect-fail "rejects an application extension with a short identifier"
+                          test-rejects-short-application-identifier
+                          "application extension is truncated")
+             (expect-fail "rejects image data holding fewer pixels than the frame"
+                          test-rejects-short-image-data
+                          "holds fewer pixels than the image has")
+             (expect-fail "rejects image data naming an unknown first code"
+                          test-rejects-unknown-first-code
+                          "names a code the dictionary does not hold")
+             (expect-fail "rejects an extension with no label"
+                          test-rejects-extension-without-label
+                          "the file ends inside an extension")
+             (expect-fail "rejects a truncated comment extension"
+                          test-rejects-truncated-comment
+                          "comment extension is truncated")
+             (expect-fail "rejects a truncated image descriptor"
+                          test-rejects-truncated-descriptor
+                          "image descriptor is truncated")
+             (expect-fail "rejects an image descriptor with no code size"
+                          test-rejects-descriptor-without-code-size
+                          "image descriptor is truncated"))))))
 
   (export tests))

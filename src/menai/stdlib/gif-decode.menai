@@ -36,8 +36,10 @@
        (lambda (b pos n)
          (integer<=? (integer+ pos n) (bytes-length b))))
 
-      ; Read the colour table of `count` entries that starts at byte `start`.
-      ; Returns a vector of (vector r g b) entries.
+      ; Read the colour table of `count` entries that starts at byte `start`,
+      ; returning a vector of (vector r g b) entries.  Every caller has checked
+      ; that the table's bytes are present: the screen's table by `decode`, and a
+      ; frame's by the image descriptor that sizes it.
       (read-palette
        (lambda (b start count)
          (let ((loop
@@ -50,9 +52,7 @@
                           (list-prepend
                             acc
                             (vector (bytes-nth b at) (bytes-nth b (integer+ at 1)) (bytes-nth b (integer+ at 2))))))))))
-           (if (has-bytes? b start (integer* count 3))
-               (loop 0 (list))
-               (error "Malformed GIF: the colour table is truncated")))))
+           (loop 0 (list)))))
 
       ; Read the chain of data sub-blocks that starts at `pos`, returning
       ; (list <bytes> <position after the terminating zero-length block>).
@@ -308,10 +308,8 @@
                                  (error "Malformed GIF: the application extension is truncated")))
                            (error "Malformed GIF: the application extension is truncated")))
                       (_
-                       (if (has-bytes? b pos 2)
-                           (let ((read (read-sub-blocks b (integer+ pos 2))))
-                             (parse-blocks b (list-nth read 1) global-palette control frames comments applications))
-                           (error "Malformed GIF: the file ends inside an extension")))))
+                       (let ((read (read-sub-blocks b (integer+ pos 2))))
+                         (parse-blocks b (list-nth read 1) global-palette control frames comments applications)))))
                   (error "Malformed GIF: the file ends inside an extension")))
              (#x2c
               (if (has-bytes? b pos 10)

@@ -243,7 +243,9 @@
              (list-nth opening 2)))))
 
       ; One frame's blocks: its graphic control extension when it carries
-      ; anything, then its image descriptor, colour table and image data.
+      ; anything, then its image descriptor, colour table and image data.  The
+      ; pixel grid has already been shown to match the frame's size, so the
+      ; bytes here are exactly "width" times "height" indices.
       (frame-bytes
        (lambda (frame index palette)
          (let ((left (dict-get frame "left" 0))
@@ -301,32 +303,23 @@
                                           0
                                           transparent))
                                     0)))))
-                       (if (integer=? (bytes-length indices) (integer* width height))
-                           (bytes-concat
-                             control
-                             (bytes-append-u16-le (bytes-append-u8 (bytes-concat) #x2c) left)
-                             (bytes-concat
-                               (bytes-append-u16-le (bytes-concat) top)
-                               (bytes-append-u16-le (bytes-concat) width)
-                               (bytes-append-u16-le (bytes-concat) height)
-                               (bytes-append-u8
-                                 (bytes-concat)
-                                 (if (vector? local-palette)
-                                     (integer+
-                                       128
-                                       (table-size-field (vector-length local-palette))
-                                       (if interlaced 64 0))
-                                     (if interlaced 64 0))))
+                       (bytes-concat
+                         control
+                         (bytes-append-u16-le (bytes-append-u8 (bytes-concat) #x2c) left)
+                         (bytes-concat
+                           (bytes-append-u16-le (bytes-concat) top)
+                           (bytes-append-u16-le (bytes-concat) width)
+                           (bytes-append-u16-le (bytes-concat) height)
+                           (bytes-append-u8
+                             (bytes-concat)
                              (if (vector? local-palette)
-                                 (palette-bytes local-palette)
-                                 (bytes-concat))
-                             (bytes-append-u8 (bytes-concat) min-code-size)
-                             (lzw-compress indices min-code-size))
-                           (error
-                             (string-concat
-                               "gif-encode: frame "
-                               (integer->string index)
-                               " has \"width\" times \"height\" pixels, which its \"pixels\" does not match"))))
+                                 (integer+ 128 (table-size-field (vector-length local-palette)) (if interlaced 64 0))
+                                 (if interlaced 64 0))))
+                         (if (vector? local-palette)
+                             (palette-bytes local-palette)
+                             (bytes-concat))
+                         (bytes-append-u8 (bytes-concat) min-code-size)
+                         (lzw-compress indices min-code-size)))
                      (error
                        (string-concat
                          "gif-encode: frame "
