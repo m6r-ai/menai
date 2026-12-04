@@ -1780,3 +1780,68 @@ class TestBytesInPlaceUpdate:
             '  (bytes->string-hex (loop 0 (bytes-concat))))'
         )
         assert menai.evaluate(expression) == "ac02ac02ac02"
+
+    def test_concat_leaves_the_original_unchanged(self, menai):
+        """An observable bytes value is unchanged by a concat onto it."""
+        expression = (
+            '(let ((b (string->bytes "ab")))'
+            '  (list (bytes->string-hex b) (bytes->string-hex (bytes-concat b (string->bytes "cd")))))'
+        )
+        assert menai.evaluate(expression) == ["6162", "61626364"]
+
+    def test_concat_in_a_loop_builds_every_piece(self, menai):
+        """A loop-carried accumulator concatenates each piece in order."""
+        expression = (
+            '(let ((piece (string->bytes "xy")))'
+            '  (let ((loop (lambda (i acc)'
+            '               (if (integer=? i 3) acc (loop (integer+ i 1) (bytes-concat acc piece))))))'
+            '    (bytes->string-hex (loop 0 (bytes-concat)))))'
+        )
+        assert menai.evaluate(expression) == "787978797879"
+
+    def test_concat_of_empty_receivers_in_a_loop(self, menai):
+        """A loop that starts from nothing concatenates every piece."""
+        expression = (
+            '(let ((piece (string->bytes "qw")))'
+            '  (let ((loop (lambda (i acc)'
+            '               (if (integer=? i 2) acc (loop (integer+ i 1) (bytes-concat acc piece))))))'
+            '    (bytes->string-hex (loop 0 (bytes-concat)))))'
+        )
+        assert menai.evaluate(expression) == "71777177"
+
+    def test_concat_leaves_a_live_binding_unchanged(self, menai):
+        """Two concats from one value each produce their own result."""
+        expression = (
+            '(let ((keep (string->bytes "x")))'
+            '  (let ((a (bytes-concat keep (string->bytes "1")))'
+            '        (c (bytes-concat keep (string->bytes "2"))))'
+            '    (list (bytes->string-hex keep) (bytes->string-hex a) (bytes->string-hex c))))'
+        )
+        assert menai.evaluate(expression) == ["78", "7831", "7832"]
+
+    def test_concat_through_a_slice_leaves_the_parent_unchanged(self, menai):
+        """Concatenating onto a slice view neither grows it in place nor touches its parent."""
+        expression = (
+            '(let ((parent (string->bytes "abcd")))'
+            '  (let ((view (bytes-slice parent 1 3)))'
+            '    (list (bytes->string-hex (bytes-concat view (string->bytes "7"))) (bytes->string-hex parent))))'
+        )
+        assert menai.evaluate(expression) == ["626337", "61626364"]
+
+    def test_concat_of_a_value_with_itself(self, menai):
+        """An accumulator concatenated with itself doubles its own contents."""
+        expression = (
+            '(let ((loop (lambda (i acc)'
+            '               (if (integer=? i 3) acc (loop (integer+ i 1) (bytes-concat acc acc))))))'
+            '  (bytes->string-hex (loop 0 (string->bytes "ab"))))'
+        )
+        assert menai.evaluate(expression) == "61626162616261626162616261626162"
+
+    def test_concatenated_value_hashes_as_its_new_contents(self, menai):
+        """A value concatenated in place is found by a lookup keyed on its new contents."""
+        expression = (
+            '(let ((loop (lambda (i acc)'
+            '             (if (integer=? i 3) acc (loop (integer+ i 1) (bytes-concat acc (string->bytes "A")))))))'
+            '  (set-member? (list->set (list (loop 0 (bytes-concat)))) (string->bytes "AAA")))'
+        )
+        assert menai.evaluate(expression) is True

@@ -5189,6 +5189,35 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
+
+            /*
+             * Append in place when nothing else can observe the receiver.  The
+             * conditions are OP_STRING_CONCAT's: dest == src0 so the write
+             * consumes the single reference, a count of one, and a value that
+             * owns its data (a slice view's pointer targets its owner's
+             * storage).
+             *
+             * `b != a` is the self-reference test every two-operand operation
+             * needs: both operands may read the same register, so a count of
+             * one does not exclude them being the same value, and a source that
+             * pointed into the receiver would dangle after a growth step.  A
+             * view of the receiver retains it, so the count test already
+             * excludes one.
+             *
+             * The cached hash must be cleared: bytes are hashable, and a hash is
+             * observed by a dict or set without retaining the value, so a stale
+             * one would survive the mutation.  See ADR-0064.
+             */
+            if ((tag & 1) == 0 && dest == src0 && !a->owner && b != a &&
+                    menai_get_pool_header((void *)a)->ob_refcnt == 1) {
+                if (MENAI_UNLIKELY(menai_bytes_append_slot(vs, &frame_regs[dest], b->data, b->length) < 0)) {
+                    vm_err = MENAI_ERR_NOMEM;
+                    goto error;
+                }
+
+                break;
+            }
+
             MenaiBytes *r = alloc_menai_bytes_from_concat(vs, a, b);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;

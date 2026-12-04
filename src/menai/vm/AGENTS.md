@@ -148,7 +148,8 @@ are listed at the `OP_VECTOR_WITH` fast path; the two that are easy to get wrong
   allocated tight: slack is only requested by the in-place path.
 - Bytes work the same way, with `cap` replacing the dictionary's, because an append also
   changes the length (`menai_bytes_reserve`, ADR-0064). They need no self-reference test — a
-  byte sequence holds only octets — but they do carry a `hash` field that a lookup reads
+  byte sequence holds only octets — *except* `bytes-concat`, which is two-operand and so needs
+  `b != a` for the reason below. They do carry a `hash` field that a lookup reads
   without retaining the value, so every in-place bytes write must set `hash = -1`. A missing
   clear is a silent lookup failure, not a wrong value, so it is the one invariant here that
   the type system cannot help with.
