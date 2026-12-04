@@ -34,6 +34,11 @@ Sub-passes
    but the true block does not, and neither is the immediately next block
    in RPO order.
 
+   The pair is only rewritten while both instructions are in one block: a label
+   between them that another jump targets begins a block control can enter
+   without executing the conditional, so the jump that follows it is that
+   block's exit rather than the conditional's other arm.
+
    Does not require a SlotMap — can run before or after slot allocation,
    but running after ensures the instruction indices used for jump targets
    are already resolved.  In practice this pass operates on label strings,
@@ -857,9 +862,13 @@ def _eliminate_jump_over_jump(
     Replace JUMP_IF_TRUE/FALSE @L1 immediately followed by JUMP @L2 with
     the inverted conditional JUMP_IF_FALSE/TRUE @L2, removing the JUMP.
 
-    Skips over intervening labels when determining adjacency — a label
-    between the conditional and the unconditional jump is just a marker and
-    does not affect the pattern.
+    The conditional and the unconditional jump must be in the same block, so the
+    scan skips intervening labels only while no jump targets them.  A targeted
+    label begins a block that control can enter without executing the
+    conditional, and the jump that follows it is that block's own exit rather
+    than the conditional's not-taken arm.  Consuming it here would strip the
+    block of its exit, so that entering it at the label runs on into whatever
+    the jump's own target block was followed by.
 
     The inversion is only valid when the conditional's not-taken target is
     the block that follows the removed JUMP.  The original pair is
@@ -879,16 +888,29 @@ def _eliminate_jump_over_jump(
     """
     result: list[MenaiVCodeInstr] = []
     changed = False
+    targets = _jump_targets(instrs)
     i = 0
     while i < len(instrs):
         instr = instrs[i]
         if isinstance(instr, (MenaiVCodeJumpIfTrue, MenaiVCodeJumpIfFalse)):
-            # Look ahead past any labels to find the next non-label instruction.
+            # Look ahead past any labels to find the next non-label instruction,
+            # stopping at a label another jump targets.
             j = i + 1
+            entered_elsewhere = False
             while j < len(instrs) and isinstance(instrs[j], MenaiVCodeLabel):
+                label = instrs[j]
+                assert isinstance(label, MenaiVCodeLabel)
+                if label.name in targets:
+                    entered_elsewhere = True
+                    break
+
                 j += 1
 
-            if j < len(instrs) and isinstance(instrs[j], MenaiVCodeJump):
+            if (
+                not entered_elsewhere
+                and j < len(instrs)
+                and isinstance(instrs[j], MenaiVCodeJump)
+            ):
                 jump = instrs[j]
                 assert isinstance(jump, MenaiVCodeJump)
                 if jump.is_self_loop:
@@ -959,10 +981,18 @@ def _fold_branch_load_return(
     we know the RETURN is returning the loaded constant and nothing else.
     The loaded constant must be the boolean value the condition register is
     known to hold at that point (#f after JUMP_IF_TRUE, #t after
-    JUMP_IF_FALSE).  Intervening labels are skipped when scanning ahead.
+    JUMP_IF_FALSE).
+
+    The three instructions must be in one block.  The premise above is that the
+    load is reached only by falling through the branch, so a label between them
+    that any jump targets ends the scan: control can enter there without
+    executing the branch, and the load and the return it feeds are then not the
+    branch's not-taken arm.  The branch's own target label counts here for the
+    same reason — entering at it means the branch was taken.
     """
     result: list[MenaiVCodeInstr] = []
     changed = False
+    targets = _jump_targets(instrs)
     i = 0
 
     while i < len(instrs):
@@ -977,12 +1007,9 @@ def _fold_branch_load_return(
         # JUMP_IF_FALSE r: taken when r is false → fall-through when r is #t
         expected_bool = not isinstance(instr, MenaiVCodeJumpIfTrue)
 
-        # Scan ahead past labels to find LOAD_CONST then RETURN.
-        j = i + 1
-        while j < len(instrs) and isinstance(instrs[j], MenaiVCodeLabel):
-            j += 1
-
-        if j >= len(instrs) or not isinstance(instrs[j], MenaiVCodeLoadConst):
+        # Find the LOAD_CONST that follows the branch in its block.
+        j = _next_instr_in_block(instrs, i, targets)
+        if j is None or not isinstance(instrs[j], MenaiVCodeLoadConst):
             result.append(instr)
             i += 1
             continue
@@ -996,12 +1023,9 @@ def _fold_branch_load_return(
             i += 1
             continue
 
-        # Scan past any labels after the LOAD_CONST to find the RETURN.
-        k = j + 1
-        while k < len(instrs) and isinstance(instrs[k], MenaiVCodeLabel):
-            k += 1
-
-        if k >= len(instrs) or not isinstance(instrs[k], MenaiVCodeReturn):
+        # Find the RETURN that follows the load in the same block.
+        k = _next_instr_in_block(instrs, j, targets)
+        if k is None or not isinstance(instrs[k], MenaiVCodeReturn):
             result.append(instr)
             i += 1
             continue
