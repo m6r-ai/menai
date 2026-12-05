@@ -922,3 +922,51 @@ class TestArgumentLetBinding:
               (f (integer* v 5)))
         """)
         assert result == 50
+
+
+class TestInliningIntoNonTailPosition:
+    """
+    A body spliced into a non-tail position must not return from the caller.
+
+    The callee's body is built as a function body, so its tail expression is
+    wrapped in a return (or is a call carrying `is_tail_call`).  Inlining that
+    body into an argument position would terminate the caller early and discard
+    the value the call site was computing.
+
+    Removing the wrapper is not enough on its own: the value it wraps may be a
+    loop whose own body returns (a loop a converted function carries), so the
+    strip has to continue through the value rather than stop at the wrapper.
+    """
+
+    def test_inlined_loop_does_not_return_from_the_caller(self):
+        """
+        A helper that tail-calls another helper inlines into an argument position.
+
+        Both helpers are self-tail-recursive, so both carry a loop in their
+        bodies, and the inner one is spliced as a return inside the outer one's
+        loop.  Inlining the outer one into an argument of `list` must not return
+        from the module function: the list must hold both elements.
+        """
+        from menai.menai import Menai
+
+        result = Menai().evaluate(
+            "(let ((inner (lambda (n acc)"
+            "               (if (integer=? n 0) acc (inner (integer- n 1) (integer+ acc 1)))))"
+            "       (outer (lambda (n)"
+            "                (if (integer=? n 0) #none (inner n 0)))))"
+            "  (list (outer 3) 9))"
+        )
+        assert result == [3, 9]
+
+    def test_inlined_loop_in_the_second_argument_keeps_the_first(self):
+        """The sibling of the case above: the value must not displace the list."""
+        from menai.menai import Menai
+
+        result = Menai().evaluate(
+            "(let ((inner (lambda (n acc)"
+            "               (if (integer=? n 0) acc (inner (integer- n 1) (integer+ acc 1)))))"
+            "       (outer (lambda (n)"
+            "                (if (integer=? n 0) #none (inner n 0)))))"
+            "  (list 9 (outer 3)))"
+        )
+        assert result == [9, 3]
