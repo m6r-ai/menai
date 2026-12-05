@@ -706,13 +706,15 @@ def _strip_tail_return(ir: MenaiIRExpr) -> MenaiIRExpr:
     was computing.
 
     So the return is removed and the tail-call flag is cleared along the same
-    spine.  The value then flows on as an ordinary expression result.
+    spine.  The value then flows on as an ordinary expression result.  Unwrapping
+    a return does not end the walk: the spine continues through the value, which
+    may itself be a loop, a binding form, or an if whose arms return.
 
     The spine is rebuilt as it is walked, so a return nested inside binding
     forms, an if arm, or a loop body is handled in place.
     """
     if isinstance(ir, MenaiIRReturn):
-        return ir.value_plan
+        return _strip_tail_return(ir.value_plan)
 
     if isinstance(ir, MenaiIRCall):
         if not ir.is_tail_call:
