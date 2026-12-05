@@ -39,11 +39,13 @@ A lambda is only inlined when:
   recompute work.  Where either condition fails the budget applies, because a
   large body copied into several call sites is a size regression and an expression
   substituted for a parameter used repeatedly is recomputed at every use.
-- It is not self-recursive.  A lambda whose binding name appears in its own
-  sibling captures is rejected: inlining it would reintroduce the call the
-  substitution just removed, and the pass would not terminate.  The test is
-  intrinsic to the lambda, not to the walk position, so it stays correct when a
-  call site is re-walked after an inline.
+- It is not self-recursive, which the sibling-capture rule below already
+  establishes: a self-recursive lambda captures its own binding name.  Inlining
+  it would reintroduce the call the substitution just removed, and the pass
+  would not terminate.  The test is intrinsic to the lambda, not to the walk
+  position, so it stays correct when a call site is re-walked after an inline.
+  A lambda whose body is a loop carries no self-call, so it is inlined like any
+  other.
 - Its body does not contain a lambda that captures the inlined function's
   parameters via outer_free_vars.  Captures of sibling names or other
   internal bindings are safe because those bindings travel with the inlined
@@ -520,12 +522,20 @@ class MenaiIRInliner(MenaiIROptimizationPass):
         # exist at the call site; reject those.  A direct lambda application is
         # inlined at its own definition site, where every capture is already in
         # scope, so neither concern applies.
+        #
+        # This is also what refuses a self-recursive lambda, and the only thing
+        # that does: such a lambda captures its own binding name as a sibling, so
+        # inlining it would reintroduce the call the substitution just removed.
+        # A separate recursion test would be dead — it would test exactly the
+        # condition above.
+        #
+        # A lambda whose body is a MenaiIRLoop carries no self-call, so it is not
+        # recursive by this test and is inlined like any other.  That is sound
+        # (there is no call left to reintroduce) but it copies the loop into every
+        # call site, so a pass that turns a function's recursion into a loop also
+        # removes this guard's protection from it.
         if not isinstance(func_plan, MenaiIRLambda):
             if target.sibling_free_vars:
-                return False
-
-        if isinstance(func_plan, MenaiIRVariable):
-            if _is_self_recursive(target):
                 return False
 
         # Expensive tree walks last, only for candidates that survived the
@@ -1072,32 +1082,6 @@ def _prune_dead_loop_params(ir: MenaiIRLoop) -> tuple[MenaiIRLoop, bool]:
         body_plan=_drop_loop_param_args(ir.body_plan, drop),
         in_tail_position=ir.in_tail_position,
     ), True
-
-
-def _is_self_recursive(target: MenaiIRLambda) -> bool:
-    """
-    Return True when *target* can reach itself, so inlining it would not terminate.
-
-    The test is intrinsic to the lambda, not to the walk position.  A lambda
-    that is bound in a binding form records that binding's name in
-    binding_name, and a reference to that name from inside the lambda is
-    recorded in sibling_free_vars (a $letrec group always binds its own members
-    as siblings).  A lambda that names itself in its own sibling captures is
-    therefore self-recursive.
-
-    Keying on the lambda rather than on the enclosing group's names is what
-    makes the guard stable.  The group's names are a property of the walk
-    position: they are in scope only while walking inside the group, and a call
-    site is re-walked with the call site's names after a body has been inlined.
-    A self-call inside a freshly inlined body would therefore not be recognised
-    by a position-based test and would be inlined again, without bound.
-
-    Mutual recursion is not detected here.  A lambda that calls a sibling which
-    calls it back is caught by the sibling-capture rejection instead: it
-    captures that sibling, and a lambda bound elsewhere is not inlined when it
-    has sibling captures.
-    """
-    return target.binding_name is not None and target.binding_name in target.sibling_free_vars
 
 
 def _argument_is_captured(

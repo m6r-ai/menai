@@ -135,7 +135,7 @@ What costs, risks, or constraints does this decision impose?
 | [0056](0056-integer-gcd-lcm-are-native-vm-operations.md) | Integer gcd and lcm are native VM operations | Accepted |
 | [0057](0057-typed-destructuring-patterns.md) | Typed destructuring patterns | Accepted |
 | [0058](0058-parameter-callee-sets.md) | Function-valued parameters resolve to their callee may-sets | Accepted |
-| [0059](0059-inliner-guards-are-intrinsic-to-the-lambda.md) | The inliner's guards are intrinsic to the lambda | Accepted |
+| [0059](0059-inliner-guards-are-intrinsic-to-the-lambda.md) | The inliner's guards are intrinsic to the lambda | Superseded by ADR-0078 |
 | [0060](0060-immediate-values-in-tagged-words.md) | Values that fit in a word are immediates, not heap objects | Accepted |
 | [0061](0061-type-signature-table-is-the-builtin-contract.md) | The type-signature table is the builtins' operand and result contract | Accepted |
 | [0062](0062-name-resolution-respects-lexical-shadowing.md) | Name-based lowering and validation must respect lexical shadowing | Accepted |
@@ -154,3 +154,4 @@ What costs, risks, or constraints does this decision impose?
 | [0075](0075-a-copy-and-a-move-are-different-operations.md) | A copy and a move are different operations | Accepted |
 | [0076](0076-move-transfers-a-value.md) | MOVE transfers a value out of its source slot | Accepted |
 | [0077](0077-vector-growth-in-place.md) | A vector grows in place, and `vector-fill` is an opcode | Accepted |
+| [0078](0078-inliner-recursion-guard-is-the-sibling-capture-rule.md) | The inliner's recursion guard is the sibling-capture rule | Accepted |

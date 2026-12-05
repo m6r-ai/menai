@@ -1,7 +1,16 @@
 # ADR-0059: The inliner's guards are intrinsic to the lambda
 
 Date: 2026-10-24  
-Status: Accepted
+Status: Superseded by ADR-0078 (2026-12-05)
+
+The capture half of this decision remains in force unchanged: a lambda's capture
+lists are recomputed from its optimised body, and a lambda bound elsewhere with
+sibling captures is not inlined. The recursion half is superseded — the separate
+intrinsic recursion test could not change any decision, because the sibling-capture
+rule had already refused every lambda it would have refused. See
+[ADR-0078](0078-inliner-recursion-guard-is-the-sibling-capture-rule.md), which also
+records what that makes possible: a pass rewriting a function's recursion into a
+loop retires the guard for that function.
 
 ## Context
 
@@ -166,4 +175,3 @@ Do not revisit this approach without first addressing closure conversion.
   cannot be reproduced at a call site.
 - [ADR-0032](0032-single-binding-tail-recursive-letrecs-become-loops.md) converts
   a single-binding self-recursive group to a loop before the inliner runs, so the
-  common self-recursive shape never reaches the recursion guard at all.

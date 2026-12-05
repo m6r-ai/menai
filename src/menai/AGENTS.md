@@ -18,16 +18,28 @@ See [ADR-0005](../../docs/adr/0005-ir-tree-immutability.md).
 
 ### The inliner does not inline recursive or mutually-recursive calls
 
-It refuses a lambda whose `binding_name` appears in its own `sibling_free_vars`, because
-inlining that body reintroduces the call and the fixed-point loop cannot terminate.
+One rule refuses both: a lambda bound elsewhere is not inlined when it has sibling captures.
+A self-recursive lambda captures its own binding name, and a mutually-recursive one captures
+its sibling, so this covers both. Inlining either would reintroduce the call the substitution
+just removed, and the fixed-point loop cannot terminate. There is no separate recursion test,
+and adding one back would be dead code — it would test the same condition.
 
 The guard must be intrinsic to the lambda, never keyed on the walk position. A call site is
 re-walked with the call site's `$letrec` group names after a body is inlined, so a
 position-keyed guard misses a self-call in a freshly inlined body and inlines without bound.
 Mutual recursion is covered by the sibling-capture rule; a direct lambda application
 (`((lambda ...) arg)`) is exempt.
+
+Because the guard reads the lambda's captures, and those are recomputed from the body, a pass
+that rewrites a function's own body from recursion into a loop retires the guard for that
+function: it no longer captures itself, so the inliner substitutes it at every call site and
+duplicates the loop there. A loop is sound to inline, but this is a silent, corpus-wide change
+to inlining decisions — it cost 73% more executed instructions on `jpeg-decode`. Do not make
+that conversion without accounting for it.
 See [ADR-0059](../../docs/adr/0059-inliner-guards-are-intrinsic-to-the-lambda.md), which
-supersedes [ADR-0031](../../docs/adr/0031-inliner-does-not-inline-recursive-calls.md).
+supersedes [ADR-0031](../../docs/adr/0031-inliner-does-not-inline-recursive-calls.md), and
+[ADR-0078](../../docs/adr/0078-inliner-recursion-guard-is-the-sibling-capture-rule.md),
+which supersedes ADR-0059 in part.
 
 ### The inliner recomputes capture lists from the rewritten body
 
