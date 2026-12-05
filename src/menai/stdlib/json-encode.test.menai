@@ -143,6 +143,11 @@
        (lambda ()
          (assert-equal (encode (dict "a" (dict "b" 2))) "{\"a\":{\"b\":2}}")))
 
+      ; A dict key that needs escaping is escaped, like any other string.
+      (test-collection-escaped-key
+       (lambda ()
+         (assert-equal (encode (dict "a\"b" 1)) "{\"a\\\"b\":1}")))
+
       ; A bytes value has no JSON representation.
       (test-rejects-bytes
        (lambda ()
@@ -215,7 +220,8 @@
              (expect-pass "empty object" test-collection-empty-object)
              (expect-pass "single-key object" test-collection-single-key)
              (expect-pass "multi-key object preserves insertion order" test-collection-multi-key)
-             (expect-pass "nested object" test-collection-nested-object)))
+             (expect-pass "nested object" test-collection-nested-object)
+             (expect-pass "escaped object key" test-collection-escaped-key)))
 
          (list
            "errors"

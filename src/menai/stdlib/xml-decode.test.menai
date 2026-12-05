@@ -142,6 +142,16 @@
        (lambda ()
          (assert-equal (dict-get (decode "<a><!-- c --></a>") "children") (list))))
 
+      ; A comment after the root element is skipped.
+      (test-comment-after-root
+       (lambda ()
+         (assert-equal (decode "<a/><!-- c -->") (dict "tag" "a" "attrs" (dict) "children" (list)))))
+
+      ; A processing instruction after the root element is skipped.
+      (test-processing-instruction-after-root
+       (lambda ()
+         (assert-equal (decode "<a/><?pi x?>") (dict "tag" "a" "attrs" (dict) "children" (list)))))
+
       ; A processing instruction inside an element is skipped.
       (test-processing-instruction-inside-element
        (lambda ()
@@ -316,6 +326,9 @@
              (expect-pass "whitespace between prolog items is skipped" test-whitespace-between-prolog-items)
              (expect-pass "whitespace after the document element is skipped" test-whitespace-after-document)
              (expect-pass "comment before the root is skipped" test-comment-before-root)
+             (expect-pass "comment after the root is skipped" test-comment-after-root)
+             (expect-pass "processing instruction after the root is skipped"
+                          test-processing-instruction-after-root)
              (expect-pass "comment inside an element is skipped" test-comment-inside-element)
              (expect-pass "processing instruction inside an element is skipped"
                           test-processing-instruction-inside-element)))
