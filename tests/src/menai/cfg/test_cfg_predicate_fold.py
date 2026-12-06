@@ -326,23 +326,27 @@ class TestPhiProvenance:
 
 
 class TestPredicateResultUsedElsewhere:
-    """A predicate result used outside the branch keeps its instruction."""
+    """A predicate result read on a path that survives keeps its instruction."""
 
-    def test_predicate_kept_when_result_used_elsewhere(self):
+    def test_predicate_kept_when_taken_arm_reads_it(self):
         """
-        The predicate result feeds both the branch and a return value, so the
+        The predicate result feeds the branch and the taken arm's return, so the
         instruction is retained; only the branch is re-wired.
         """
         vn = v("n")
         vp = v("p")
         vuse = v("use")
-        then = block(1, terminator=MenaiCFGReturnTerm(value=v("a")), label="then")
-        els = block(2, terminator=MenaiCFGReturnTerm(value=vuse), label="else")
+        then = block(
+            1,
+            MenaiCFGBuiltinInstr(result=vuse, op="boolean-not", args=[vp]),
+            terminator=MenaiCFGReturnTerm(value=vuse),
+            label="then",
+        )
+        els = block(2, terminator=MenaiCFGReturnTerm(value=v("b")), label="else")
         entry = block(
             0,
             MenaiCFGConstInstr(result=vn, value=MenaiInteger(5)),
             MenaiCFGBuiltinInstr(result=vp, op="integer?", args=[vn]),
-            MenaiCFGBuiltinInstr(result=vuse, op="boolean-not", args=[vp]),
             terminator=MenaiCFGBranchTerm(cond=vp, true_block=1, false_block=2),
             label="entry",
         )
@@ -357,6 +361,40 @@ class TestPredicateResultUsedElsewhere:
         assert any(
             isinstance(i, MenaiCFGBuiltinInstr) and i.op == "integer?"
             for i in entry_new.instrs
+        )
+
+    def test_predicate_read_only_by_the_untaken_arm_is_removed(self):
+        """
+        The predicate result is read only by the arm the fold disconnects, so the
+        instruction goes with the arm: no path that runs reads it, and the arm's
+        blocks are no longer part of the function.
+        """
+        vn = v("n")
+        vp = v("p")
+        vuse = v("use")
+        then = block(1, terminator=MenaiCFGReturnTerm(value=v("a")), label="then")
+        els = block(
+            2,
+            MenaiCFGBuiltinInstr(result=vuse, op="boolean-not", args=[vp]),
+            terminator=MenaiCFGReturnTerm(value=vuse),
+            label="else",
+        )
+        entry = block(
+            0,
+            MenaiCFGConstInstr(result=vn, value=MenaiInteger(5)),
+            MenaiCFGBuiltinInstr(result=vp, op="integer?", args=[vn]),
+            terminator=MenaiCFGBranchTerm(cond=vp, true_block=1, false_block=2),
+            label="entry",
+        )
+        f = func(entry, then, els)
+
+        new_f, changed = _fold(f, type_facts={vn.id: TypeFact(kind="integer")})
+        assert changed
+
+        assert [b.id for b in new_f.blocks] == [0, 1]
+        assert not any(
+            isinstance(i, MenaiCFGBuiltinInstr) and i.op == "integer?"
+            for i in new_f.blocks[0].instrs
         )
 
 

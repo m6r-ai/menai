@@ -19,9 +19,16 @@ from the child, and the parent's `PatchClosureInstr` instances and
 `LOAD_CONST` (a pre-built function) instead of `MAKE_CLOSURE`, eliminating
 the closure object and capture slot entirely.
 
-The pass must run last in the CFG pass list so that it sees the final state
-after all other optimizations (branch constant propagation, block
-simplification, type propagation with guard insertion and hoisting).
+The pass runs late in the CFG list so that the body it reads is the body that
+will be emitted: every pass that rewrites instruction operands has already run,
+so a capture they made unread is removed here.  Only passes that retarget edges
+or remove whole blocks follow it, which is why the scan covers every block in
+the child rather than only the reachable ones.
+
+Removing a capture also removes the only reader of the value that filled it, so
+the pass sweeps the definitions that become unread in the parent: a closure
+capture is often the sole use of a computation staged just before the closure
+is built, and leaving it would execute that computation for nothing.
 """
 
 
@@ -40,6 +47,7 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
+    prune_dead_definitions,
     replace_block_instrs,
     replace_blocks,
 )
@@ -110,6 +118,10 @@ class MenaiCFGDeadCaptures(MenaiCFGPerFunctionPass):
 
         if changed:
             func = replace_blocks(func, tuple(new_blocks))
+            # A capture is often the only reader of the value that filled it,
+            # so removing one can leave that value's chain unread.
+            func, pruned = prune_dead_definitions(func)
+            changed = changed or pruned
 
         return func, changed
 

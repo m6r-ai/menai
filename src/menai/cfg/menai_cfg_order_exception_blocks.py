@@ -20,8 +20,13 @@ degenerate case where it is itself terminated by a raise.
 The block list order is not itself the emitted layout — the VM backend
 derives its emission order from the CFG (see MenaiVCodeBuilder).  This pass
 records the intent in the block list; the backend honours it by emitting
-raise-terminated blocks last.  Running this pass last in the CFG pipeline
-makes it the final authority on that ordering.
+raise-terminated blocks last.
+
+Two passes run after this one, so the partition has to survive them rather
+than be established last: neither introduces a raise-terminated block, and
+MergeExitBlocks preserves the order of the blocks it keeps, so the property
+still holds when the CFG reaches the backend.  A future pass that adds or
+moves blocks belongs before this one.
 """
 
 from menai.cfg.menai_cfg import MenaiCFGFunction, MenaiCFGRaiseTerm

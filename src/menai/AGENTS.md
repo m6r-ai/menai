@@ -256,6 +256,34 @@ Any expression whose result is unused can be discarded unconditionally, and pass
 on that without checking for side effects.
 See [ADR-0007](../../docs/adr/0007-dead-code-elimination-always-safe.md).
 
+### A pass removes the blocks its own rewrite disconnects, then sweeps
+
+A fold that makes an edge unconditional — a constant branch, a type predicate, a switch —
+disconnects the arm it did not take, and the definitions only that arm read are dead.  The
+pass must remove the disconnected blocks *and then* sweep the unread definitions, in that
+order, before it returns.  The order is not a detail: `prune_dead_definitions` counts
+references in every block of the function, so while the dead arm is still in the list the
+chain it reads looks live, survives in a reachable block, and is emitted and executed for
+nothing.  Removing a capture has the same consequence for the value that filled it.
+
+Do not leave either to a pass later in the list.  The passes that own these transformations
+run early, so "a later pass will clean it up" means "it will not be cleaned up".
+`remove_unreachable_blocks` and `prune_dead_definitions` exist to be called by the pass that
+created the shape.
+
+### Empty-block bypass is not reusable after loops are rotated
+
+`MenaiCFGSimplifyBlocks` collapses blocks that are pure indirections, and that is sound where
+it runs: no loop has been rotated yet.  It is not a general-purpose cleanup to call from a
+later pass.  `MenaiCFGLICM` retargets every back edge at the loop-entry block it created, and
+`MenaiCFGLoopRotation` recognises a back edge that is already rotated by the target it chose,
+so collapsing a block a back edge names either skips the loop's test on every iteration after
+the first or makes rotation rotate the loop again.  This is "a phi a terminator names is never
+rewritten away" ([ADR-0071](../../docs/adr/0071-phi-chain-collapse-must-bypass-its-block.md))
+applied to the block a terminator names, not only to the values it names.  Loop-invariant
+code motion must not leave its loop-entry block empty in the first place; removing the
+resulting block afterwards is not equivalent.
+
 ### Hoisting must not introduce a raise on a path that did not have one
 
 Purity makes *elimination* safe, not *motion*: Menai expressions can raise, a raise is

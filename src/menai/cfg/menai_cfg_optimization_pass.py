@@ -347,6 +347,12 @@ def prune_dead_definitions(
     The counts are recomputed each round so that the decrements from one
     removal are seen by the next; the loop terminates because each round either
     removes at least one instruction or stops.
+
+    The counts cover every block, including one no path reaches.  A caller that
+    has just disconnected blocks must therefore call `remove_unreachable_blocks`
+    first: a value read only by a block that is still in the list counts as
+    live, so the sweep keeps it in a reachable block, where it is emitted and
+    executed for nothing.
     """
     changed_overall = False
     back_edge_destinations = _back_edge_destination_ids(func)

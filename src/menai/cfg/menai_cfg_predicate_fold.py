@@ -6,9 +6,12 @@ when its argument's type is the predicate's type.  When the argument's type is
 proven, the predicate's result is known without a runtime check, and the branch
 it feeds can be re-wired to the taken target.  The predicate instruction is
 then dead (unless its result is used elsewhere) and is removed, and any
-instruction that only fed the predicate is now dead too; the operand chain is
-swept by prune_dead_definitions so the fold leaves no orphaned instructions
-behind.
+instruction that only fed the predicate is now dead too.  Re-wiring the branch
+also makes the untaken arm unreachable, so the pass removes the blocks it
+disconnected before sweeping the operand chain: the reference counts
+prune_dead_definitions works from include every block, so a definition read
+only by the dead arm would otherwise look live and stay in the emitted code.
+The fold therefore leaves no orphaned instructions and no dead blocks behind.
 
 This pass consumes the per-value type facts computed by
 MenaiCFGInterprocTypeAnalysis (stored on MenaiCFGFunction.type_facts) and runs
@@ -56,6 +59,7 @@ from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGPerFunctionPass,
     prune_dead_definitions,
     replace_block,
+    remove_unreachable_blocks,
 )
 from menai.cfg.menai_cfg_type_fact import TypeFact
 
@@ -124,10 +128,12 @@ class MenaiCFGPredicateFold(MenaiCFGPerFunctionPass):
             changed = True
 
         if changed:
-            # The folded predicate's result is no longer read by the branch, and
-            # the instructions that only fed the predicate are now dead too.
-            # Sweep them so the fold does not leave an orphaned operand chain
-            # for the bytecode to carry.
+            # Re-wiring the branch disconnects the untaken arm, so its blocks go
+            # first: they still reference the values that fed the arm, and the
+            # sweeper counts references in every block.  Then the folded
+            # predicate's operand chain, which the branch no longer reads, is
+            # dead and is swept.
+            func, _ = remove_unreachable_blocks(func)
             func, _ = prune_dead_definitions(func)
 
         return func, changed
