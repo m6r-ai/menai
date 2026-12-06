@@ -260,6 +260,51 @@ def value_reference_counts(func: MenaiCFGFunction) -> dict[int, int]:
     return counts
 
 
+def remove_unreachable_blocks(
+    func: MenaiCFGFunction,
+) -> tuple[MenaiCFGFunction, bool]:
+    """
+    Remove the blocks no path from the entry block can reach.
+
+    A pass that makes a branch unconditional leaves the untaken arm's blocks with
+    no predecessor.  They are semantically inert, and the VCode builder emits
+    only reachable blocks, but every later CFG pass still walks them and the
+    reference-counting helpers count their uses: a value or capture read only by
+    such a block stays live.  Removing them here keeps the pass's own output
+    canonical instead of leaving the cleanup to a pass that may never run.
+
+    Reachability is derived from the terminators.  The entry block is always
+    kept, and the order of the surviving blocks is preserved.
+
+    Args:
+        func: The function whose unreachable blocks should be removed.
+
+    Returns:
+        The (possibly new) function and whether any block was removed.
+    """
+    by_id = blocks_by_id(func)
+    reachable: set[int] = set()
+    worklist = [func.entry().id]
+
+    while worklist:
+        block_id = worklist.pop()
+        if block_id in reachable or block_id not in by_id:
+            continue
+
+        reachable.add(block_id)
+        for successor_id in successor_ids(by_id[block_id].terminator):
+            if successor_id in by_id and successor_id not in reachable:
+                worklist.append(successor_id)
+
+    if len(reachable) == len(func.blocks):
+        return func, False
+
+    return replace_blocks(
+        func,
+        tuple(block for block in func.blocks if block.id in reachable),
+    ), True
+
+
 def prune_dead_definitions(
     func: MenaiCFGFunction,
 ) -> tuple[MenaiCFGFunction, bool]:

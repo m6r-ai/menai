@@ -16,6 +16,7 @@ Covers:
      a polymorphic match and an unknown-typed receiver keep it.
   6. Folding never changes the result of a program, and in particular never
      lets a value of another enum type reach a fused switch's arm.
+  7. The arm the fold makes unreachable is removed by the fold itself.
 """
 
 from menai.bytecode.menai_bytecode import Opcode, unpack_instruction
@@ -128,6 +129,49 @@ class TestFoldProven:
             isinstance(i, MenaiCFGBuiltinInstr) and i.op == "enum-is-instance?"
             for i in entry_new.instrs
         )
+
+    def test_fold_removes_the_unreachable_arm(self):
+        """
+        The false edge becomes unreachable, and the pass removes it itself.
+        """
+        vrecv = v("recv")
+        vtype = v("type")
+        f, _ = _instance_test_cfg(vrecv, vtype)
+
+        new_f, changed = _fold(
+            f,
+            type_facts={vrecv.id: TypeFact(kind="enum", enum_type=STATE)},
+            test_types={vtype.id: STATE},
+        )
+        assert changed
+        assert [block.id for block in new_f.blocks] == [0, 1]
+
+    def test_value_read_only_by_the_untaken_arm_is_removed(self):
+        """
+        The dead arm's reads do not keep a definition alive.
+        """
+        vrecv = v("recv")
+        vtype = v("type")
+        vp = v("p")
+        vuse = v("use")
+        then = block(1, terminator=MenaiCFGReturnTerm(value=v("a")), label="then")
+        els = block(2, terminator=MenaiCFGReturnTerm(value=vuse), label="else")
+        entry = block(
+            0,
+            MenaiCFGBuiltinInstr(result=vp, op="enum-is-instance?", args=[vrecv, vtype]),
+            MenaiCFGBuiltinInstr(result=vuse, op="boolean-not", args=[vp]),
+            terminator=MenaiCFGBranchTerm(cond=vp, true_block=1, false_block=2),
+            label="entry",
+        )
+        f = func(entry, then, els)
+
+        new_f, changed = _fold(
+            f,
+            type_facts={vrecv.id: TypeFact(kind="enum", enum_type=STATE)},
+            test_types={vtype.id: STATE},
+        )
+        assert changed
+        assert not new_f.blocks[0].instrs
 
     def test_proven_receiver_by_value_identity(self):
         """

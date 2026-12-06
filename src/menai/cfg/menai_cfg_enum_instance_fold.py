@@ -63,10 +63,12 @@ Both condition shapes the analysis recognises are handled:
     the true edge only the enum-is-instance? branch can have been taken, so the
     test is known #t there too.
 
-The false edge of a folded branch becomes unreachable.  The now-dead block is
-left in place for MenaiCFGSimplifyBlocks (which runs earlier in the pipeline
-and is re-run by the pass manager's fixed-point loop on the next sweep) to
-remove.  The test instruction and any instruction that only fed it are dead
+The false edge of a folded branch becomes unreachable.  The pass removes the
+blocks the entry can no longer reach before it prunes instructions, so a value
+or capture read only by the dead arm does not stay live.  This cleanup is done
+here rather than left to MenaiCFGSimplifyBlocks: that pass runs earlier in the
+pipeline and is not re-run, and it does not remove arbitrary unreachable
+blocks.  The test instruction and any instruction that only fed it are dead
 once the branch is re-wired; prune_dead_definitions sweeps them so the fold
 leaves no orphaned instructions behind.
 """
@@ -87,6 +89,7 @@ from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
     prune_dead_definitions,
+    remove_unreachable_blocks,
 )
 from menai.cfg.menai_cfg_type_fact import TypeFact, join
 
@@ -154,6 +157,11 @@ class MenaiCFGEnumInstanceFold(MenaiCFGPerFunctionPass):
             new_blocks.append(block)
 
         func = replace(func, blocks=tuple(new_blocks))
+
+        # The untaken arm is now unreachable.  Remove it before pruning
+        # definitions: the reference counts include dead blocks, so a value
+        # read only by the dead arm would otherwise stay live.
+        func, _ = remove_unreachable_blocks(func)
 
         # The folded test's result is no longer read by the branch, and the
         # instructions that only fed the test are now dead too.  Sweep them so

@@ -18,6 +18,7 @@ Covers:
      a polymorphic match, an unknown-typed receiver, a joined-struct receiver,
      and a receiver proven only by a refinement all keep the test.
   7. Folding never changes the result of a program.
+  8. The arm the fold makes unreachable is removed by the fold itself.
 """
 
 import pytest
@@ -132,6 +133,49 @@ class TestFoldProven:
             isinstance(i, MenaiCFGBuiltinInstr) and i.op == "struct-is-instance?"
             for i in entry_new.instrs
         )
+
+    def test_fold_removes_the_unreachable_arm(self):
+        """
+        The false edge becomes unreachable, and the pass removes it itself.
+        """
+        vrecv = v("recv")
+        vtype = v("type")
+        f, _ = _instance_test_cfg(vrecv, vtype)
+
+        new_f, changed = _fold(
+            f,
+            type_facts={vrecv.id: TypeFact(kind="struct", struct_type=POINT)},
+            test_types={vtype.id: POINT},
+        )
+        assert changed
+        assert [block.id for block in new_f.blocks] == [0, 1]
+
+    def test_value_read_only_by_the_untaken_arm_is_removed(self):
+        """
+        The dead arm's reads do not keep a definition alive.
+        """
+        vrecv = v("recv")
+        vtype = v("type")
+        vp = v("p")
+        vuse = v("use")
+        then = block(1, terminator=MenaiCFGReturnTerm(value=v("a")), label="then")
+        els = block(2, terminator=MenaiCFGReturnTerm(value=vuse), label="else")
+        entry = block(
+            0,
+            MenaiCFGBuiltinInstr(result=vp, op="struct-is-instance?", args=[vrecv, vtype]),
+            MenaiCFGBuiltinInstr(result=vuse, op="boolean-not", args=[vp]),
+            terminator=MenaiCFGBranchTerm(cond=vp, true_block=1, false_block=2),
+            label="entry",
+        )
+        f = func(entry, then, els)
+
+        new_f, changed = _fold(
+            f,
+            type_facts={vrecv.id: TypeFact(kind="struct", struct_type=POINT)},
+            test_types={vtype.id: POINT},
+        )
+        assert changed
+        assert not new_f.blocks[0].instrs
 
     def test_proven_receiver_by_value_identity(self):
         """
@@ -289,15 +333,15 @@ class TestResultUsedElsewhere:
 
     def test_test_kept_when_result_used_elsewhere(self):
         """
-        The test result feeds both the branch and a return value, so the
-        instruction is retained; only the branch is re-wired.
+        The test result feeds both the branch and a reachable return value, so
+        the instruction is retained; only the branch is re-wired.
         """
         vrecv = v("recv")
         vtype = v("type")
         vp = v("p")
         vuse = v("use")
-        then = block(1, terminator=MenaiCFGReturnTerm(value=v("a")), label="then")
-        els = block(2, terminator=MenaiCFGReturnTerm(value=vuse), label="else")
+        then = block(1, terminator=MenaiCFGReturnTerm(value=vuse), label="then")
+        els = block(2, terminator=MenaiCFGReturnTerm(value=v("b")), label="else")
         entry = block(
             0,
             MenaiCFGBuiltinInstr(result=vp, op="struct-is-instance?", args=[vrecv, vtype]),
