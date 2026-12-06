@@ -50,9 +50,12 @@ After all constant arms have been re-wired:
 
   - If the phi has no remaining incoming entries it is dead and the join
     block becomes unreachable.
-  - If exactly one non-constant arm remains the phi is trivial (single
-    predecessor) and the join block becomes an empty indirection that
-    MenaiCFGSimplifyBlocks will eliminate on the next iteration.
+  - If exactly one non-constant arm remains, the phi is trivial.  For a
+    direct branch the phi is removed and the branch condition becomes the
+    sole value.  For a predicate branch whose sole value is a known constant
+    and whose selected target does not use the phi, the sole arm's edge is
+    redirected and the join becomes unreachable.  Otherwise the phi is kept
+    with its single incoming entry.
   - If multiple non-constant arms remain the phi is retained with only
     those entries.
 
@@ -68,8 +71,10 @@ incoming entry and then itself becomes a candidate).
 
 This pass is designed to run after MenaiCFGCollapsePhiChains (which flattens
 nested phi chains, producing the wide flat phis that are most amenable to
-this optimisation) and before MenaiCFGSimplifyBlocks (which cleans up the
-empty or trivial join blocks this pass leaves behind).
+this optimisation) and before MenaiCFGSimplifyBlocks.  The pass removes the
+blocks its rewrites make unreachable, and prunes the definitions they leave
+unread, before returning; the empty predecessor blocks its rewiring leaves
+are SimplifyBlocks' input.
 
 Example — branch case, the (or p1 (or p2 (or p3 p4))) pattern:
 
@@ -89,8 +94,8 @@ Example — branch case, the (or p1 (or p2 (or p3 p4))) pattern:
     block5: (empty) jump → loop_body
     block7: (empty) jump → loop_body
     block8: jump → block11   (non-constant, untouched)
-    block9:  jump block10    (now unreachable — SimplifyBlocks cleans up)
-    block10: jump block11    (now unreachable — SimplifyBlocks cleans up)
+    block9:  jump block10    (now unreachable — removed by this pass)
+    block10: jump block11    (now unreachable — removed by this pass)
     block11: %v = phi [%r←8]
              branch %v → loop_body / exit
 
@@ -105,7 +110,7 @@ Example — return case, the (and A B) pattern:
   After (else_block rewired to return #f directly):
     then_block: %r = B  →  jump join
     else_block: return %f          (using %f, the SSA value defined in else_block)
-    join: %v = phi [%r←then]   (trivial — SimplifyBlocks eliminates join)
+    join: %v = phi [%r←then]   (trivial — this pass removes the phi, join returns %r)
           return %v
 """
 
@@ -141,6 +146,8 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
+    prune_dead_definitions,
+    remove_unreachable_blocks,
 )
 from menai.menai_value import (
     MenaiBoolean,
@@ -207,6 +214,12 @@ class MenaiCFGBranchConstProp(MenaiCFGPerFunctionPass):
             if not round_changed:
                 break
 
+            # Rewiring an arm can leave the join block and the arm's old
+            # predecessors unreachable, and the constants the arm consumed
+            # unused.  Clean both up before the next round so later passes do
+            # not walk dead blocks or count their references.
+            func, _ = remove_unreachable_blocks(func)
+            func, _ = prune_dead_definitions(func)
             changed_overall = True
 
         return func, changed_overall
@@ -348,7 +361,7 @@ class MenaiCFGBranchConstProp(MenaiCFGPerFunctionPass):
                     # predicate + branch with a direct jump.  If the target does
                     # NOT use the phi result, we can remove the phi and re-wire
                     # the defining block directly.
-                    sole_val, _ = keep[0]
+                    sole_val, sole_pred = keep[0]
                     if (
                         pred_instr is not None
                         and sole_val.id in const_values
@@ -382,24 +395,40 @@ class MenaiCFGBranchConstProp(MenaiCFGPerFunctionPass):
                             )
 
                         else:
-                            # Target doesn't need the phi — remove it and
-                            # re-wire the sole remaining defining block directly.
-                            new_instrs = list(block.instrs)
-                            new_instrs.remove(phi)
-                            new_instrs.remove(pred_instr)
-                            block = replace(block, instrs=tuple(new_instrs))
-                            sole_def_block = def_block_map.get(sole_val.id)
+                            # Target doesn't need the phi.  Redirect the sole
+                            # arm's recorded predecessor so nothing reaches the
+                            # join; the join is then removed by the pass's
+                            # unreachable-block cleanup.
+                            pred_block = rewrites.get(sole_pred, by_id[sole_pred])
                             if (
-                                sole_def_block is not None
-                                and isinstance(
-                                    sole_def_block.terminator, MenaiCFGJumpTerm
-                                )
+                                isinstance(pred_block.terminator, MenaiCFGJumpTerm)
+                                and pred_block.terminator.target == block.id
                             ):
-                                sole_def_block = replace(
-                                    rewrites.get(sole_def_block.id, sole_def_block),
+                                new_instrs = list(block.instrs)
+                                new_instrs.remove(phi)
+                                new_instrs.remove(pred_instr)
+                                block = replace(
+                                    block,
+                                    instrs=tuple(new_instrs),
                                     terminator=MenaiCFGJumpTerm(target=target),
                                 )
-                                rewrites[sole_def_block.id] = sole_def_block
+                                pred_block = replace(
+                                    pred_block,
+                                    terminator=MenaiCFGJumpTerm(target=target),
+                                )
+                                rewrites[pred_block.id] = pred_block
+
+                            else:
+                                # The edge cannot be redirected because the
+                                # predecessor does not end in a plain jump.
+                                # Keep the phi (with its reduced incoming list)
+                                # and the predicate/branch.
+                                new_instrs = list(block.instrs)
+                                new_instrs[new_instrs.index(phi)] = MenaiCFGPhiInstr(
+                                    result=phi.result,
+                                    incoming=tuple(keep),
+                                )
+                                block = replace(block, instrs=tuple(new_instrs))
 
                     else:
                         # Either the terminal is not a predicate branch, or the
@@ -492,9 +521,8 @@ class MenaiCFGBranchConstProp(MenaiCFGPerFunctionPass):
                 # All arms were constant — all predecessors have been re-wired
                 # away from this block.  Remove the phi so the block is
                 # instruction-free (also remove the predicate instruction if
-                # present).  Replace the stale terminal with a structurally
-                # valid one; the block is now unreachable and SimplifyBlocks
-                # will drop it.
+                # present).  The block is now unreachable and the pass removes
+                # it before returning.
                 #
                 # This cannot happen when phi_used_outside is True: a constant
                 # arm is re-wired only to a target that does not use the phi
@@ -516,7 +544,9 @@ class MenaiCFGBranchConstProp(MenaiCFGPerFunctionPass):
                 else:
                     block = replace(block, instrs=tuple(new_instrs))
 
-                # For ReturnTerm the existing terminator is already valid as-is.
+                # A ReturnTerm still names the removed phi, but the block is
+                # unreachable and is removed by the pass's cleanup, so the
+                # reference never reaches another pass.
 
             rewrites[block.id] = block
             changed = True
@@ -635,10 +665,12 @@ def _rewire_predecessor(
     - ReturnTerm: return const_ssa_val directly (the SSA value is already
       defined in def_block, so the register allocator can resolve it).
 
-    Only MenaiCFGJumpTerm terminators are rewired.  If def_block already has
-    a non-jump terminator (which cannot happen for a well-formed phi join
-    produced by MenaiCFGBuilder, but is guarded here for safety) the
-    terminator is left unchanged.
+    Only MenaiCFGJumpTerm terminators are rewired; a block that ends in a
+    branch or switch cannot have one edge redirected this way, so None is
+    returned and the arm stays in the phi.  The constant instruction is not
+    removed here: an SSA value may have uses other than the phi, so
+    prune_dead_definitions removes it after the round only when nothing else
+    reads it.
     """
     if not isinstance(def_block.terminator, MenaiCFGJumpTerm):
         return None
@@ -652,16 +684,8 @@ def _rewire_predecessor(
             result = isinstance(menai_val, MenaiBoolean) and menai_val.value
 
         target = terminal.true_block if result else terminal.false_block
-        # The constant instruction is now dead — its result was only ever
-        # consumed by the phi, which has been removed.  Drop it so the
-        # vcode builder does not emit a spurious LOAD_* instruction.
-        new_instrs = tuple(
-            i for i in def_block.instrs
-            if not (isinstance(i, MenaiCFGConstInstr) and i.result.id == const_ssa_val.id)
-        )
         return replace(
             def_block,
-            instrs=new_instrs,
             terminator=MenaiCFGJumpTerm(target=target),
         )
 

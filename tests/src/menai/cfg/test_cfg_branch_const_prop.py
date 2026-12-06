@@ -14,6 +14,10 @@ Covers:
  10. Nested lambda is optimized recursively
  11. End-to-end: (or p1 (or p2 p3)) whitespace-scanner pattern produces
      correct results and fewer blocks than without the pass
+ 12. A constant re-wired out of a phi but read by another reachable
+     instruction is retained
+ 13. A sole arm reached through a non-jump predecessor keeps its phi and
+     predicate, leaving a valid branch
 """
 
 from menai.cfg.menai_cfg import (
@@ -224,13 +228,23 @@ class TestMixedArms:
         )
 
         vcond = v("cond")
+        dispatch0 = block(
+            20,
+            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=3, false_block=4),
+            label="dispatch0",
+        )
+        dispatch1 = block(
+            21,
+            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=2, false_block=20),
+            label="dispatch1",
+        )
         entry = block(
             0,
             MenaiCFGConstInstr(result=vcond, value=MenaiInteger(1)),
-            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=1, false_block=2),
+            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=1, false_block=21),
             label="entry",
         )
-        f = func(entry, b_t1, b_t2, b_f1, b_r, join, body, exit_)
+        f = func(entry, b_t1, b_t2, b_f1, b_r, join, body, exit_, dispatch0, dispatch1)
 
         new_f, changed = MenaiCFGBranchConstProp()._optimize_function(f, MenaiCFGContext())
         assert changed
@@ -251,6 +265,72 @@ class TestMixedArms:
         assert join_new.terminator.cond.id == vr.id
 
 
+class TestConstantWithOtherUse:
+    """A constant with a reachable use outside the phi is not removed."""
+
+    def test_constant_kept_when_another_instruction_reads_it(self):
+        """
+        The re-wired constant also feeds a reachable instruction, so only the
+        phi entry is removed; the constant and its reader stay.
+        """
+        vcond = v("cond")
+        vtrue = v("true")
+        vr = v("r")
+        vphi = v("phi")
+        vuse = v("use")
+        vbody = v("body")
+
+        body = block(
+            10,
+            MenaiCFGBuiltinInstr(result=vbody, op="list-prepend", args=[vuse, v("lst")]),
+            terminator=MenaiCFGReturnTerm(value=vbody),
+            label="body",
+        )
+        exit_ = block(11, terminator=MenaiCFGReturnTerm(value=v("y")), label="exit")
+
+        block_a = block(
+            1,
+            MenaiCFGConstInstr(result=vtrue, value=TRUE),
+            MenaiCFGBuiltinInstr(result=vuse, op="boolean-not", args=[vtrue]),
+            terminator=MenaiCFGJumpTerm(target=4),
+            label="A",
+        )
+        block_b = block(
+            2,
+            MenaiCFGBuiltinInstr(result=vr, op="p", args=[]),
+            terminator=MenaiCFGJumpTerm(target=4),
+            label="B",
+        )
+        join = block(
+            4,
+            MenaiCFGPhiInstr(result=vphi, incoming=[(vtrue, 1), (vr, 2)]),
+            terminator=MenaiCFGBranchTerm(cond=vphi, true_block=10, false_block=11),
+            label="join",
+        )
+        entry = block(
+            0,
+            MenaiCFGConstInstr(result=vcond, value=MenaiInteger(1)),
+            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=1, false_block=2),
+            label="entry",
+        )
+        f = func(entry, block_a, block_b, join, body, exit_)
+
+        new_f, changed = MenaiCFGBranchConstProp()._optimize_function(f, MenaiCFGContext())
+        assert changed
+
+        a_new = next(b for b in new_f.blocks if b.id == 1)
+        assert any(
+            isinstance(i, MenaiCFGConstInstr) and i.result.id == vtrue.id
+            for i in a_new.instrs
+        )
+        assert any(
+            isinstance(i, MenaiCFGBuiltinInstr) and i.result.id == vuse.id
+            for i in a_new.instrs
+        )
+        assert isinstance(a_new.terminator, MenaiCFGJumpTerm)
+        assert a_new.terminator.target == 10
+
+
 # ---------------------------------------------------------------------------
 # 4. All arms constant — phi and branch removed
 # ---------------------------------------------------------------------------
@@ -261,7 +341,7 @@ class TestAllArmsConstant:
         """
         All four incoming values are True.
         After: all preds jump directly to body; phi and branch are removed
-        from join, leaving it with no instructions and no terminator.
+        from join, and the unreachable join block is removed.
         """
         vt = [v(f"t{i}") for i in range(4)]
         vphi = v("phi")
@@ -285,13 +365,23 @@ class TestAllArmsConstant:
         )
 
         vcond = v("cond")
+        dispatch0 = block(
+            20,
+            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=3, false_block=4),
+            label="dispatch0",
+        )
+        dispatch1 = block(
+            21,
+            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=2, false_block=20),
+            label="dispatch1",
+        )
         entry = block(
             0,
             MenaiCFGConstInstr(result=vcond, value=MenaiInteger(1)),
-            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=1, false_block=2),
+            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=1, false_block=21),
             label="entry",
         )
-        f = func(entry, *preds, join, body, exit_)
+        f = func(entry, *preds, join, body, exit_, dispatch0, dispatch1)
 
         new_f, changed = MenaiCFGBranchConstProp()._optimize_function(f, MenaiCFGContext())
         assert changed
@@ -301,12 +391,8 @@ class TestAllArmsConstant:
             assert isinstance(p_new.terminator, MenaiCFGJumpTerm)
             assert p_new.terminator.target == 10
 
-        join_new = next(b for b in new_f.blocks if b.id == 5)
-        assert not any(isinstance(i, MenaiCFGPhiInstr) for i in join_new.instrs)
-        # Stale branch replaced with a jump to true_block so the block is
-        # structurally valid; it is now unreachable (all predecessors re-wired).
-        assert isinstance(join_new.terminator, MenaiCFGJumpTerm)
-        assert join_new.terminator.target == 10
+        # Every predecessor bypasses the join, so the pass removes it.
+        assert not any(b.id == 5 for b in new_f.blocks)
 
 
 # ---------------------------------------------------------------------------
@@ -439,10 +525,9 @@ class TestPhiIntoReturn:
         assert isinstance(b_new.terminator, MenaiCFGReturnTerm)
         assert b_new.terminator.value.id == vfalse.id
 
-        # join is now unreachable; its phi is gone, ReturnTerm left as-is.
-        join_new = next(b for b in new_f.blocks if b.id == 3)
-        assert not any(isinstance(i, MenaiCFGPhiInstr) for i in join_new.instrs)
-        assert isinstance(join_new.terminator, MenaiCFGReturnTerm)
+        # Both predecessors return directly, so the join is unreachable and
+        # the pass removes it.
+        assert not any(b.id == 3 for b in new_f.blocks)
 
 
 # ---------------------------------------------------------------------------
@@ -570,18 +655,25 @@ class TestFixedPoint:
         join1 = block(
             4,
             MenaiCFGPhiInstr(result=v1, incoming=[(vtrue_a, 1), (vr, 2)]),
-            terminator=MenaiCFGBranchTerm(cond=v1, true_block=5, false_block=21),
+            terminator=MenaiCFGBranchTerm(cond=v1, true_block=5, false_block=30),
             label="join1",
         )
 
         vcond = v("cond")
+        dispatch = block(
+            30,
+            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=3, false_block=21),
+            label="dispatch",
+        )
         entry = block(
             0,
             MenaiCFGConstInstr(result=vcond, value=MenaiInteger(1)),
             terminator=MenaiCFGBranchTerm(cond=vcond, true_block=1, false_block=2),
             label="entry",
         )
-        f = func(entry, block_a, block_b, block_c, join1, join2, body, exit1, exit2)
+        f = func(
+            entry, block_a, block_b, block_c, join1, join2, body, exit1, exit2, dispatch
+        )
 
         new_f, changed = MenaiCFGBranchConstProp()._optimize_function(f, MenaiCFGContext())
         assert changed
@@ -1055,10 +1147,8 @@ class TestPredicateBranchFullElimination:
         assert isinstance(b_new.terminator, MenaiCFGJumpTerm)
         assert b_new.terminator.target == 10
 
-        # Join block should have no phi, no predicate, and a stale jump.
-        join_new = next(b for b in new_f.blocks if b.id == 3)
-        assert not any(isinstance(i, MenaiCFGPhiInstr) for i in join_new.instrs)
-        assert not any(isinstance(i, MenaiCFGBuiltinInstr) for i in join_new.instrs)
+        # Every arm bypasses the join, so the pass removes it.
+        assert not any(b.id == 3 for b in new_f.blocks)
 
     def test_none_predicate_mixed_arms_full(self):
         """
@@ -1107,10 +1197,8 @@ class TestPredicateBranchFullElimination:
         assert isinstance(b_new.terminator, MenaiCFGJumpTerm)
         assert b_new.terminator.target == 11
 
-        # Join block should have no phi, no predicate.
-        join_new = next(b for b in new_f.blocks if b.id == 3)
-        assert not any(isinstance(i, MenaiCFGPhiInstr) for i in join_new.instrs)
-        assert not any(isinstance(i, MenaiCFGBuiltinInstr) for i in join_new.instrs)
+        # Every arm bypasses the join, so the pass removes it.
+        assert not any(b.id == 3 for b in new_f.blocks)
 
 
 class TestPredicateBranchPartialElimination:
@@ -1157,13 +1245,18 @@ class TestPredicateBranchPartialElimination:
         )
 
         vcond = v("cond")
+        dispatch = block(
+            20,
+            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=3, false_block=2),
+            label="dispatch",
+        )
         entry = block(
             0,
             MenaiCFGConstInstr(result=vcond, value=MenaiInteger(1)),
-            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=1, false_block=2),
+            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=1, false_block=20),
             label="entry",
         )
-        f = func(entry, block_a, block_b, block_c, join, true_block, false_block)
+        f = func(entry, block_a, block_b, block_c, join, true_block, false_block, dispatch)
 
         new_f, changed = MenaiCFGBranchConstProp()._optimize_function(f, MenaiCFGContext())
         assert changed
@@ -1298,13 +1391,18 @@ class TestPredicateBranchPartialElimination:
         )
 
         vcond = v("cond")
+        dispatch = block(
+            20,
+            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=3, false_block=2),
+            label="dispatch",
+        )
         entry = block(
             0,
             MenaiCFGConstInstr(result=vcond, value=MenaiInteger(1)),
-            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=1, false_block=2),
+            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=1, false_block=20),
             label="entry",
         )
-        f = func(entry, block_a, block_b, block_c, join, true_block, false_block)
+        f = func(entry, block_a, block_b, block_c, join, true_block, false_block, dispatch)
 
         new_f, changed = MenaiCFGBranchConstProp()._optimize_function(f, MenaiCFGContext())
         assert changed
@@ -1331,6 +1429,76 @@ class TestPredicateBranchPartialElimination:
         assert not any(isinstance(i, MenaiCFGBuiltinInstr) for i in join_new.instrs)
         assert isinstance(join_new.terminator, MenaiCFGJumpTerm)
         assert join_new.terminator.target == 10
+
+
+class TestSoleArmWithNonJumpPredecessor:
+    """A sole arm whose predecessor does not end in a plain jump stays folded."""
+
+    def test_non_jump_predecessor_keeps_phi_and_predicate(self):
+        """
+        The sole constant arm is reached through a branch block, so its edge
+        cannot be redirected.  The phi and predicate must stay, leaving a valid
+        branch rather than a use of the removed predicate.
+        """
+        vcond = v("cond")
+        vnone = v("none")
+        vstr = v("str")
+        vphi = v("phi")
+        vpred = v("pred")
+
+        true_block = block(10, terminator=MenaiCFGReturnTerm(value=v("x")), label="true")
+        false_block = block(11, terminator=MenaiCFGReturnTerm(value=v("y")), label="false")
+        other_block = block(12, terminator=MenaiCFGReturnTerm(value=v("z")), label="other")
+
+        block_a = block(
+            1,
+            MenaiCFGConstInstr(result=vnone, value=MenaiNone()),
+            terminator=MenaiCFGJumpTerm(target=4),
+            label="A",
+        )
+        block_c = block(
+            3,
+            MenaiCFGConstInstr(result=vstr, value=MenaiString("str")),
+            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=4, false_block=12),
+            label="C",
+        )
+
+        join = block(
+            4,
+            MenaiCFGPhiInstr(result=vphi, incoming=[(vnone, 1), (vstr, 3)]),
+            MenaiCFGBuiltinInstr(result=vpred, op="none?", args=[vphi]),
+            terminator=MenaiCFGBranchTerm(cond=vpred, true_block=10, false_block=11),
+            label="join",
+        )
+        entry = block(
+            0,
+            MenaiCFGConstInstr(result=vcond, value=MenaiInteger(1)),
+            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=1, false_block=3),
+            label="entry",
+        )
+        f = func(entry, block_a, block_c, join, true_block, false_block, other_block)
+
+        new_f, changed = MenaiCFGBranchConstProp()._optimize_function(f, MenaiCFGContext())
+        assert changed
+
+        a_new = next(b for b in new_f.blocks if b.id == 1)
+        assert isinstance(a_new.terminator, MenaiCFGJumpTerm)
+        assert a_new.terminator.target == 10
+
+        c_new = next(b for b in new_f.blocks if b.id == 3)
+        assert isinstance(c_new.terminator, MenaiCFGBranchTerm)
+        assert c_new.terminator.true_block == 4
+
+        join_new = next(b for b in new_f.blocks if b.id == 4)
+        phi_new = next(i for i in join_new.instrs if isinstance(i, MenaiCFGPhiInstr))
+        assert len(phi_new.incoming) == 1
+        assert phi_new.incoming[0][0].id == vstr.id
+        assert any(
+            isinstance(i, MenaiCFGBuiltinInstr) and i.op == "none?"
+            for i in join_new.instrs
+        )
+        assert isinstance(join_new.terminator, MenaiCFGBranchTerm)
+        assert join_new.terminator.cond.id == vpred.id
 
 
 class TestPredicateBranchNonQualifying:
