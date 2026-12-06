@@ -515,11 +515,20 @@ def substitute_value_in_block(
 
     Covers instruction operands, patch-closure operands, and the terminator,
     so a caller cannot substitute in one place and miss a reference in another.
+
+    A guard whose value is substituted can become identical to a guard earlier in
+    the same block.  Two distinct values guarded separately in two blocks are each
+    correct where they are emitted, because neither block dominates the other; when
+    substitution merges one value into the other, the later block's guard is left
+    checking a value it already checked.  The block is therefore returned with at
+    most one guard per (value, expected type).
     """
     return replace(
         block,
-        instrs=tuple(
-            substitute_value_in_instr(instr, replacements) for instr in block.instrs
+        instrs=_drop_shadowed_guards(
+            tuple(
+                substitute_value_in_instr(instr, replacements) for instr in block.instrs
+            )
         ),
         patch_instrs=tuple(
             substitute_value_in_patch(patch, replacements)
@@ -531,6 +540,32 @@ def substitute_value_in_block(
             else None
         ),
     )
+
+
+def _drop_shadowed_guards(
+    instrs: tuple[MenaiCFGInstr, ...],
+) -> tuple[MenaiCFGInstr, ...]:
+    """
+    Drop a guard already established earlier in the same block.
+
+    A guard only raises, and a block is a straight line, so a guard preceded by an
+    identical guard has nothing left to check.  Values are SSA ids, which are
+    unique per definition, so a repeat of (value, expected type) inside one block is
+    always the same check and never a re-definition.
+    """
+    kept: list[MenaiCFGInstr] = []
+    seen: set[tuple[int, str]] = set()
+    for instr in instrs:
+        if isinstance(instr, MenaiCFGGuardInstr):
+            key = (instr.value.id, instr.expected_type)
+            if key in seen:
+                continue
+
+            seen.add(key)
+
+        kept.append(instr)
+
+    return tuple(kept)
 
 
 def substitute_value_in_function(

@@ -184,6 +184,23 @@ optimisation. The analysis is a pure optimisation; where a type cannot be proven
 runtime path is used.
 See [ADR-0027](../../docs/adr/0027-recursion-cycle-parameter-grounding.md).
 
+### A block holds at most one guard per value and expected type
+
+Guard insertion establishes this: a guard proves a value's type on every path through its
+block, so a second guard on the same value in the same block has nothing left to check.
+
+Passes that rewrite a value's *identity* must preserve it, and that is not automatic. Two
+distinct values guarded in two blocks are each correct where they are emitted, because
+neither block dominates the other; merging one into the other rewrites the second block's
+guard onto the first value, which that block may already guard. `substitute_value_in_block`
+re-establishes the invariant as it substitutes for exactly this reason, so a pass that
+rewrites operands by hand rather than through that helper must do the same.
+
+Dropping a guard is sound only when an identical guard already precedes it in the same
+block — never across a branch, and never on the strength of a type fact alone.
+See [ADR-0049](../../docs/adr/0049-hoisting-must-not-introduce-a-raise.md) for why a guard
+may not simply be moved.
+
 ### Function provenance must follow containers
 
 A function value that reaches a call by a route the resolution does not follow contributes no

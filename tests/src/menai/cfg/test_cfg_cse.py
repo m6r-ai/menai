@@ -26,6 +26,7 @@ from menai.cfg.menai_cfg import (
     MenaiCFGBranchTerm,
     MenaiCFGBuiltinInstr,
     MenaiCFGFunction,
+    MenaiCFGGuardInstr,
     MenaiCFGJumpTerm,
     MenaiCFGMakeClosureInstr,
     MenaiCFGParamInstr,
@@ -38,6 +39,7 @@ from menai.cfg.menai_cfg_cse import MenaiCFGCSE
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     collect_functions,
+    substitute_value_in_block,
 )
 from menai.menai_compiler import MenaiCompiler
 
@@ -345,6 +347,140 @@ class TestRaisingComputationMerging:
               42))
         """)
         assert result == 42
+
+
+class TestGuardUniquenessAfterSubstitution:
+    """
+    A block holds at most one guard per (value, expected type) after substitution.
+
+    Two blocks that compute the same value each carry a guard of their own, because
+    neither block dominates the other.  Merging one value into the other rewrites
+    the second block's guard onto a value that block may already guard, so the
+    substitution must drop the guard that is left with nothing to check.
+    """
+
+    @staticmethod
+    def _block_with_guards(first_type: str, second_type: str):
+        """
+        Build a single block guarding %a and %b, returning it with both values.
+
+          entry: param %a; guard %a <first_type>; guard %b <second_type>; return %a
+        """
+        a = MenaiCFGValue(id=0, hint="a")
+        b = MenaiCFGValue(id=1, hint="b")
+        block = MenaiCFGBlock(
+            id=0,
+            label="entry",
+            instrs=(
+                MenaiCFGParamInstr(result=a, index=0, param_name="a"),
+                MenaiCFGGuardInstr(value=a, expected_type=first_type),
+                MenaiCFGGuardInstr(value=b, expected_type=second_type),
+            ),
+            terminator=MenaiCFGReturnTerm(value=a),
+        )
+        return block, a, b
+
+    @staticmethod
+    def _guards(block: MenaiCFGBlock) -> list[MenaiCFGGuardInstr]:
+        """Return the guard instructions of `block`, in order."""
+        return [instr for instr in block.instrs if isinstance(instr, MenaiCFGGuardInstr)]
+
+    def test_guard_on_merged_value_is_dropped(self):
+        """
+        Merging %b into %a leaves one check on %a, so only one guard remains.
+        """
+        block, a, b = self._block_with_guards("integer", "integer")
+        out = substitute_value_in_block(block, {b.id: a})
+        guards = self._guards(out)
+        assert len(guards) == 1
+        assert guards[0].value is a
+        assert guards[0].expected_type == "integer"
+
+    def test_guards_kept_when_nothing_merges(self):
+        """
+        Without a substitution the two guards check two different values and both
+        are kept.
+        """
+        block, _, _ = self._block_with_guards("integer", "integer")
+        out = substitute_value_in_block(block, {})
+        assert len(self._guards(out)) == 2
+
+    def test_guards_of_different_types_both_kept(self):
+        """
+        A merged value guarded as an integer and as a list is checked twice,
+        because the two guards ask different questions.
+        """
+        block, a, b = self._block_with_guards("integer", "list")
+        out = substitute_value_in_block(block, {b.id: a})
+        guards = self._guards(out)
+        assert len(guards) == 2
+        assert {guard.expected_type for guard in guards} == {"integer", "list"}
+
+    def test_other_instructions_keep_their_order(self):
+        """
+        Dropping a guard removes that instruction and nothing else.
+        """
+        c = MenaiCFGValue(id=2, hint="c")
+        block, a, b = self._block_with_guards("integer", "integer")
+        block = MenaiCFGBlock(
+            id=block.id,
+            label=block.label,
+            instrs=block.instrs + (MenaiCFGBuiltinInstr(result=c, op="integer+", args=[a, a]),),
+            terminator=block.terminator,
+        )
+        out = substitute_value_in_block(block, {b.id: a})
+        assert [type(instr) for instr in out.instrs] == [
+            MenaiCFGParamInstr,
+            MenaiCFGGuardInstr,
+            MenaiCFGBuiltinInstr,
+        ]
+
+    def test_cse_leaves_no_duplicate_guard(self):
+        """
+        Entry guards %p and the then block guards %q, where %q is the same
+        computation as %p.  After the merge both guards name %p, so one of them
+        goes.
+        """
+        x = MenaiCFGValue(id=0, hint="x")
+        cond = MenaiCFGValue(id=1, hint="c")
+        first = MenaiCFGValue(id=2, hint="p")
+        second = MenaiCFGValue(id=3, hint="q")
+        entry = MenaiCFGBlock(
+            id=0,
+            label="entry",
+            instrs=(
+                MenaiCFGParamInstr(result=x, index=0, param_name="x"),
+                MenaiCFGBuiltinInstr(result=cond, op="none?", args=[x]),
+                MenaiCFGBuiltinInstr(result=first, op="bytes-length", args=[x]),
+                MenaiCFGGuardInstr(value=first, expected_type="integer"),
+            ),
+            terminator=MenaiCFGBranchTerm(cond=cond, true_block=1, false_block=2),
+        )
+        then_block = MenaiCFGBlock(
+            id=1,
+            label="then",
+            instrs=(
+                MenaiCFGBuiltinInstr(result=second, op="bytes-length", args=[x]),
+                MenaiCFGGuardInstr(value=first, expected_type="integer"),
+                MenaiCFGGuardInstr(value=second, expected_type="integer"),
+            ),
+            terminator=MenaiCFGJumpTerm(target=2),
+        )
+        exit_block = MenaiCFGBlock(
+            id=2, label="exit", terminator=MenaiCFGReturnTerm(value=second),
+        )
+        func = MenaiCFGFunction(
+            blocks=(entry, then_block, exit_block),
+            params=("x",),
+            binding_name="guard-merge",
+        )
+        out, _ = MenaiCFGCSE()._optimize_function(func, MenaiCFGContext())
+        for block in out.blocks:
+            seen = set()
+            for guard in self._guards(block):
+                key = (guard.value, guard.expected_type)
+                assert key not in seen, f"duplicate guard in block {block.label}"
+                seen.add(key)
 
 
 class TestFixedPoint:
