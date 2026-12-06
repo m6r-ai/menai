@@ -5,7 +5,8 @@ Covers:
   1. Basic two-level phi chain collapse
   2. Three-level chain collapsed in a single pass invocation
   3. Phi used outside a phi -- must NOT be collapsed
-  4. Phi with zero uses -- removed without expansion
+  4. Phi with zero uses -- removed without expansion, pruning the
+     definitions that only fed it
   5. Duplicate-predecessor conflict prevents unsafe collapse
   6. Multiple consumers of the same intermediate phi
   7. Nested lambda phi chains are optimized recursively
@@ -304,15 +305,26 @@ class TestZeroUsePhi:
 
     def test_zero_use_phi_removed(self):
         """
-        A phi whose result is never used anywhere should be removed.
+        A phi whose result is never used anywhere is removed, and the
+        definitions that only fed it are pruned with it.
         (This can arise after earlier passes drop the only consumer.)
         """
         va = v("a"); vb = v("b")
         v_unused = v("unused")
         v_ret = v("ret")
 
-        block_a = block(1, terminator=MenaiCFGJumpTerm(target=3), label="A")
-        block_b = block(2, terminator=MenaiCFGJumpTerm(target=3), label="B")
+        block_a = block(
+            1,
+            MenaiCFGConstInstr(result=va, value=MenaiInteger(1)),
+            terminator=MenaiCFGJumpTerm(target=3),
+            label="A",
+        )
+        block_b = block(
+            2,
+            MenaiCFGConstInstr(result=vb, value=MenaiInteger(2)),
+            terminator=MenaiCFGJumpTerm(target=3),
+            label="B",
+        )
 
         join = block(
             3,
@@ -333,6 +345,14 @@ class TestZeroUsePhi:
         new_f, changed = MenaiCFGCollapsePhiChains()._optimize_function(f, MenaiCFGContext())
         assert changed
         assert v_unused.id not in phi_result_ids(new_f), "zero-use phi should be removed"
+        defined = {
+            instr.result.id
+            for b in new_f.blocks
+            for instr in b.instrs
+            if getattr(instr, "result", None) is not None
+        }
+        assert va.id not in defined, "constant read only by the removed phi should be pruned"
+        assert vb.id not in defined, "constant read only by the removed phi should be pruned"
 
 
 # ---------------------------------------------------------------------------
@@ -953,9 +973,12 @@ class TestLoopCarriedPhi:
         A phi named by a SelfLoopTerm.param_vals is a loop-carried variable.
         Even when its incoming values are identical, it must not be removed:
         the back-edge machinery and the slot allocator name it by identity.
+        The pass prunes definitions left dead by its other removals, and that
+        pruning must not take the back edge's destination either.
         """
         vi = v("i")
         vr = v("r")
+        vtriv = v("triv")
 
         # The back-edge names vr as the loop-carried variable.
         back = block(
@@ -970,15 +993,17 @@ class TestLoopCarriedPhi:
         loop_entry = block(
             2,
             MenaiCFGPhiInstr(result=vr, incoming=[(vi, 0), (vi, 1)]),
-            terminator=MenaiCFGReturnTerm(value=vr),
+            MenaiCFGPhiInstr(result=vtriv, incoming=[(vi, 0), (vi, 1)]),
+            terminator=MenaiCFGReturnTerm(value=vtriv),
             label="loop_entry",
         )
         entry = block(0, terminator=MenaiCFGJumpTerm(target=2), label="entry")
         f = func(entry, back, loop_entry)
 
         new_f, changed = MenaiCFGCollapsePhiChains()._optimize_function(f, MenaiCFGContext())
-        assert not changed
+        assert changed
         assert vr.id in phi_result_ids(new_f), "loop-carried phi must be retained"
+        assert vtriv.id not in phi_result_ids(new_f), "trivial phi should be removed"
 
 
 # ---------------------------------------------------------------------------

@@ -74,7 +74,11 @@ A phi that is a loop-carried variable (named by a
 MenaiCFGSelfLoopTerm.param_vals) is never removed: the back-edge machinery
 and the slot allocator name it by identity.
 
-Menai is pure, so dead-code elimination is always safe (AGENTS.md).
+Menai is pure, so dead-code elimination is always safe (AGENTS.md).  Removing
+a phi can leave the instructions that only fed it unreferenced, so the pass
+prunes dead definitions after each round rather than letting that work reach
+VCode.  The emptied pass-through blocks are left for MenaiCFGSimplifyBlocks,
+which runs next and owns block bypassing.
 """
 
 
@@ -94,6 +98,7 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
+    prune_dead_definitions,
     replace_block_instrs,
     replace_blocks,
     substitute_value_in_block,
@@ -141,6 +146,10 @@ class MenaiCFGCollapsePhiChains(MenaiCFGPerFunctionPass):
             if not (trivial_changed or chain_changed):
                 break
 
+            # Removing a phi leaves the definitions that only fed it with no
+            # readers.  Sweep them now so they do not survive into the VCode
+            # and so the next round's candidate scan sees the reduced program.
+            func, _ = prune_dead_definitions(func)
             changed_overall = True
 
         return func, changed_overall

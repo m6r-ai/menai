@@ -305,6 +305,17 @@ def remove_unreachable_blocks(
     ), True
 
 
+def _back_edge_destination_ids(func: MenaiCFGFunction) -> set[int]:
+    """Return the value ids a back edge writes through its param_vals list."""
+    result: set[int] = set()
+    for block in func.blocks:
+        term = block.terminator
+        if isinstance(term, MenaiCFGSelfLoopTerm) and term.param_vals is not None:
+            result.update(param_val.id for param_val in term.param_vals)
+
+    return result
+
+
 def prune_dead_definitions(
     func: MenaiCFGFunction,
 ) -> tuple[MenaiCFGFunction, bool]:
@@ -320,6 +331,11 @@ def prune_dead_definitions(
     Removal is safe unconditionally because Menai is pure (ADR-0007): an
     instruction whose result is never read has no observable effect.
 
+    A value named by a back edge's MenaiCFGSelfLoopTerm.param_vals is never
+    removed.  The terminator writes it and the VCode builder and slot allocator
+    name it by identity, so it is a destination even when the loop body does
+    not read it.
+
     MenaiCFGParamInstr and MenaiCFGFreeVarInstr are never removed even when
     their result is unreferenced: they establish a parameter slot or a capture
     load in the entry block, and the VM codegen depends on them even when the
@@ -333,6 +349,7 @@ def prune_dead_definitions(
     removes at least one instruction or stops.
     """
     changed_overall = False
+    back_edge_destinations = _back_edge_destination_ids(func)
 
     while True:
         counts = value_reference_counts(func)
@@ -346,6 +363,7 @@ def prune_dead_definitions(
                 if (
                     result_id is not None
                     and counts.get(result_id, 0) == 0
+                    and result_id not in back_edge_destinations
                     and not isinstance(instr, (MenaiCFGParamInstr, MenaiCFGFreeVarInstr))
                 ):
                     removed_any = True
