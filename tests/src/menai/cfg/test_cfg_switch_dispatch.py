@@ -14,12 +14,30 @@ Covers:
      out-of-range values, non-integer scrutinee raises a type error
   7. match with integer literals lowers through the same switch path
   8. Hand-written chains nested inside other expressions are transformed
+  9. A chain whose arm block joins values arriving from two test blocks is
+     left as branches: fusing it would leave the arm's phi no entry list that
+     describes the graph
 """
 
-from menai.cfg.menai_cfg import MenaiCFGSwitchIntegerTerm
+from itertools import count
+
+from menai.cfg.menai_cfg import (
+    MenaiCFGBranchTerm,
+    MenaiCFGBuiltinInstr,
+    MenaiCFGBlock,
+    MenaiCFGConstInstr,
+    MenaiCFGFunction,
+    MenaiCFGPhiInstr,
+    MenaiCFGReturnTerm,
+    MenaiCFGSwitchIntegerTerm,
+    MenaiCFGValue,
+    blocks_by_id,
+)
+from menai.cfg.menai_cfg_optimization_pass import MenaiCFGContext
+from menai.cfg.menai_cfg_switch_dispatch import MenaiCFGSwitchDispatch
 from menai.menai_compiler import MenaiCompiler
 from menai.menai import Menai
-from menai.menai_value import MenaiList, MenaiSymbol
+from menai.menai_value import MenaiInteger, MenaiList, MenaiSymbol
 
 
 def _build_cfg(source: str):
@@ -126,6 +144,110 @@ class TestChainToSwitch:
         """A single integer=? test is not a chain and is left alone."""
         cfg = _build_cfg(SINGLE_SRC)
         assert _count_switches(cfg) == 0
+
+
+_ids = count(7000)
+
+
+def _v(hint: str = "") -> MenaiCFGValue:
+    """Return a fresh SSA value."""
+    return MenaiCFGValue(id=next(_ids), hint=hint)
+
+
+def _block(bid: int, *instrs, terminator=None, label: str = "block") -> MenaiCFGBlock:
+    """Build a CFG block."""
+    return MenaiCFGBlock(
+        id=bid,
+        label=label,
+        instrs=tuple(instrs),
+        terminator=terminator,
+    )
+
+
+def _shared_arm_chain() -> MenaiCFGFunction:
+    """
+    Build an integer chain whose two arms are the same phi-bearing block.
+
+    entry: branch on a scratch value, then the chain
+    test1: integer=? scrutinee 1, branch -> arm / test2
+    test2: integer=? scrutinee 2, branch -> arm / default
+    arm:   %joined = phi [%a <- test1, %b <- test2]; return %joined
+    """
+    scrutinee = _v("x")
+    scratch = _v("scratch")
+    var_a = _v("a")
+    var_b = _v("b")
+    joined = _v("joined")
+    key1 = _v("k1")
+    key2 = _v("k2")
+    eq1 = _v("eq1")
+    eq2 = _v("eq2")
+
+    test1 = _block(
+        1,
+        MenaiCFGConstInstr(result=key1, value=MenaiInteger(1)),
+        MenaiCFGBuiltinInstr(result=eq1, op="integer=?", args=[scrutinee, key1]),
+        terminator=MenaiCFGBranchTerm(cond=eq1, true_block=3, false_block=2),
+        label="test1",
+    )
+    test2 = _block(
+        2,
+        MenaiCFGConstInstr(result=key2, value=MenaiInteger(2)),
+        MenaiCFGBuiltinInstr(result=eq2, op="integer=?", args=[scrutinee, key2]),
+        terminator=MenaiCFGBranchTerm(cond=eq2, true_block=3, false_block=4),
+        label="test2",
+    )
+    arm = _block(
+        3,
+        MenaiCFGPhiInstr(result=joined, incoming=((var_a, 1), (var_b, 2))),
+        terminator=MenaiCFGReturnTerm(value=joined),
+        label="arm",
+    )
+    default = _block(4, terminator=MenaiCFGReturnTerm(value=_v("d")), label="default")
+    entry = _block(
+        0,
+        terminator=MenaiCFGBranchTerm(cond=scratch, true_block=1, false_block=4),
+        label="entry",
+    )
+    return MenaiCFGFunction(blocks=(entry, test1, test2, arm, default), params=())
+
+
+class TestChainWhoseArmHoldsAJoin:
+    """
+    A chain whose arm merges values from two test blocks is left as branches.
+
+    The arm's phi records the value that arrived from each test block.  Fusing
+    the chain replaces both of those edges with one edge from the switch entry,
+    so the phi has no single value to carry for the arm and no entry list that
+    describes the graph.  The chain is therefore not rewritten, and the function
+    is returned unchanged.
+    """
+
+    def test_shared_arm_chain_is_left_alone(self):
+        """A chain whose arm joins two test blocks is not fused into a switch."""
+        func = _shared_arm_chain()
+        new_func, changed = MenaiCFGSwitchDispatch()._optimize_function(
+            func, MenaiCFGContext(),
+        )
+        assert not changed
+        assert blocks_by_id(new_func).keys() == blocks_by_id(func).keys()
+
+        for block in new_func.blocks:
+            assert not isinstance(block.terminator, MenaiCFGSwitchIntegerTerm)
+
+    def test_phi_entries_still_name_existing_blocks(self):
+        """Every phi entry in the returned function names a block it contains."""
+        func = _shared_arm_chain()
+        new_func, _ = MenaiCFGSwitchDispatch()._optimize_function(
+            func, MenaiCFGContext(),
+        )
+
+        block_ids = set(blocks_by_id(new_func))
+        for block in new_func.blocks:
+            for instr in block.instrs:
+                if isinstance(instr, MenaiCFGPhiInstr):
+                    for _value, pred in instr.incoming:
+                        assert pred in block_ids
 
 
 class TestEndToEnd:

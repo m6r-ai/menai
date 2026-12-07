@@ -27,6 +27,14 @@ by MenaiCFGGuardInsertion (which runs after this pass), preserving the type
 error behaviour of the original `integer=?` chain — `integer=?` raises on
 non-integer operands, and the guard raises before any arm is tested.
 
+A block the rewrite keeps must not hold a phi entry naming an interior test
+block.  The fused entry keeps the chain entry's block id, so an entry naming the
+chain entry remains a valid edge to the arm; an entry naming an interior block
+records the value that arrived from that block, and the arm is reached from the
+switch entry instead once the chain is gone.  There is no single value to put in
+its place, because the two blocks contributed different values, so a chain in that
+shape is left as branches.
+
 Density: a table is only built when the literals span a dense range:
 span <= max(8, 4 * arm_count) and span <= 4095.  Sparse chains are left as
 branches.
@@ -47,6 +55,7 @@ from menai.cfg.menai_cfg import (
     MenaiCFGConstInstr,
     MenaiCFGFunction,
     MenaiCFGInstr,
+    MenaiCFGPhiInstr,
     MenaiCFGSwitchIntegerTerm,
     MenaiCFGValue,
     blocks_by_id,
@@ -110,6 +119,9 @@ class MenaiCFGSwitchDispatch(MenaiCFGPerFunctionPass):
                 continue
 
             if not _values_unreferenced_elsewhere(func, test_blocks):
+                continue
+
+            if not _no_phi_names_an_interior_test_block(func, entry, test_blocks):
                 continue
 
             new_entry = _rewrite(
@@ -336,6 +348,40 @@ def _values_unreferenced_elsewhere(
 
         if block.terminator is not None:
             if any(v in deleted_ids for v in value_ids_in_term(block.terminator)):
+                return False
+
+    return True
+
+
+def _no_phi_names_an_interior_test_block(
+    func: MenaiCFGFunction,
+    entry: MenaiCFGBlock,
+    test_blocks: list[MenaiCFGBlock],
+) -> bool:
+    """
+    Return True if no surviving phi names a test block the rewrite removes.
+
+    The fused switch keeps `entry`'s block id, so a phi entry naming the chain
+    entry still names a real predecessor of the arm afterwards and is left
+    alone.  An entry naming an interior test block records the value that
+    arrived down that block's edge, and the arm is reached from the switch entry
+    instead once the chain is gone: dropping the entry would claim the surviving
+    value arrives on the switch's edge, which is a different value whenever the
+    two test blocks contributed different ones.  A chain in that shape is left
+    as branches rather than rewritten to a form whose phi cannot be expressed.
+    """
+    interior_ids = {block.id for block in test_blocks if block.id != entry.id}
+    if not interior_ids:
+        return True
+
+    for block in func.blocks:
+        if block.id in interior_ids:
+            continue
+
+        for instr in block.instrs:
+            if isinstance(instr, MenaiCFGPhiInstr) and any(
+                pred in interior_ids for _value, pred in instr.incoming
+            ):
                 return False
 
     return True
