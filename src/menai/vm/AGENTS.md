@@ -178,7 +178,9 @@ clears itself; the emitter never produces that shape, so the ordering is a belt,
 rule. And it writes `menai_none()` rather than NULL, because `menai_value_release` requires a
 non-NULL value and `menai_is_immediate(NULL)` is false, so a NULL sentinel would put a branch
 in the hottest inline function in the VM. Whether a transfer is safe is the emitter's
-question, answered by `SlotLiveness`; the VM states no condition of its own beyond that.
+question, answered by `SlotLiveness`, except for the steps of a broken parallel-copy cycle,
+which are justified by the group being a permutation of the slots it names rather than by a
+liveness answer. The VM states no condition of its own beyond that.
 See [ADR-0076](../../../docs/adr/0076-move-transfers-a-value.md).
 
 ### A frame that is discarded hands its values over, it does not share them

@@ -987,10 +987,13 @@ def _emit_parallel_copies(
     (slot_map.slot_count), extending slot_count by 1 if any cycle is found.
     A copy whose src and dst are the same slot is skipped as a no-op.
 
-    A pair marked `consumes` is emitted as a MOVE.  Only a pair on the
-    ready path is, because the cycle path saves a source into the scratch slot
-    and rewrites the order, and a transfer there would leave nothing to save.
-    Cycles are a self-loop reassigning its params, so nothing is lost.
+    A pair marked `consumes` is emitted as a MOVE on the ready path.  The cycle
+    path's walk and close are transfers whatever `consumes` says: a cycle is a
+    permutation of the slots it names, so each source is read once by the step
+    that moves it on, and the scratch slot is read only by the close.  The save
+    is gated on `consumes`, because it leaves its source in place for the walk
+    to overwrite and the pair that reads the saved value is redirected to the
+    scratch slot rather than rewritten here.
 
     A pair is also only a transfer while no pair still to be emitted reads the
     same source.  `consumes` is a property of the instruction, but the ready
@@ -1031,25 +1034,35 @@ def _emit_parallel_copies(
                 ctx.emit(Opcode.MOVE if consumes else Opcode.COPY, src, dest=dst)
 
         else:
-            # All remaining copies form cycles.  Break one cycle by saving one
-            # source value into the scratch slot, then unrolling the cycle.
+            # All remaining copies form cycles, which means every remaining slot
+            # is the source of exactly one of them: a slot read twice would need
+            # its second reader's destination to be a source too, and that chain
+            # has to end at a destination that is not one, which the ready path
+            # would have emitted first.  Break one cycle by saving a source into
+            # the scratch slot, then unrolling it.
             scratch = ctx.slot_map.slot_count
             if not scratch_used:
                 ctx.slot_map.slot_count += 1
                 scratch_used = True
 
-            # Pick any cycle member and save its source to scratch.
+            # The walk below overwrites the saved source's slot, so the save is a
+            # transfer only when `consumes` says nothing reads that slot once this
+            # pair has: the pair that goes on to read the saved value is
+            # redirected to the scratch slot rather than rewritten here.
             cycle_dst = next(iter(pending))
-            cycle_src = pending[cycle_dst][0]
-            ctx.emit(Opcode.COPY, cycle_src, dest=scratch)
+            cycle_src, consumes = pending[cycle_dst]
+            ctx.emit(Opcode.MOVE if consumes else Opcode.COPY, cycle_src, dest=scratch)
 
-            # Follow the cycle, emitting copies, until we reach cycle_dst again.
+            # Follow the cycle, moving each value on to the slot that reads it,
+            # until we reach cycle_dst again.  Every step transfers: this is the
+            # only read of its source, and the step overwrites it.
             cur = cycle_src
             while cur != cycle_dst:
                 next_src = pending.pop(cur)[0]
-                ctx.emit(Opcode.COPY, next_src, dest=cur)
+                ctx.emit(Opcode.MOVE, next_src, dest=cur)
                 cur = next_src
 
-            # Close the cycle: write scratch into cycle_dst.
+            # Close the cycle: the scratch slot is read only here, so this is
+            # always a transfer.
             pending.pop(cycle_dst)
-            ctx.emit(Opcode.COPY, scratch, dest=cycle_dst)
+            ctx.emit(Opcode.MOVE, scratch, dest=cycle_dst)

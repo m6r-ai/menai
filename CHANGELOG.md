@@ -48,6 +48,12 @@ New features:
   8.7 ms.
 - `vector-concat` is variadic like the other concatenations:
   `(vector-concat a b c)` and `(vector-concat)` are now accepted.
+- A swap of two values at a loop's back edge costs no copies.  Breaking a
+  parallel copy group whose slots form a cycle saved one source into a scratch
+  slot and emitted all three steps as `COPY`s, retaining and releasing values
+  that are read exactly once; the steps that walk the cycle and close it now
+  transfer, and the save does too when its slot is dead.  4,629 copies across 35
+  benchmark cases become transfers, with the instruction count unchanged.
 
 Bug fixes:
 
