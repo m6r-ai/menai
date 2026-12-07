@@ -343,6 +343,13 @@ carries the alternatives that were rejected.
   an extra `)` need different evidence, so three techniques are required and must not be
   merged: the open-form stack, the parser's cursor and shape reconstruction.
   See [ADR-0053](docs/adr/0053-paren-diagnostics-locate-the-line-to-change.md).
+- **An n-ary concatenation folds right-associated**: `(concat a b c)` lowers to
+  `(concat a (concat b c))`. The accumulator is the first argument, so this makes it the
+  receiver of the outermost link, which is the only one that can append in place. A left fold
+  copies the whole accumulator once per extra argument, is quadratic for a loop that appends
+  several pieces, and is invisible to instruction counts. The other fold-reducible operations
+  stay left-associated; do not align them with the concatenations.
+  See [ADR-0079](docs/adr/0079-n-ary-concatenation-folds-right-associated.md).
 
 ## Cross-package contracts
 

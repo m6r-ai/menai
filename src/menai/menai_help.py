@@ -391,7 +391,7 @@ Syntax: (operator arg1 arg2 ...)
 - Access: (vector-nth v i) → element at 0-based index (O(1)); (vector-length v) → integer
 - Functional update: (vector-with v i val) → new vector with element at index i replaced (original unchanged)
 - Slicing: (vector-slice v start) → from start to end, (vector-slice v start end) → from start to end (exclusive); out of bounds raises an error (matching list-slice); shares backing array
-- Concatenation: (vector-concat a b) → new vector with elements of a followed by b; a loop that concatenates onto its own accumulator builds it in place
+- Concatenation: (vector-concat a b ...) → new vector with the elements of every argument in order, so (vector-concat (vector 1) (vector 2 3)) → #vector(1 2 3); variadic with (vector-concat) → #vector(); a loop that concatenates onto its own accumulator builds it in place
 - Empty: (vector-empty? v) → #t if length is 0
 - Membership: (vector-member? v x) → #t if x is in v; (vector-index v x) → 0-based index of first occurrence, or #none
 - Conversions: (vector->list v) → list, (list->vector lst) → vector

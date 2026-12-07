@@ -44,6 +44,27 @@ _FOLD_VARIADIC = frozenset({
     'list-concat',
     'string-concat',
     'bytes-concat',
+    'vector-concat',
+})
+
+# Concatenations are folded right-associated rather than left-associated.
+#
+# These operations are associative and Menai is pure, so associating the fold
+# either way computes the same value.  Association is not neutral for cost: a
+# left fold puts the accumulator in the deepest call, so every link's receiver
+# is a fresh temporary.  The in-place append path of OP_STRING_CONCAT,
+# OP_BYTES_CONCAT and OP_VECTOR_CONCAT requires the result to be written back
+# into the receiver's own slot (dest == src0), which a temporary's slot is not,
+# so a left-folded chain copies the whole accumulator once per extra argument.
+# A loop that appends several pieces per iteration is then quadratic in its
+# output length.
+#
+# Right-associated, the accumulator is the receiver of the outermost link —
+# the value the loop already carries — so that link appends in place.  The
+# nested calls build one short temporary from the remaining arguments, which
+# costs their combined length per iteration rather than the accumulator's.
+_RIGHT_ASSOCIATIVE_FOLD = frozenset({
+    'list-concat', 'string-concat', 'bytes-concat', 'vector-concat',
 })
 
 _COMPARISON_CHAIN = frozenset({
@@ -1180,6 +1201,9 @@ class MenaiASTDesugarer:
             if op_name == 'bytes-concat':
                 return MenaiASTBytes(b'', line=expr.line, column=expr.column, source_file=expr.source_file)
 
+            if op_name == 'vector-concat':
+                return self._make_list((self._make_symbol('vector', expr),), expr)
+
             # min/max with 0 args: let runtime raise the error
             return self._desugar_call(expr)
 
@@ -1193,15 +1217,21 @@ class MenaiASTDesugarer:
                 (op_symbol, self.desugar(args[0]), self.desugar(args[1])), expr
             )
 
-        # 3+ args: left-fold
+        # 3+ args: fold, associating to the right for the concatenations.
         desugared_args = [self.desugar(arg) for arg in args]
+        fold_op = self._make_symbol('$' + op_name, expr)
+        if op_name in _RIGHT_ASSOCIATIVE_FOLD:
+            result = desugared_args[-1]
+            for arg in reversed(desugared_args[1:-1]):
+                result = self._make_list((fold_op, arg, result), expr)
+
+            return self._make_list((fold_op, desugared_args[0], result), expr)
+
         result = self._make_list(
-            (self._make_symbol('$' + op_name, expr), desugared_args[0], desugared_args[1]), expr
+            (fold_op, desugared_args[0], desugared_args[1]), expr
         )
         for arg in desugared_args[2:]:
-            result = self._make_list(
-                (self._make_symbol('$' + op_name, expr), result, arg), expr
-            )
+            result = self._make_list((fold_op, result, arg), expr)
 
         return result
 

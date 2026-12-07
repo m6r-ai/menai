@@ -651,3 +651,57 @@ class TestDesugarerShadowing:
             '(let ((integer+ (lambda (a b) 999))) ($integer+ 1 2))'
         )
         assert result == 3
+
+
+class TestDesugarerFoldAssociation:
+    """The variadic fold's association, which decides whether a concat can append in place."""
+
+    def test_concat_folds_to_the_right(self):
+        """
+        A concatenation is right-associated, so the accumulator stays outermost.
+
+        The accumulator is the first argument at every call site in a loop, so
+        right-association makes it the receiver of the outermost link — the one
+        the loop carries — which is the link that can append in place.
+        """
+        desugarer = MenaiASTDesugarer()
+        expr = parse_and_analyze_expression('(bytes-concat a b c d)')
+        result = desugarer.desugar(expr)
+
+        assert isinstance(result, MenaiASTList)
+        assert result.first().name == '$bytes-concat'
+        assert result.elements[1].name == 'a'
+
+        # The remaining operands fold inside the second operand, so the
+        # outermost link is (a (b (c d))).
+        inner = result.elements[2]
+        assert isinstance(inner, MenaiASTList)
+        assert inner.first().name == '$bytes-concat'
+        assert inner.elements[1].name == 'b'
+
+        innermost = inner.elements[2]
+        assert isinstance(innermost, MenaiASTList)
+        assert innermost.first().name == '$bytes-concat'
+        assert [innermost.elements[1].name, innermost.elements[2].name] == ['c', 'd']
+
+    def test_non_concatenation_fold_stays_left_associated(self):
+        """A fold that gains nothing from reassociation keeps its left fold."""
+        desugarer = MenaiASTDesugarer()
+        expr = parse_and_analyze_expression('(integer-min a b c)')
+        result = desugarer.desugar(expr)
+
+        assert isinstance(result, MenaiASTList)
+        assert result.first().name == '$integer-min'
+        # The outer operand is the left link, so the outermost call is
+        # ((a b) c) rather than (a (b c)).
+        assert isinstance(result.elements[1], MenaiASTList)
+        assert result.elements[1].first().name == '$integer-min'
+        assert result.elements[2].name == 'c'
+
+    def test_nary_concat_preserves_operand_order(self, menai):
+        """Association does not change the concatenation's value."""
+        assert menai.evaluate('(string-concat "a" "b" "c")') == "abc"
+        assert menai.evaluate("(list-concat (list 1) (list 2 3) (list 4))") == [1, 2, 3, 4]
+        assert menai.evaluate(
+            '(bytes-length (bytes-concat (string->bytes "a") (string->bytes "b") (string->bytes "c")))'
+        ) == 3

@@ -40,6 +40,14 @@ New features:
 - `vector-fill` is an opcode rather than a prelude loop that built a list and
   converted it: 15.5 ns/element against 0.5 ns/element, and it rejects a
   negative count instead of looping forever.
+- An n-ary concatenation folds right-associated, so the accumulator is the
+  receiver of the outermost link and that link appends in place.  Folding left
+  put it in the deepest call, whose receiver is always a temporary, so no link
+  could append in place and a loop appending several pieces per iteration was
+  quadratic in its output length.  `replace-whitespace` goes from 102.8 ms to
+  8.7 ms.
+- `vector-concat` is variadic like the other concatenations:
+  `(vector-concat a b c)` and `(vector-concat)` are now accepted.
 
 Bug fixes:
 
