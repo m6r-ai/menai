@@ -65,10 +65,12 @@ class MenaiCFGSimplifyBlocks(MenaiCFGPerFunctionPass):
       an unconditional jump terminator, re-point E's predecessors directly
       at E's target and remove E.
 
-      Bypass is conditional on phi-store safety: if E's ultimate target has
+      Bypass is conditional on edge-copy ordering: if E's ultimate target has
       phi instructions, E may only be bypassed when no block in the bypass
-      chain has a BranchTerm predecessor (otherwise the phi store emitted by
-      the JumpTerm would be lost).
+      chain has a branch or switch predecessor.  A phi is eliminated by writing
+      its result at the end of each predecessor, ahead of that predecessor's
+      terminator instruction, so absorbing E into a branch would move the copy
+      ahead of the operand that branch reads.  See `bypass_empty_blocks`.
 
     Sub-pass 2 — trivial return inlining:
       For each block T with no patch_instrs, a MenaiCFGReturnTerm, and at

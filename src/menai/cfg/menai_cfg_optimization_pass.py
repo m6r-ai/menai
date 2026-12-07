@@ -422,15 +422,29 @@ def bypass_empty_blocks(
     when it is empty.  `MenaiCFGLICM` and `MenaiCFGLoopRotation` rely on that,
     and so does rotation's own recognition of an already-rotated back edge.
 
-    Phi-store safety
-    ----------------
-    The VCode builder emits a phi-elimination copy in a block only when that
-    block's own terminator transfers control to the phi's block.  Re-pointing a
-    branch predecessor straight at a phi-bearing target would therefore emit no
-    copy for the branch's contribution.  A bypass chain E1 -> E2 -> ... -> T is
-    safe if and only if T holds no phi, or no block in the chain has a branch
-    (or switch) predecessor; a switch edge carries a value to a phi as any
-    other edge does.  A bypass is also withdrawn when the phi entries it would
+    Edge-copy ordering
+    ------------------
+    A phi is eliminated by writing its result in every predecessor of the
+    phi's block, immediately before that predecessor's terminator.  The copies
+    therefore execute at the end of the predecessor block, which is textually
+    *before* the terminator instruction itself.  A jump terminator reads no
+    operand, so nothing observes them there, but a branch reads its condition
+    and a switch reads its scrutinee at that point: a copy that writes the
+    storage the terminator is about to read changes what the terminator decides.
+
+    Bypassing an empty block moves an edge, and with it those copies.  The
+    empty block E sits between its predecessors and the phi-bearing target, so
+    the copies for T's phis run after a branch predecessor has already chosen
+    its arm.  Re-pointing that predecessor at T instead forces the copies into
+    the branch's own block, ahead of the branch's operand read.  Whether the
+    copy's destination collides with that operand is decided after this pass:
+    slot assignment cannot see a move that has not happened yet, and it
+    assigned the copy's destination when the copy lived in a different block.
+
+    A bypass chain E1 -> E2 -> ... -> T is therefore safe when T holds no phi,
+    or when no block in the chain has a branch or switch predecessor.  A switch
+    edge carries a value to a phi as any other edge does, so it is declined for
+    the same reason.  A bypass is also withdrawn when the phi entries it would
     expand would give one predecessor two entries, which leaves the value that
     predecessor supplies ambiguous.
 
@@ -540,6 +554,12 @@ def bypass_empty_blocks(
         if target.id == block.id:
             continue
 
+        # An edge copy is emitted at the end of its predecessor, ahead of the
+        # terminator instruction.  Absorbing this block into a branch or switch
+        # predecessor would move the target's phi copies ahead of that
+        # terminator's operand read, and the copy group's destinations were
+        # assigned storage before this pass ran.  A jump predecessor reads no
+        # operand, so it absorbs the block safely.
         if has_phi(target) and chain_has_branch_predecessor(block):
             continue
 

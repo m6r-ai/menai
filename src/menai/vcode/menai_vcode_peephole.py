@@ -28,9 +28,12 @@ Sub-passes
    (and symmetrically for JUMP_IF_FALSE followed by JUMP).
 
    This eliminates the redundant unconditional jump that arises when the
-   CFG has an empty arm block that was not bypassed (e.g. because it had a
-   BranchTerm predecessor and a phi-bearing successor).  With the VCode
-   pipeline this pattern can still arise when the false block falls through
+   CFG has an empty arm block that was not bypassed.  A block is left in place
+   when a branch or switch predecessor reaches it and its target holds phi
+   instructions, because absorbing it would move the target's edge copies
+   ahead of the operand that predecessor's terminator reads (see
+   `bypass_empty_blocks` in `menai_cfg_optimization_pass`).  With the VCode
+   pipeline this pattern can also arise when the false block falls through
    but the true block does not, and neither is the immediately next block
    in RPO order.
 
@@ -78,10 +81,11 @@ Sub-passes
    their now-dead JUMP instruction.
 
    This handles the common pattern where a CFG block that could not be
-   bypassed (e.g. because it had phi instructions and a BranchTerm
-   predecessor) is lowered to an empty block containing only a JUMP after
-   phi elimination.  The phi-elimination copies are emitted in predecessor
-   blocks, leaving the block itself as pure indirection.
+   bypassed is lowered to an empty block containing only a JUMP after phi
+   elimination: it is a predecessor of a phi-bearing block, reached from a
+   branch or switch, so absorbing it would move the edge copies ahead of the
+   operand the terminator reads.  The phi-elimination copies are emitted in
+   predecessor blocks, leaving the block itself as pure indirection.
 
    Transitive chains (A -> B -> C) are resolved to the ultimate target
    (A -> C) in a single pass.  The __entry__ sentinel label is never
