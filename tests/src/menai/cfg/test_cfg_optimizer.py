@@ -20,6 +20,7 @@ from menai.cfg.menai_cfg import (
     MenaiCFGPhiInstr,
     MenaiCFGRaiseTerm,
     MenaiCFGReturnTerm,
+    MenaiCFGSwitchIntegerTerm,
     MenaiCFGTailCallTerm,
     MenaiCFGValue,
 )
@@ -252,6 +253,55 @@ class TestEmptyBlockBypass:
         assert len(phi.incoming) == 1
         # The incoming predecessor should now be entry (id=0), not then_empty (id=1).
         assert phi.incoming[0][1] == 0, "phi predecessor should be re-labelled to entry"
+
+    def test_switch_predecessor_does_not_duplicate_phi_entry(self):
+        """
+        A switch block reaches the same phi directly and through an empty block.
+
+        `switch` takes its value-0 edge to `join` and its default edge to the
+        empty `bypass`, which jumps on to `join`.  The phi names both as
+        predecessors.  Bypassing `bypass` would expand its entry into its
+        predecessors — only `switch`, which the phi already names — leaving one
+        predecessor with two entries and a value the phi cannot choose between.
+        The bypass is therefore declined and the block kept.
+        """
+        v_val = v("val")
+        v_other = v("other")
+        v_scrutinee = v("scrutinee")
+        v_phi = v("phi")
+
+        join = block(
+            3,
+            MenaiCFGPhiInstr(result=v_phi, incoming=[(v_val, 1), (v_other, 2)]),
+            terminator=MenaiCFGReturnTerm(value=v_phi),
+            label="join",
+        )
+        bypass = block(2, terminator=MenaiCFGJumpTerm(target=3), label="bypass")
+        switch = block(
+            1,
+            MenaiCFGConstInstr(result=v_scrutinee, value=MenaiInteger(0)),
+            terminator=MenaiCFGSwitchIntegerTerm(
+                value=v_scrutinee,
+                min=0,
+                targets=(3,),
+                default_block=2,
+            ),
+            label="switch",
+        )
+        entry = block(
+            0,
+            MenaiCFGConstInstr(result=v_val, value=MenaiInteger(1)),
+            MenaiCFGConstInstr(result=v_other, value=MenaiInteger(2)),
+            terminator=MenaiCFGBranchTerm(
+                cond=v_val, true_block=1, false_block=3,
+            ),
+            label="entry",
+        )
+        f = func(entry, switch, bypass, join)
+
+        new_f, changed = _pass._bypass_empty_blocks(f)
+        assert not changed
+        assert 2 in block_ids(new_f), "the bypass would duplicate a phi entry"
 
     def test_non_empty_block_not_bypassed(self):
         """A block with instructions is not bypassed."""

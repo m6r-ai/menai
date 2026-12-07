@@ -42,6 +42,8 @@ from menai.cfg.menai_cfg import (
     MenaiCFGRaiseTerm,
     MenaiCFGReturnTerm,
     MenaiCFGSelfLoopTerm,
+    MenaiCFGSwitchEnumTerm,
+    MenaiCFGSwitchIntegerTerm,
     MenaiCFGValue,
     predecessors_by_block,
     remap_term,
@@ -129,6 +131,17 @@ class MenaiCFGSimplifyBlocks(MenaiCFGPerFunctionPass):
           - T has no phi instructions, OR
           - No block in the chain {E1, E2, ...} has a BranchTerm predecessor.
 
+        A collapse is also declined when the entry it would expand and the
+        entries already in T would supply the same predecessor twice.  A phi
+        records one value per predecessor, so two entries for one predecessor
+        leave the value it produces ambiguous.
+
+        Predecessors are collected from every terminator kind, including the two
+        switches.  A switch edge carries its value to a phi as any other edge
+        does, so an entry naming a bypassed block whose only predecessor is a
+        switch must expand to that switch: dropping the entry leaves the phi a
+        predecessor short and its register uninitialised.
+
         The entry block (blocks[0]) is never bypassed even if empty.
         """
         entry_id = func.blocks[0].id
@@ -151,6 +164,22 @@ class MenaiCFGSimplifyBlocks(MenaiCFGPerFunctionPass):
             elif isinstance(term, MenaiCFGSelfLoopTerm) and term.target is not None:
                 if term.target in pred_map:
                     pred_map[term.target].append(block)
+
+            elif isinstance(term, MenaiCFGSwitchIntegerTerm):
+                for switch_target in term.targets:
+                    if switch_target in pred_map:
+                        pred_map[switch_target].append(block)
+
+                if term.default_block in pred_map:
+                    pred_map[term.default_block].append(block)
+
+            elif isinstance(term, MenaiCFGSwitchEnumTerm):
+                for switch_target in term.targets:
+                    if switch_target in pred_map:
+                        pred_map[switch_target].append(block)
+
+                if term.default_block in pred_map:
+                    pred_map[term.default_block].append(block)
 
         def is_empty(block: MenaiCFGBlock) -> bool:
             return (
@@ -196,6 +225,33 @@ class MenaiCFGSimplifyBlocks(MenaiCFGPerFunctionPass):
 
             return block
 
+        def expand_incoming(
+            incoming: list[tuple[MenaiCFGValue, int]],
+        ) -> list[tuple[MenaiCFGValue, int]] | None:
+            """
+            Return `incoming` with bypassed predecessors expanded, or None when
+            the expansion would give one predecessor two entries.
+
+            An entry naming a block that is not being bypassed is kept as it is;
+            one naming a bypassed block is replaced by the same value against each
+            of that block's real predecessors.
+            """
+            expanded: list[tuple[MenaiCFGValue, int]] = []
+            for val, pred in incoming:
+                if pred not in bypass:
+                    expanded.append((val, pred))
+                    continue
+
+                for actual_pred in pred_map.get(pred, []):
+                    for remapped in _find_non_empty_preds(actual_pred, bypass, pred_map):
+                        expanded.append((val, remapped.id))
+
+            preds_seen = [pred for _, pred in expanded]
+            if len(preds_seen) != len(set(preds_seen)):
+                return None
+
+            return expanded
+
         bypass: dict[int, int] = {}
         for block in func.blocks:
             if is_empty(block):
@@ -204,6 +260,25 @@ class MenaiCFGSimplifyBlocks(MenaiCFGPerFunctionPass):
                     has_phi(target) and chain_has_branch_predecessor(block)
                 ):
                     bypass[block.id] = target.id
+
+        # Withdraw a collapse whose expansion would duplicate a phi entry, and
+        # repeat: withdrawing one changes the expansions the others produce.
+        while True:
+            withdrawn = False
+            for block_id, target_id in list(bypass.items()):
+                target = block_map[target_id]
+                phis = [
+                    instr for instr in target.instrs
+                    if isinstance(instr, MenaiCFGPhiInstr)
+                ]
+                if any(
+                    expand_incoming(list(phi.incoming)) is None for phi in phis
+                ):
+                    del bypass[block_id]
+                    withdrawn = True
+
+            if not withdrawn:
+                break
 
         if not bypass:
             return func, False
