@@ -369,6 +369,13 @@ class MenaiBytecodeBuilder:
         Returns:
             A CodeObject ready for execution by the Menai VM.
         """
+        # The lambda counter numbers anonymous code objects.  It is per
+        # compilation, not per builder: a builder is reused for every program a
+        # caller compiles, and numbering that continued across them would make
+        # the same program compile to differently named code objects depending
+        # on what was compiled before it.
+        self._lambda_counter = 0
+
         func = coalesce_constants(func)
         func = fold_constants(func)
         slot_map = allocate_slots(func)
