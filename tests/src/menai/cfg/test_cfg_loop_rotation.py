@@ -21,9 +21,9 @@ verify that:
 from menai.bytecode.menai_bytecode import Opcode, unpack_instruction
 from menai.cfg.menai_cfg import (
     MenaiCFGBranchTerm,
-    MenaiCFGJumpTerm,
     MenaiCFGParamInstr,
     MenaiCFGSelfLoopTerm,
+    successor_ids,
     value_ids_in_instr,
 )
 from menai.cfg.menai_cfg_optimization_pass import collect_functions
@@ -725,12 +725,18 @@ def _self_loop_blocks(func) -> list:
 
 
 def _rotated_back_edges(func) -> list:
-    """Return the back-edge blocks retargeted to a rotated test."""
-    by_id = {block.id: block for block in func.blocks}
+    """Return the back-edge blocks the rotation pass has rewritten."""
     return [
         block for block in _self_loop_blocks(func)
-        if block.terminator.target is not None
-        and by_id[block.terminator.target].label == "loop_continue"
+        if block.terminator.rotated
+    ]
+
+
+def _continue_blocks(func) -> list:
+    """Return the rotated-test blocks the pass created."""
+    return [
+        block for block in func.blocks
+        if block.label == "loop_continue"
     ]
 
 
@@ -754,10 +760,32 @@ class TestBackEdgeRotationIsPerEdge:
         the inner counter passes the outer counter through unchanged, so the
         header test cannot change value on it.
 
-        That back-edge's continue block must therefore jump straight at the arm
-        the header took rather than re-branching on the outer test.  A branch
-        there would have an arm that can never be taken, which is dead
-        instruction and a comparison repeated once per inner iteration.
+        That back-edge must therefore jump straight at the arm the header took
+        rather than re-branching on the outer test: it gets no continue block at
+        all.  A branch there would have an arm that can never be taken, which is
+        dead instruction and a comparison repeated once per inner iteration.
+        """
+        func = _function_with_self_loops(
+            MenaiCompiler().compile_to_cfg(self.FLAT_NESTED_LOOP)
+        )
+        rotated = _rotated_back_edges(func)
+        assert len(rotated) == 2, (
+            "both back-edges must be rewritten"
+        )
+
+        continue_blocks = _continue_blocks(func)
+        assert len(continue_blocks) == 1, (
+            "only the back-edge whose test can change needs a rotated test"
+        )
+
+        assert isinstance(continue_blocks[0].terminator, MenaiCFGBranchTerm), (
+            "the rotated test branches on the copied condition"
+        )
+
+    def test_decided_back_edge_reaches_the_inner_test(self):
+        """
+        A decided back-edge jumps at the arm the header took, and that arm leads
+        on to the inner test, so both of the inner test's arms still run.
         """
         func = _function_with_self_loops(
             MenaiCompiler().compile_to_cfg(self.FLAT_NESTED_LOOP)
@@ -765,32 +793,33 @@ class TestBackEdgeRotationIsPerEdge:
         by_id = {block.id: block for block in func.blocks}
 
         rotated = _rotated_back_edges(func)
-        assert len(rotated) == 2, (
-            "both back-edges must fall through into a continue block"
-        )
-
+        continue_blocks = {block.id for block in _continue_blocks(func)}
         decided = [
-            by_id[block.terminator.target] for block in rotated
-            if isinstance(by_id[block.terminator.target].terminator, MenaiCFGJumpTerm)
+            block for block in rotated
+            if block.terminator.target not in continue_blocks
         ]
         assert len(decided) == 1, (
-            "the back-edge whose test cannot change must not branch again"
+            "exactly one back-edge has its outcome already fixed"
         )
 
-    def test_back_edge_that_cannot_exit_keeps_its_jump_to_the_header(self):
-        """A decided back-edge reaches the inner test, so both its arms run."""
-        func = _function_with_self_loops(
-            MenaiCompiler().compile_to_cfg(self.FLAT_NESTED_LOOP)
-        )
-        by_id = {block.id: block for block in func.blocks}
+        # Walk forward from the arm the decided edge enters and require that it
+        # reaches a branch, which is the inner test.
+        reachable: set[int] = set()
+        stack = [decided[0].terminator.target]
+        reached_branch = False
+        while stack:
+            block_id = stack.pop()
+            if block_id in reachable:
+                continue
 
-        decided = [
-            by_id[block.terminator.target] for block in _rotated_back_edges(func)
-            if isinstance(by_id[block.terminator.target].terminator, MenaiCFGJumpTerm)
-        ]
-        assert len(decided) == 1
-        inner_test = by_id[decided[0].terminator.target]
-        assert isinstance(inner_test.terminator, MenaiCFGBranchTerm), (
+            reachable.add(block_id)
+            block = by_id[block_id]
+            if isinstance(block.terminator, MenaiCFGBranchTerm):
+                reached_branch = True
+            for successor in successor_ids(block.terminator):
+                stack.append(successor)
+
+        assert reached_branch, (
             "the decided edge must reach a test that can take either arm"
         )
 

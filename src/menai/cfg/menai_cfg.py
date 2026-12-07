@@ -455,10 +455,18 @@ class MenaiCFGSelfLoopTerm:
     parameter registers (from MenaiCFGParamInstr in the entry block).  When
     set (by the CFG builder's MenaiIRLoop lowering), these are the
     loop-carried variable SSA values that the back-edge moves write to.
+
+    `rotated` is set by loop rotation on every back-edge it has rewritten, so
+    that the pass recognises its own work on a later round without having to
+    infer it from the shape of the graph.  A rotated back-edge jumps to the
+    test the rotation produced (or, when the test's outcome is already fixed on
+    this edge, straight to the arm that outcome selects) instead of re-entering
+    the loop at its header.
     """
     args: tuple[MenaiCFGValue, ...]
     param_vals: tuple['MenaiCFGValue', ...] | None = None
     target: int | None = None
+    rotated: bool = False
 
 
 @dataclass
@@ -832,7 +840,12 @@ def remap_term(
         if new_target == term.target:
             return term
 
-        return MenaiCFGSelfLoopTerm(args=term.args, param_vals=term.param_vals, target=new_target)
+        return MenaiCFGSelfLoopTerm(
+            args=term.args,
+            param_vals=term.param_vals,
+            target=new_target,
+            rotated=term.rotated,
+        )
 
     return term
 

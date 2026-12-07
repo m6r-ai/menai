@@ -518,6 +518,7 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
                     args=term.args,
                     param_vals=term.param_vals,
                     target=loop_entry.id,
+                    rotated=term.rotated,
                 ),
             )
 

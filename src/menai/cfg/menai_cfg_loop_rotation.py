@@ -57,11 +57,10 @@ the inner counter's edge jumps to the inner test, so control reaches a test
 that can take either arm and each iteration pays one instruction for the
 back-edge rather than two.
 
-The continue block is created for a decided back-edge too, even though it
-holds only a jump.  A back-edge is recognised as already rotated by targeting
-a block the entry path cannot reach, and pointing one at an existing body
-block instead would make it look unrotated on every round, rotating it without
-end.
+A decided back-edge usually needs no continue block at all: it jumps at the
+arm the header took.  One is still created when that arm holds phis, since a
+phi records one entry per predecessor and the arm would otherwise be short an
+entry for the edge the rotation adds.
 
 A function may contain more than one loop — whether sequential (a loop after
 another) or nested (a loop inside another loop's body).  Each loop is rotated
@@ -101,10 +100,11 @@ rest left alone:
   - no header test result is consumed anywhere in the body region.
 
 Anything else is left unrotated.  The pass is idempotent: an already-rotated
-back-edge (one whose self-loop target block is the pass's own continue block,
-which the entry path cannot reach) is detected and skipped.  The same
-detection covers a decided back-edge, whose continue block holds only a jump,
-so no round of the fixed-point driver retargets the same edge twice.
+   back-edge carries `rotated` on its terminator, which every back-edge the pass
+   rewrites is marked with, and is skipped on every later round.  The mark is
+   what makes the pass idempotent rather than the shape of the graph: a decided
+   back-edge now targets a block the entry path *can* reach, so no structural
+   test could distinguish it from one the pass has not touched.
 """
 
 from dataclasses import replace
@@ -238,13 +238,14 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         # successor jumps straight at that arm.  Rotating would instead emit a
         # branch whose other arm can never be taken.
         #
-        # The continue block is created either way.  A back-edge is recognised
-        # as already rotated by targeting a block the entry path cannot reach,
-        # and pointing a back-edge at an existing body block would make it look
-        # unrotated on every round, rotating it without end.
+        # An undecided test needs a continue block to hold its copied test.  A
+        # decided one usually needs no block at all: the back-edge jumps at the
+        # arm directly.  It only needs one when that arm holds phis, which
+        # record one entry per predecessor and would otherwise be short an
+        # entry for this new edge.
         rotatable: list[tuple[MenaiCFGSelfLoopTerm, MenaiCFGBlock, bool]] = []
         for self_loop in self_loops:
-            if self._is_back_edge_rotated(func, self_loop):
+            if self_loop.rotated:
                 continue
 
             self_loop_block = self._self_loop_block(func, self_loop)
@@ -269,14 +270,19 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         retarget: dict[int, int] = {}
         for self_loop, self_loop_block, decided in rotatable:
             if decided:
+                arm_id = self._decided_successor(func, header, self_loop_block)
+                if not any(
+                    isinstance(instr, MenaiCFGPhiInstr) for instr in by_id[arm_id].instrs
+                ):
+                    retarget[self_loop_block.id] = arm_id
+                    continue
+
                 new_blocks.append(
                     MenaiCFGBlock(
                         id=next_block_id,
                         label="loop_continue",
                         terminator=MenaiCFGJumpTerm(
-                            target=self._decided_successor(
-                                func, header, self_loop_block,
-                            ),
+                            target=arm_id,
                         ),
                     ),
                 )
@@ -311,7 +317,9 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
             new_blocks.append(continue_block)
             retarget[self_loop_block.id] = continue_block.id
 
-        # Retarget each self-loop to its rotated test block.
+        # Retarget each self-loop to its rotated test block.  Every retargeted
+        # back-edge is marked rotated, so a later round of the fixed point skips
+        # it whatever its target looks like.
         def _retarget(block: MenaiCFGBlock) -> MenaiCFGBlock:
             if block.id not in retarget:
                 return block
@@ -324,6 +332,7 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
                     args=term.args,
                     param_vals=term.param_vals,
                     target=retarget[block.id],
+                    rotated=True,
                 ),
             )
 
@@ -342,6 +351,9 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         arms of a branch in the body tail-call the enclosing function, each
         arm gets its own SelfLoopTerm, and all of them share the loop's
         header.  Self-loops are therefore grouped by the header they target.
+        A back-edge the pass has already rewritten is skipped: a rotated one
+        may target something other than its header, and it needs no further
+        work.
 
         A function may contain several loops (sequential, nested, or both),
         so each group is a distinct loop rather than evidence of an
@@ -352,10 +364,13 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         headers: dict[int, MenaiCFGBlock] = {}
         by_id = blocks_by_id(func)
         for block in func.blocks:
-            if isinstance(block.terminator, MenaiCFGSelfLoopTerm):
-                header = self._self_loop_header(func, block.terminator, by_id)
-                groups.setdefault(header.id, []).append(block.terminator)
-                headers[header.id] = header
+            term = block.terminator
+            if not isinstance(term, MenaiCFGSelfLoopTerm) or term.rotated:
+                continue
+
+            header = self._self_loop_header(func, term, by_id)
+            groups.setdefault(header.id, []).append(term)
+            headers[header.id] = header
 
         # Order innermost first: a loop whose header lies inside another
         # loop's body region is nested within it, so it must be rotated
@@ -418,8 +433,10 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         """
         Return the ids of the blocks a block's terminator can transfer control to.
 
-        A self-loop terminator contributes no successor here: it always
-        targets the loop header, which the region walk excludes.
+        A self-loop terminator contributes no successor here.  An unrotated one
+        targets the loop header, which the region walk excludes.  A rotated one
+        is not reached by a region walk: every caller derives its region before
+        rotating the loop that owns it.
         """
         term = block.terminator
         if term is None:
@@ -472,34 +489,6 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
             stack.extend(self._successors(by_id[block_id]))
 
         return region
-
-    def _is_back_edge_rotated(
-        self,
-        func: MenaiCFGFunction,
-        self_loop: MenaiCFGSelfLoopTerm,
-    ) -> bool:
-        """
-        Return True if this back-edge already falls through into a rotated test.
-
-        Rotation retargets a back-edge to a fresh block holding a copy of the
-        header test.  That block is entered only by the back-edge, whereas the
-        unrotated header is also entered by the loop's entry path.  A
-        back-edge is therefore already rotated when its target cannot be
-        reached from the function entry without traversing the back-edge
-        itself.
-
-        The decision is per back-edge because a loop may rotate some of its
-        back-edges and not others: one whose test cannot change value gets a
-        continue block that holds only a jump.  Either kind of continue block
-        is unreachable from the entry, so a rotated back-edge is skipped on
-        every later round rather than retargeted again.
-        """
-        if self_loop.target is None:
-            return False
-
-        self_loop_block = self._self_loop_block(func, self_loop)
-        reachable = self._reachable_without(func, self_loop_block)
-        return self_loop.target not in reachable
 
     def _is_test_constant_on_back_edge(
         self,
@@ -590,31 +579,6 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
             f"loop rotation: no successor of block {header.id} dominates the "
             f"back-edge in block {self_loop_block.id}",
         )
-
-    def _reachable_without(
-        self,
-        func: MenaiCFGFunction,
-        avoid: MenaiCFGBlock | None,
-    ) -> set[int]:
-        """
-        Return the ids of blocks reachable from the function entry without
-        entering `avoid`.
-
-        Used to decide whether a self-loop target is entered by the loop's
-        entry path (reachable) or only by the back-edge (not reachable).
-        """
-        by_id = blocks_by_id(func)
-        seen: set[int] = set()
-        stack = [func.entry().id]
-        while stack:
-            block_id = stack.pop()
-            if block_id in seen or (avoid is not None and block_id == avoid.id):
-                continue
-
-            seen.add(block_id)
-            stack.extend(self._successors(by_id[block_id]))
-
-        return seen
 
     def _header_test_instrs(
         self, header: MenaiCFGBlock,
