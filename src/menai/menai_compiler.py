@@ -107,6 +107,26 @@ class MenaiCompiler:
             MenaiIROptimizer(),
             MenaiIRLetrecToLoop(),
             MenaiIRInliner(),
+            # The second optimizer is not a safety repeat: both passes above
+            # expose work for it.  Inlining substitutes a body at its call site,
+            # which leaves the bindings that only the substituted call read with
+            # no reader at all, and it turns a variadic prelude wrapper's
+            # dispatch on its rest list into an accessor applied to a literal.
+            # The literal-shape folds in the optimizer exist for exactly that
+            # second case: they are foldable only once the call that passed the
+            # rest list has been inlined.
+            #
+            # The inliner does not sweep these bindings itself, and should not
+            # be made to.  Dead-binding elimination is reachability-based,
+            # because a dead mutually-recursive group references itself and no
+            # use count can remove any member of it; that analysis is
+            # MenaiIRReachability, and this pass is where it is consumed.  A
+            # second implementation inside the inliner would have to resolve
+            # every name to the same binding, and dropping a binding changes the
+            # free-variable sets of the lambdas above it, which the inliner's
+            # capture lists must keep exact.  The inliner prunes only the loop
+            # parameters its own substitution empties, which are its structure
+            # rather than dead code.
             MenaiIROptimizer(),
         ]
         self._cfg_builder = MenaiCFGBuilder()
