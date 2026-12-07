@@ -110,7 +110,6 @@ class MenaiASTModuleResolver:
             module_loader: Optional module loader interface. If None, imports will fail.
         """
         self.module_loader = module_loader
-        self._import_counter = 0
 
     def resolve(self, expr: MenaiASTNode) -> MenaiASTNode:
         """
@@ -199,7 +198,7 @@ class MenaiASTModuleResolver:
             # The returned AST has all imports already resolved
             module_ast = self.module_loader.load_module(module_name)
 
-        rename = self._make_rename(module_name)
+        rename = self._make_rename(module_name, expr.line, expr.column)
         bindings, members = _extract_exports(module_ast, module_name, rename)
         return MenaiASTNamespace(
             bindings=bindings,
@@ -209,17 +208,28 @@ class MenaiASTModuleResolver:
             source_file=expr.source_file,
         )
 
-    def _make_rename(self, module_name: str) -> str:
+    @staticmethod
+    def _make_rename(module_name: str, line: int | None, column: int | None) -> str:
         """
-        Return a fresh rename prefix for one import site.
+        Return the rename prefix for one import site.
 
-        The prefix is derived from the module name and a per-resolver counter,
-        so importing the same module twice under different names, or importing
-        two modules that share a private name, never collides.
+        The prefix names the module and the source position of the import, so
+        it is a function of the program text alone: two import sites cannot
+        share a position, and a site's prefix does not depend on how many other
+        imports were resolved before it.  A counter was used here and made the
+        resolved names depend on which modules the loader had already cached,
+        so the same program resolved differently depending on what had been
+        compiled before it.
+
+        An import site always comes from source, so it always carries a
+        position; one that does not is a compiler fault rather than a shape to
+        paper over, because a placeholder here would let two sites share a
+        prefix and silently merge their renames.
         """
-        self._import_counter += 1
+        assert line is not None and column is not None, "import site without a source position"
+
         safe = module_name.replace('/', '-')
-        return f"{safe}#{self._import_counter}#"
+        return f"{safe}#{line}:{column}#"
 
 
 def _is_binding_form(node: MenaiASTNode) -> bool:
