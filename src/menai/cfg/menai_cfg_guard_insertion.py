@@ -62,10 +62,19 @@ demands — a branch condition, an integer switch or an enum switch — is a use
 the value too, but it is not a `MenaiCFGBuiltinInstr`, so it is neither
 considered when choosing an anchor nor counted when deciding whether a value is
 used in more than one block.  Such a guard is still emitted where it is needed;
-it is simply never shared or hoisted, so a terminator's guard may still be
-duplicated into a block that executes once per iteration.  Extending placement to
-terminators means teaching _guardable_uses to see terminator operands and
-teaching the guard helpers to take a delegated pair, and nothing else.
+it is never shared or hoisted.
+
+Extending placement to terminator uses is the obvious improvement here, and it
+is worth nothing.  Outside a loop it changes no guard, since a second use would
+already share one.  Inside one, the duplicated guard is not redundant: loop
+rotation copies the header's test into a continue block that the back edge jumps
+to directly, so that copy — not the header's guard — is what runs on every
+iteration after the first.  If the guarded value is loop-carried the copy must
+re-check it, because the back edge redefines the value; if the guard is genuinely
+invariant, this pass has already hoisted it into the preamble, which the back
+edge also skips.  The copy is made four passes after this one and is not in the
+CFG yet, so there are never two use blocks for the anchor rule to find.  Measured
+over the benchmark corpus, the extension changed no instruction in any case.
 
 Type refinement through branch conditions: when a branch tests the result of a
 type predicate (e.g. `integer?`), the true-edge successor inherits the refined
