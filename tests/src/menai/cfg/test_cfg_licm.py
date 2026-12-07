@@ -29,16 +29,20 @@ These tests verify that:
 """
 
 from menai.bytecode.menai_bytecode import Opcode, unpack_instruction
+from menai.ast.menai_ast_prelude_injector import MenaiASTPreludeInjector
 from menai.cfg.menai_cfg import (
     MenaiCFGPhiInstr,
+    MenaiCFGSelfLoopTerm,
     result_id_in_instr,
     successor_ids,
     value_ids_in_instr,
 )
 from menai.cfg.menai_cfg_optimization_pass import (
+    MenaiCFGContext,
     collect_functions,
     compute_dominators,
 )
+from menai.cfg.menai_cfg_licm import MenaiCFGLICM
 from menai.menai_compiler import MenaiCompiler
 
 
@@ -1054,4 +1058,82 @@ class TestHoistedOperandAvailability:
         funcs = collect_functions(MenaiCompiler().compile_to_cfg(AVAILABILITY_SRC))
         assert all(_operand_is_available(func) for func in funcs), (
             "a hoisted instruction reads an operand that is not yet computed"
+        )
+
+
+INVARIANT_TEST_LOOP_SRC = """
+(let ((even (lambda (n)
+              (if (integer=? n 0)
+                  #t
+                  (if (integer=? n 1) (even n) (odd n)))))
+      (odd (lambda (n)
+             (if (integer=? n 0) #f (even n)))))
+  (even 10))
+"""
+
+
+def _cfg_before_cfg_passes(compiler, src: str):
+    """
+    Build the CFG for `src` without running any CFG optimisation pass.
+
+    The pass under test is then the only thing that has shaped the CFG, so a
+    block it empties cannot have been emptied by an earlier pass.
+    """
+    desugarer = compiler._ast_desugarer
+    desugarer.temp_counter = MenaiASTPreludeInjector.prelude_temp_count()
+    desugared = desugarer.desugar(compiler.compile_to_resolved_ast(src))
+    desugared = MenaiASTPreludeInjector.wrap(desugared)
+    for ast_pass in compiler.ast_passes:
+        desugared = ast_pass.optimize(desugared)
+    ir = compiler._ir_builder.build(desugared)
+    ir = compiler._run_optimization_passes(ir, compiler.ir_passes)
+    return compiler._cfg_builder.build(ir)
+
+
+def _back_edges_landing_on_empty_block(func) -> list[int]:
+    """Return the ids of blocks a back edge names that hold only a terminator."""
+    empty = {
+        block.id for block in func.blocks
+        if not block.instrs and not block.patch_instrs
+    }
+    return [
+        block.terminator.target
+        for block in func.blocks
+        if isinstance(block.terminator, MenaiCFGSelfLoopTerm)
+        and block.terminator.target in empty
+    ]
+
+
+class TestBackEdgeTargetStaysNonEmpty:
+    """
+    A block a back edge names must keep at least one instruction.
+
+    Empty-block bypass cannot run once loops are rotated, so a pass that empties
+    such a block leaves a shape nothing later can repair: the loop is entered
+    through a block that exists only to jump.  Loop-invariant code motion empties
+    the loop-entry block when the loop's test is itself invariant, so it must
+    decline that hoist instead of leaving the block empty.
+    """
+
+    def test_invariant_test_not_hoisted_out_of_back_edge_target(self):
+        """
+        A function-level self-loop keeps its test in the block the back edge names.
+
+        A self-recursive lambda that shares its binding group with a sibling is
+        not converted to an inline loop, so its recursion stays a self-loop whose
+        header is the function's own entry block.  That header holds parameters
+        and no phi, so nothing keeps an invariant test in it: hoisting the test
+        out leaves the entry with nothing but its terminator.
+        """
+        compiler = MenaiCompiler()
+        cfg = _cfg_before_cfg_passes(compiler, INVARIANT_TEST_LOOP_SRC)
+        cfg, _changed = MenaiCFGLICM().optimize(cfg, MenaiCFGContext())
+        empty_targets = [
+            target
+            for func in collect_functions(cfg)
+            for target in _back_edges_landing_on_empty_block(func)
+        ]
+        assert not empty_targets, (
+            f"loop-invariant code motion left block(s) {empty_targets} empty that a "
+            f"back edge names"
         )

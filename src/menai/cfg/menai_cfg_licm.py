@@ -433,6 +433,21 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
                 else b
                 for b in new_blocks
             ]
+
+            # A back edge names the header, so the header must not be left with
+            # nothing but its terminator: no later pass may remove that block,
+            # because empty-block bypass cannot run once loops are rotated
+            # (ADR-0071), and the loop would then be entered through a block
+            # that exists only to jump.  Nothing may be left behind to fill it
+            # either: an instruction kept there would read a value the hoist has
+            # moved into the pre-header, and a guard kept there would follow a
+            # reader that now precedes it.  So the hoist is declined instead,
+            # which forgoes an optimisation in this one shape and changes no
+            # result.
+            header_after = next(b for b in new_blocks if b.id == header.id)
+            if header.instrs and not header_after.instrs:
+                return func, False
+
             return replace(func, blocks=tuple(new_blocks)), True
 
         # Function-level self-loop: the header is the entry block, so split it
@@ -450,6 +465,15 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
             instr for instr in entry.instrs
             if not isinstance(instr, (MenaiCFGParamInstr, MenaiCFGFreeVarInstr))
         ]
+
+        # The split is declined when hoisting has left the entry block with
+        # nothing but its terminator, for the reason given in the pre-header
+        # case above: the loop entry is named by a back edge, so it may not be
+        # empty, and an instruction cannot be left behind to fill it.  Keeping
+        # one would put a guard after a reader hoisted into the preamble, and a
+        # guard must precede every reader of the value it guards.
+        if not loop_instrs:
+            return func, False
 
         # Preamble: param/free-var definitions, then hoisted instructions.
         loop_entry_id = self._next_block_id(func)
