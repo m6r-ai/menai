@@ -25,7 +25,7 @@ from menai.cfg.menai_cfg import (
     MenaiCFGValue,
 )
 from menai.cfg.menai_cfg_simplify_blocks import MenaiCFGSimplifyBlocks
-from menai.cfg.menai_cfg_optimization_pass import MenaiCFGContext
+from menai.cfg.menai_cfg_optimization_pass import MenaiCFGContext, bypass_empty_blocks
 from menai.menai_value import MenaiInteger
 
 
@@ -96,7 +96,7 @@ class TestEmptyBlockBypass:
         entry = block(0, terminator=MenaiCFGJumpTerm(target=1), label="entry")
         f = func(entry, empty, target)
 
-        new_f, changed = _pass._bypass_empty_blocks(f)
+        new_f, changed = bypass_empty_blocks(f)
         assert changed
         assert 1 not in block_ids(new_f), "empty block should be removed"
         # entry's terminator should now point to target directly.
@@ -110,7 +110,7 @@ class TestEmptyBlockBypass:
         entry = block(0, terminator=MenaiCFGJumpTerm(target=1), label="entry")
         f = func(entry, target)
 
-        new_f, changed = _pass._bypass_empty_blocks(f)
+        new_f, changed = bypass_empty_blocks(f)
         assert not changed, "entry block must not be bypassed"
 
     def test_chain_of_empty_blocks_collapsed(self):
@@ -125,7 +125,7 @@ class TestEmptyBlockBypass:
         entry = block(0, terminator=MenaiCFGJumpTerm(target=1), label="entry")
         f = func(entry, empty1, empty2, target)
 
-        new_f, changed = _pass._bypass_empty_blocks(f)
+        new_f, changed = bypass_empty_blocks(f)
         assert changed
         assert 1 not in block_ids(new_f)
         assert 2 not in block_ids(new_f)
@@ -162,7 +162,7 @@ class TestEmptyBlockBypass:
         )
         f = func(entry, then_empty, else_real, join)
 
-        new_f, changed = _pass._bypass_empty_blocks(f)
+        new_f, changed = bypass_empty_blocks(f)
         assert changed, "empty block with phi-free target must be bypassed"
         assert 1 not in block_ids(new_f), "then_empty must be removed"
         branch = new_f.blocks[0].terminator
@@ -211,7 +211,7 @@ class TestEmptyBlockBypass:
         )
         f = func(entry, then_empty, else_real, join)
 
-        new_f, changed = _pass._bypass_empty_blocks(f)
+        new_f, changed = bypass_empty_blocks(f)
         assert not changed, (
             "empty block with branch predecessor and phi-bearing target "
             "must not be bypassed (phi store mechanism requires it)"
@@ -245,7 +245,7 @@ class TestEmptyBlockBypass:
         )
         f = func(entry, then_empty, join)
 
-        new_f, changed = _pass._bypass_empty_blocks(f)
+        new_f, changed = bypass_empty_blocks(f)
         assert changed
 
         join_new = new_f.blocks[1]  # join is now blocks[1] after empty removed
@@ -299,7 +299,7 @@ class TestEmptyBlockBypass:
         )
         f = func(entry, switch, bypass, join)
 
-        new_f, changed = _pass._bypass_empty_blocks(f)
+        new_f, changed = bypass_empty_blocks(f)
         assert not changed
         assert 2 in block_ids(new_f), "the bypass would duplicate a phi entry"
 
@@ -316,7 +316,7 @@ class TestEmptyBlockBypass:
         entry = block(0, terminator=MenaiCFGJumpTerm(target=1), label="entry")
         f = func(entry, real)
 
-        new_f, changed = _pass._bypass_empty_blocks(f)
+        new_f, changed = bypass_empty_blocks(f)
         assert not changed
 
     def test_block_with_patch_instrs_not_bypassed(self):
@@ -334,7 +334,7 @@ class TestEmptyBlockBypass:
         entry = block(0, terminator=MenaiCFGJumpTerm(target=1), label="entry")
         f = func(entry, patched, target)
 
-        new_f, changed = _pass._bypass_empty_blocks(f)
+        new_f, changed = bypass_empty_blocks(f)
         assert not changed, "block with patch_instrs must not be bypassed"
 
 

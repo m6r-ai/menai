@@ -161,6 +161,7 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
+    bypass_empty_blocks,
     compute_dominators,
     compute_dominators_in_subgraph,
 )
@@ -262,6 +263,17 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
             func, loop_changed = self._optimize_loop(func, loop)
             if loop_changed:
                 changed = True
+
+        if not changed:
+            return func, False
+
+        # Hoisting empties the block it took an instruction from, and a loop
+        # body block whose only content was invariant is left a pure
+        # indirection.  Bypass those here: the pass that owns block bypassing
+        # runs earlier in the list, so a block emptied now would reach the VCode
+        # builder.  A block a back edge names is never bypassed, which is what
+        # makes this safe to call after the split.
+        func, _ = bypass_empty_blocks(func)
 
         return func, changed
 

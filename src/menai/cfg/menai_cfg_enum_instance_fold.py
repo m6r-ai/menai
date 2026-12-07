@@ -88,6 +88,7 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
+    bypass_empty_blocks,
     prune_dead_definitions,
     remove_unreachable_blocks,
 )
@@ -168,6 +169,11 @@ class MenaiCFGEnumInstanceFold(MenaiCFGPerFunctionPass):
         # the fold does not leave an orphaned operand chain for the bytecode to
         # carry.
         func, _ = prune_dead_definitions(func)
+
+        # Sweeping can empty the block the folded test lived in.  Bypass it
+        # here: the pass that owns block bypassing runs earlier in the list, so
+        # a block emptied now would reach the VCode builder.
+        func, _ = bypass_empty_blocks(func)
 
         return func, True
 

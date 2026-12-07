@@ -98,6 +98,7 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
+    bypass_empty_blocks,
     prune_dead_definitions,
     replace_block_instrs,
     replace_blocks,
@@ -150,6 +151,12 @@ class MenaiCFGCollapsePhiChains(MenaiCFGPerFunctionPass):
             # readers.  Sweep them now so they do not survive into the VCode
             # and so the next round's candidate scan sees the reduced program.
             func, _ = prune_dead_definitions(func)
+
+            # A block left holding nothing but its phi and a jump is now a pure
+            # indirection, and the pass that owns block bypassing has already
+            # run by the time a later round collapses another chain, so bypass
+            # it here rather than leave it for a pass that will not come back.
+            func, _ = bypass_empty_blocks(func)
             changed_overall = True
 
         return func, changed_overall

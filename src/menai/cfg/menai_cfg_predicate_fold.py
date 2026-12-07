@@ -57,6 +57,7 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
+    bypass_empty_blocks,
     prune_dead_definitions,
     replace_block,
     remove_unreachable_blocks,
@@ -135,6 +136,11 @@ class MenaiCFGPredicateFold(MenaiCFGPerFunctionPass):
             # dead and is swept.
             func, _ = remove_unreachable_blocks(func)
             func, _ = prune_dead_definitions(func)
+
+            # Sweeping can empty the block that held the folded predicate.
+            # Bypass it here: the pass that owns block bypassing runs earlier in
+            # the list, so a block emptied now would reach the VCode builder.
+            func, _ = bypass_empty_blocks(func)
 
         return func, changed
 

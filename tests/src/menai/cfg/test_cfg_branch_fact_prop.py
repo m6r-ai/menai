@@ -113,8 +113,12 @@ class TestFoldFromDominatingBranch:
         new_f, changed = _fold(f)
 
         assert changed
-        else_block = next(block_ for block_ in new_f.blocks if block_.id == 2)
-        assert else_block.terminator == MenaiCFGJumpTerm(target=4)
+        # The else block held only the branch, so folding it left a pure
+        # indirection, which the pass bypassed: the entry now branches straight
+        # to the selected target.
+        assert not any(block_.id == 2 for block_ in new_f.blocks)
+        entry = next(block_ for block_ in new_f.blocks if block_.id == 0)
+        assert entry.terminator == MenaiCFGBranchTerm(cond=cond, true_block=1, false_block=4)
 
     def test_true_edge_folds_to_true_target(self):
         """
@@ -148,8 +152,12 @@ class TestFoldFromDominatingBranch:
         new_f, changed = _fold(f)
 
         assert changed
-        then_block = next(block_ for block_ in new_f.blocks if block_.id == 1)
-        assert then_block.terminator == MenaiCFGJumpTerm(target=3)
+        # The then block held only the branch, so folding it left a pure
+        # indirection, which the pass bypassed: the entry now branches straight
+        # to the selected target.
+        assert not any(block_.id == 1 for block_ in new_f.blocks)
+        entry = next(block_ for block_ in new_f.blocks if block_.id == 0)
+        assert entry.terminator == MenaiCFGBranchTerm(cond=cond, true_block=3, false_block=2)
 
     def test_fact_crosses_intervening_block(self):
         """
@@ -192,8 +200,12 @@ class TestFoldFromDominatingBranch:
         new_f, changed = _fold(f)
 
         assert changed
-        branch_block = next(block_ for block_ in new_f.blocks if block_.id == 3)
-        assert branch_block.terminator == MenaiCFGJumpTerm(target=5)
+        # The folded block held only the branch, and the block that fed it was
+        # already a pure indirection, so both were bypassed: the entry now
+        # branches straight to the selected target.
+        assert not any(block_.id in (2, 3) for block_ in new_f.blocks)
+        entry = next(block_ for block_ in new_f.blocks if block_.id == 0)
+        assert entry.terminator == MenaiCFGBranchTerm(cond=cond, true_block=1, false_block=5)
 
 
 class TestNoFold:

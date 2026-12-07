@@ -352,9 +352,12 @@ class TestCrossBlock:
         )
         assert changed
 
-        mid_new = next(b for b in new_f.blocks if b.id == 1)
-        assert isinstance(mid_new.terminator, MenaiCFGJumpTerm)
-        assert mid_new.terminator.target == 2
+        # The mid block held only the folded branch, so it was a pure
+        # indirection once the fold was done and the pass bypassed it: the entry
+        # now jumps straight to the selected arm.
+        assert not any(b.id == 1 for b in new_f.blocks)
+        entry = next(b for b in new_f.blocks if b.id == 0)
+        assert entry.terminator == MenaiCFGJumpTerm(target=2)
 
 
 def _count_opcode(code, opcode) -> int:

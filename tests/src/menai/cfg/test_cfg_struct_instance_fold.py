@@ -323,9 +323,14 @@ class TestPhiShape:
         )
         assert changed
 
-        join_new = next(b for b in new_f.blocks if b.id == 2)
-        assert isinstance(join_new.terminator, MenaiCFGJumpTerm)
-        assert join_new.terminator.target == 3
+        # The join held the phi and the folded test and nothing else, so once
+        # both were gone it was a pure indirection and the fold bypassed it.  The
+        # false block fed only the phi, so it was bypassed with it: the entry
+        # now jumps straight to the selected arm.
+        assert not any(b.id in (1, 2) for b in new_f.blocks)
+        entry_new = next(b for b in new_f.blocks if b.id == 0)
+        assert entry_new.terminator == MenaiCFGJumpTerm(target=3)
+        assert not entry_new.instrs
 
 
 class TestResultUsedElsewhere:
@@ -401,15 +406,13 @@ class TestTestInDominatingBlock:
         )
         assert changed
 
-        branch_new = next(b for b in new_f.blocks if b.id == 1)
-        assert isinstance(branch_new.terminator, MenaiCFGJumpTerm)
-        assert branch_new.terminator.target == 2
-
+        # The branch block held only the folded branch, so it was a pure
+        # indirection once the fold was done and the pass bypassed it: the entry
+        # now jumps straight to the selected arm.
+        assert not any(b.id == 1 for b in new_f.blocks)
         test_new = next(b for b in new_f.blocks if b.id == 0)
-        assert not any(
-            isinstance(i, MenaiCFGBuiltinInstr) and i.op == "struct-is-instance?"
-            for i in test_new.instrs
-        )
+        assert test_new.terminator == MenaiCFGJumpTerm(target=2)
+        assert not test_new.instrs
 
 
 def _count_op(code, opcode) -> int:

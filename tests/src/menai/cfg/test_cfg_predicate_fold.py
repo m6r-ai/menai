@@ -249,9 +249,15 @@ class TestPhiProvenance:
         new_f, changed = _fold(f, type_facts={va.id: TypeFact(kind="integer"), vb.id: TypeFact(kind="integer"), vm.id: TypeFact(kind="integer")})
         assert changed
 
-        join_new = next(b for b in new_f.blocks if b.id == 2)
-        assert isinstance(join_new.terminator, MenaiCFGJumpTerm)
-        assert join_new.terminator.target == 3
+        # The join held the phi and the folded predicate and nothing else, so
+        # once both were gone it was a pure indirection and the fold bypassed
+        # it.  The two constant blocks fed only the phi, so they were bypassed
+        # with it: the entry's branch now reaches the selected arm directly.
+        assert not any(b.id in (0, 1, 2) for b in new_f.blocks)
+        entry_new = next(b for b in new_f.blocks if b.id == 9)
+        assert entry_new.terminator == MenaiCFGBranchTerm(
+            cond=vc, true_block=3, false_block=3
+        )
 
     def test_phi_with_parameter_incoming_not_folded(self):
         """
@@ -286,9 +292,17 @@ class TestPhiProvenance:
         new_f, changed = _fold(f, type_facts={vparam.id: TypeFact(kind="integer"), vconst.id: TypeFact(kind="integer"), vm.id: TypeFact(kind="integer")})
         assert changed
 
-        join_new = next(b for b in new_f.blocks if b.id == 2)
-        assert isinstance(join_new.terminator, MenaiCFGJumpTerm)
-        assert join_new.terminator.target == 3
+        # The join held the phi and the folded predicate and nothing else, so
+        # once both were gone it was a pure indirection and the fold bypassed
+        # it.  The constant block fed only the phi, so it was bypassed with it,
+        # while the parameter's block keeps its parameter definition.
+        assert not any(b.id in (1, 2) for b in new_f.blocks)
+        param_block = next(b for b in new_f.blocks if b.id == 0)
+        assert param_block.terminator == MenaiCFGJumpTerm(target=3)
+        entry_new = next(b for b in new_f.blocks if b.id == 9)
+        assert entry_new.terminator == MenaiCFGBranchTerm(
+            cond=vc, true_block=0, false_block=3
+        )
 
     def test_phi_with_unproven_incoming_not_folded(self):
         """

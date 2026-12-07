@@ -40,6 +40,7 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
+    bypass_empty_blocks,
     prune_dead_definitions,
     remove_unreachable_blocks,
 )
@@ -87,6 +88,11 @@ class MenaiCFGBranchFactProp(MenaiCFGPerFunctionPass):
             func = replace(func, blocks=tuple(new_blocks))
             func, _ = remove_unreachable_blocks(func)
             func, _ = prune_dead_definitions(func)
+
+            # Sweeping can empty the block that held the folded test.  Bypass
+            # it here: the pass that owns block bypassing runs earlier in the
+            # list, so a block emptied now would reach the VCode builder.
+            func, _ = bypass_empty_blocks(func)
             changed_overall = True
 
         return func, changed_overall

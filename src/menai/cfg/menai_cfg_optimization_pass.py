@@ -41,6 +41,7 @@ from menai.cfg.menai_cfg import (
     MenaiCFGFunction,
     MenaiCFGGuardInstr,
     MenaiCFGInstr,
+    MenaiCFGJumpTerm,
     MenaiCFGMakeClosureInstr,
     MenaiCFGMakeDictInstr,
     MenaiCFGMakeListInstr,
@@ -62,6 +63,8 @@ from menai.cfg.menai_cfg import (
     MenaiCFGTerminator,
     MenaiCFGValue,
     blocks_by_id,
+    predecessors_by_block,
+    remap_term,
     result_id_in_instr,
     successor_ids,
     value_ids_in_instr,
@@ -396,6 +399,238 @@ def _back_edge_destination_ids(func: MenaiCFGFunction) -> set[int]:
         term = block.terminator
         if isinstance(term, MenaiCFGSelfLoopTerm) and term.param_vals is not None:
             result.update(param_val.id for param_val in term.param_vals)
+
+    return result
+
+
+def bypass_empty_blocks(
+    func: MenaiCFGFunction,
+) -> tuple[MenaiCFGFunction, bool]:
+    """
+    Re-point the predecessors of every pure-indirection block at its target.
+
+    A block is a pure indirection when it holds no instructions, no
+    patch_instrs, and an unconditional jump.  Such a block only costs a jump,
+    and a pass that empties a block (by hoisting or folding what it held) has
+    created one, so it should call this rather than leave the block to be
+    bypassed by a later pass: the pass that owns block bypassing runs early,
+    and a block emptied after it has run is never revisited.
+
+    This is safe for a pass to call wherever it runs, including after loops
+    have been rotated, because it changes no block a terminator names as a loop
+    entry: a block that a `MenaiCFGSelfLoopTerm` targets is left in place even
+    when it is empty.  `MenaiCFGLICM` and `MenaiCFGLoopRotation` rely on that,
+    and so does rotation's own recognition of an already-rotated back edge.
+
+    Phi-store safety
+    ----------------
+    The VCode builder emits a phi-elimination copy in a block only when that
+    block's own terminator transfers control to the phi's block.  Re-pointing a
+    branch predecessor straight at a phi-bearing target would therefore emit no
+    copy for the branch's contribution.  A bypass chain E1 -> E2 -> ... -> T is
+    safe if and only if T holds no phi, or no block in the chain has a branch
+    (or switch) predecessor; a switch edge carries a value to a phi as any
+    other edge does.  A bypass is also withdrawn when the phi entries it would
+    expand would give one predecessor two entries, which leaves the value that
+    predecessor supplies ambiguous.
+
+    Args:
+        func: The function to simplify.
+
+    Returns:
+        The (possibly new) function and whether any block was bypassed.
+    """
+    entry_id = func.blocks[0].id
+    block_map = blocks_by_id(func)
+    pred_map = predecessors_by_block(func)
+
+    def is_empty(block: MenaiCFGBlock) -> bool:
+        return (
+            block.id != entry_id
+            and not block.instrs
+            and not block.patch_instrs
+            and isinstance(block.terminator, MenaiCFGJumpTerm)
+        )
+
+    def is_loop_entry(block_id: int) -> bool:
+        return any(
+            isinstance(block.terminator, MenaiCFGSelfLoopTerm)
+            and block.terminator.target == block_id
+            for block in func.blocks
+        )
+
+    def has_phi(block: MenaiCFGBlock) -> bool:
+        return any(isinstance(instr, MenaiCFGPhiInstr) for instr in block.instrs)
+
+    def chain_has_branch_predecessor(start: MenaiCFGBlock) -> bool:
+        seen: set[int] = set()
+        block = start
+        while is_empty(block) and block.id not in seen:
+            if any(
+                isinstance(pred.terminator, (MenaiCFGBranchTerm,
+                                             MenaiCFGSwitchIntegerTerm,
+                                             MenaiCFGSwitchEnumTerm))
+                for pred in pred_map.get(block.id, [])
+            ):
+                return True
+
+            seen.add(block.id)
+            assert isinstance(block.terminator, MenaiCFGJumpTerm)
+            next_block = block_map.get(block.terminator.target)
+            if next_block is None:
+                break
+
+            block = next_block
+
+        return False
+
+    def ultimate_target(block: MenaiCFGBlock) -> MenaiCFGBlock:
+        seen: set[int] = set()
+        while is_empty(block) and block.id not in seen:
+            seen.add(block.id)
+            assert isinstance(block.terminator, MenaiCFGJumpTerm)
+            next_block = block_map.get(block.terminator.target)
+            if next_block is None:
+                break
+
+            block = next_block
+
+        return block
+
+    def expand_incoming(
+        incoming: list[tuple[MenaiCFGValue, int]],
+        bypass: dict[int, int],
+    ) -> list[tuple[MenaiCFGValue, int]] | None:
+        """
+        Return `incoming` with bypassed predecessors expanded, or None when the
+        expansion would give one predecessor two entries.
+
+        An entry naming a block that is not being bypassed is kept as it is;
+        one naming a bypassed block is replaced by the same value against each
+        of that block's real predecessors.
+        """
+        expanded: list[tuple[MenaiCFGValue, int]] = []
+        for value, pred in incoming:
+            if pred not in bypass:
+                expanded.append((value, pred))
+                continue
+
+            for actual_pred in pred_map.get(pred, []):
+                for remapped in _non_empty_predecessors(actual_pred, bypass, pred_map):
+                    expanded.append((value, remapped.id))
+
+        preds_seen = [pred for _, pred in expanded]
+        if len(preds_seen) != len(set(preds_seen)):
+            return None
+
+        return expanded
+
+    bypass: dict[int, int] = {}
+    for block in func.blocks:
+        # A block with no predecessor has no edge to re-point, and removing it
+        # would also drop the phi entries that name it, which describes a path
+        # that cannot be taken rather than a jump that costs anything.  Such a
+        # block is unreachable, and removing unreachable blocks is
+        # `remove_unreachable_blocks`' job; bypassing it here would make this
+        # helper delete blocks no caller asked it to consider.
+        if not is_empty(block) or is_loop_entry(block.id) or not pred_map.get(block.id):
+            continue
+
+        target = ultimate_target(block)
+        if target.id == block.id:
+            continue
+
+        if has_phi(target) and chain_has_branch_predecessor(block):
+            continue
+
+        bypass[block.id] = target.id
+
+    if not bypass:
+        return func, False
+
+    # Withdraw a collapse whose expansion would duplicate a phi entry, and
+    # repeat: withdrawing one changes the expansions the others produce.
+    while True:
+        withdrawn = False
+        for block_id, target_id in list(bypass.items()):
+            target = block_map[target_id]
+            phis = [
+                instr for instr in target.instrs
+                if isinstance(instr, MenaiCFGPhiInstr)
+            ]
+            if any(
+                expand_incoming(list(phi.incoming), bypass) is None for phi in phis
+            ):
+                del bypass[block_id]
+                withdrawn = True
+
+        if not withdrawn:
+            break
+
+    if not bypass:
+        return func, False
+
+    def remap_block(block_id: int) -> int:
+        return bypass.get(block_id, block_id)
+
+    new_blocks: list[MenaiCFGBlock] = []
+    for block in func.blocks:
+        if block.id in bypass:
+            continue
+
+        new_instrs: list[MenaiCFGInstr] = []
+        for instr in block.instrs:
+            if not isinstance(instr, MenaiCFGPhiInstr):
+                new_instrs.append(instr)
+                continue
+
+            new_incoming = expand_incoming(list(instr.incoming), bypass)
+            assert new_incoming is not None
+            new_instrs.append(MenaiCFGPhiInstr(
+                result=instr.result,
+                incoming=tuple(new_incoming),
+            ))
+
+        terminator = block.terminator
+        if block.terminator is not None:
+            terminator = remap_term(block.terminator, remap_block)
+
+        new_blocks.append(replace(
+            block,
+            instrs=tuple(new_instrs),
+            terminator=terminator,
+        ))
+
+    return replace(func, blocks=tuple(new_blocks)), True
+
+
+def _non_empty_predecessors(
+    block: MenaiCFGBlock,
+    bypass: dict[int, int],
+    pred_map: dict[int, list[MenaiCFGBlock]],
+) -> list[MenaiCFGBlock]:
+    """
+    Walk up the predecessor chain until non-bypassed blocks are found.
+
+    Returns every non-bypassed predecessor reachable by threading through
+    bypassed blocks.  A bypassed block with more than one predecessor
+    contributes all of them: dropping any would leave a phi missing an
+    incoming entry for a real predecessor.
+    """
+    result: list[MenaiCFGBlock] = []
+    seen: set[int] = set()
+    stack = [block]
+    while stack:
+        current = stack.pop()
+        if current.id not in bypass:
+            result.append(current)
+            continue
+
+        if current.id in seen:
+            continue
+
+        seen.add(current.id)
+        stack.extend(pred_map.get(current.id, []))
 
     return result
 
