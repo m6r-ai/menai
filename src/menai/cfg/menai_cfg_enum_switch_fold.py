@@ -90,6 +90,7 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
+    bypass_empty_blocks,
     prune_dead_definitions,
     remove_unreachable_blocks,
 )
@@ -137,6 +138,11 @@ class MenaiCFGEnumSwitchFold(MenaiCFGPerFunctionPass):
         # emits and allocates it once per call.
         func, _ = remove_unreachable_blocks(func)
         func, _ = prune_dead_definitions(func)
+
+        # Removing the unselected arms can leave a join that held only the
+        # switch's merge a pure indirection.  This is the last CFG pass, so
+        # nothing after it would bypass such a block: do it here.
+        func, _ = bypass_empty_blocks(func)
 
         return func, True
 

@@ -146,6 +146,7 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
+    bypass_empty_blocks,
     prune_dead_definitions,
     remove_unreachable_blocks,
 )
@@ -220,6 +221,12 @@ class MenaiCFGBranchConstProp(MenaiCFGPerFunctionPass):
             # not walk dead blocks or count their references.
             func, _ = remove_unreachable_blocks(func)
             func, _ = prune_dead_definitions(func)
+
+            # The sweep can also strand a block that held nothing but the test
+            # and its branch, which is this pass's own rewrite emptying it.
+            # Bypass it now rather than leave it to MenaiCFGSimplifyBlocks, which
+            # runs next only by the order of the pass list.
+            func, _ = bypass_empty_blocks(func)
             changed_overall = True
 
         return func, changed_overall
