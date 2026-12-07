@@ -42,7 +42,11 @@ from menai.cfg.menai_cfg_enum_switch_fold import MenaiCFGEnumSwitchFold
 from menai.cfg.menai_cfg_switch_dispatch import MenaiCFGSwitchDispatch
 from menai.cfg.menai_cfg_enum_switch_dispatch import MenaiCFGEnumSwitchDispatch
 from menai.cfg.menai_cfg import MenaiCFGFunction
-from menai.cfg.menai_cfg_optimization_pass import MenaiCFGContext, MenaiCFGOptimizationPass
+from menai.cfg.menai_cfg_optimization_pass import (
+    MenaiCFGContext,
+    MenaiCFGOptimizationPass,
+    assert_cfg_invariants,
+)
 from menai.ir.menai_ir_builder import MenaiIRBuilder
 from menai.ir.menai_ir_inliner import MenaiIRInliner
 from menai.ir.menai_ir_letrec_to_loop import MenaiIRLetrecToLoop
@@ -335,11 +339,18 @@ class MenaiCompiler:
 
         The context carries cross-pass state (the type facts produced by the
         interprocedural analysis).  It is created once per compilation.
+
+        Every pass that returns is held to the CFG's phi invariant, and the
+        failure names the pass.  A pass that disconnects blocks and forgets one
+        of their phi entries produces a CFG the next pass reads as though the
+        removed block were still a predecessor, and the VCode builder then
+        silently emits no phi copy for it, so the mistake has no other symptom.
         """
         context = MenaiCFGContext()
         for pass_ in self.cfg_passes:
             while True:
                 cfg, changed = pass_.optimize(cfg, context)
+                assert_cfg_invariants(cfg, type(pass_).__name__)
                 if not changed:
                     break
 

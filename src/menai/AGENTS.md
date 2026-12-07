@@ -271,6 +271,14 @@ run early, so "a later pass will clean it up" means "it will not be cleaned up".
 `remove_unreachable_blocks` and `prune_dead_definitions` exist to be called by the pass that
 created the shape.
 
+Removing a block also removes the phi entries that name it.  A join is reachable in its own
+right, so it outlives an arm the rewrite disconnected, and its phi still pairs a value with a
+predecessor that is no longer there.  Such an entry describes a path that cannot be taken, and
+while it remains it keeps its value's reference count above zero, which is the same leak the
+sweep exists to prevent.  `remove_unreachable_blocks` drops the entries with the blocks, and
+`assert_cfg_invariants` fails the pass that returns a CFG where one is still dangling — the
+VCode builder silently emits no copy for a missing predecessor, so nothing else reports it.
+
 ### Empty-block bypass is not reusable after loops are rotated
 
 `MenaiCFGSimplifyBlocks` collapses blocks that are pure indirections, and that is sound where

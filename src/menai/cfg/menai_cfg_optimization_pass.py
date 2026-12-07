@@ -228,6 +228,45 @@ def _collect(func: MenaiCFGFunction, result: list[MenaiCFGFunction]) -> None:
                 _collect(instr.function, result)
 
 
+def assert_cfg_invariants(root: MenaiCFGFunction, origin: str) -> None:
+    """
+    Assert that every phi entry in the function tree names a block that exists.
+
+    A phi entry records the predecessor its incoming value arrives from, and the
+    VCode builder matches on that block id when it emits the phi-elimination
+    copy.  An entry naming a block that is not in the function therefore
+    describes a path that cannot be taken, and no copy is emitted for it.
+
+    Nothing else fails when one is left behind: the emitted program is normally
+    still correct, because the copy is simply absent.  That is what makes the
+    mistake worth an assertion rather than a comment — it is invisible at
+    runtime, so a pass that disconnects blocks must be held to the invariant
+    where it is made, not trusted to have kept it.  `origin` names the pass so a
+    failure points at the rewrite that produced the shape.
+
+    Args:
+        root: The module's root function.  Nested lambdas are checked too.
+        origin: Name of the pass that produced `root`, for the failure report.
+
+    Raises:
+        AssertionError: If a phi entry names a block that is not in its
+            function.
+    """
+    for func in collect_functions(root):
+        block_ids = {block.id for block in func.blocks}
+        for block in func.blocks:
+            for instr in block.instrs:
+                if not isinstance(instr, MenaiCFGPhiInstr):
+                    continue
+
+                for value, pred in instr.incoming:
+                    assert pred in block_ids, (
+                        f"{origin} left a phi entry in block {block.id} naming "
+                        f"block {pred}, which is not in the function "
+                        f"(incoming value {value.id})"
+                    )
+
+
 def value_reference_counts(func: MenaiCFGFunction) -> dict[int, int]:
     """
     Return a count of how many times each SSA value is referenced in `func`.
@@ -273,6 +312,14 @@ def remove_unreachable_blocks(
     such a block stays live.  Removing them here keeps the pass's own output
     canonical instead of leaving the cleanup to a pass that may never run.
 
+    A surviving join keeps neither the blocks nor the uses of the arm that was
+    disconnected.  Its phi records which predecessor each incoming value arrives
+    from, so an entry naming a removed block describes a path that can no longer
+    be taken and is dropped with the block: an entry whose value is defined in a
+    surviving block holds that definition's reference count above zero, and the
+    sweep that follows would then keep the definition in reachable code, where it
+    is emitted and executed for nothing.
+
     Reachability is derived from the terminators.  The entry block is always
     kept, and the order of the surviving blocks is preserved.
 
@@ -299,10 +346,47 @@ def remove_unreachable_blocks(
     if len(reachable) == len(func.blocks):
         return func, False
 
-    return replace_blocks(
-        func,
-        tuple(block for block in func.blocks if block.id in reachable),
-    ), True
+    surviving = tuple(
+        _drop_removed_predecessors(block, reachable)
+        for block in func.blocks
+        if block.id in reachable
+    )
+    return replace_blocks(func, surviving), True
+
+
+def _drop_removed_predecessors(
+    block: MenaiCFGBlock,
+    surviving_ids: set[int],
+) -> MenaiCFGBlock:
+    """
+    Return `block` without the phi entries that name a removed predecessor.
+
+    A join is reachable in its own right, so it outlives a predecessor that the
+    rewrite disconnected: the entry that predecessor contributed can never be
+    taken, and the value it names must stop counting as a use.
+    """
+    changed = False
+    kept: list[MenaiCFGInstr] = []
+    for instr in block.instrs:
+        if isinstance(instr, MenaiCFGPhiInstr) and any(
+            pred not in surviving_ids for _value, pred in instr.incoming
+        ):
+            instr = MenaiCFGPhiInstr(
+                result=instr.result,
+                incoming=tuple(
+                    (value, pred)
+                    for value, pred in instr.incoming
+                    if pred in surviving_ids
+                ),
+            )
+            changed = True
+
+        kept.append(instr)
+
+    if not changed:
+        return block
+
+    return replace_block_instrs(block, tuple(kept))
 
 
 def _back_edge_destination_ids(func: MenaiCFGFunction) -> set[int]:

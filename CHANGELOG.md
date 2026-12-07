@@ -48,10 +48,16 @@ Bug fixes:
   enter at that label lost its exit and ran on into the wrong block.  The
   branch/load/return fold skipped targeted labels the same way, dropping a load
   that a path entering between the branch and the return could reach.
+- A pass that removed the blocks a fold disconnected left the phi entries naming
+  them behind, so the sweep kept a chain that could never run.
+  `remove_unreachable_blocks` now drops them with the blocks.
 
 Internal structure changes:
 
 - Added `gif-decode` and `gif-encode` benchmark suites.
+- The CFG pass manager asserts that every phi entry names a block that exists,
+  so a pass that disconnects blocks and forgets their entries fails where the
+  mistake is made.
 
 ## v0.13.0 (2026-11-30)
 
