@@ -175,6 +175,18 @@ See [ADR-0020](../../docs/adr/0020-cfg-pass-scope-contracts.md).
 
 ### Type facts distinguish "no information" from "conflicting information"
 
+A pass that caches a result between fixed-point visits keys the cache on a summary of
+the data the result was computed from. That summary must be derived from the data: a
+collection is summarised by its contents, and an object only by an identity recorded on
+it for the purpose, never by `id()`. `id()` answers "the same object", which is a
+different question from "the same data" — a container that is rebuilt on every
+recomputation is a fresh object each time, and once the old one is freed the allocator
+reuses its address, so an address-keyed cache reports changed data as unchanged. The
+consumer of the cache then acts on a stale verdict; for the type facts that means a
+guard inserted where none is needed, or omitted where one is, and the emitted code stops
+being a function of its input.
+See [ADR-0080](../../docs/adr/0080-cache-keys-derive-from-data.md).
+
 The interprocedural analysis' lattice is BOTTOM (no information), a known kind, and ANY
 (conflicting kinds), and the three must stay distinct. BOTTOM is the fixed-point identity, so
 it is not "unknown": a call site with an unknown argument type must degrade the parameter it

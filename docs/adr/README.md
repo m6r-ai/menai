@@ -156,3 +156,4 @@ What costs, risks, or constraints does this decision impose?
 | [0077](0077-vector-growth-in-place.md) | A vector grows in place, and `vector-fill` is an opcode | Accepted |
 | [0078](0078-inliner-recursion-guard-is-the-sibling-capture-rule.md) | The inliner's recursion guard is the sibling-capture rule | Accepted |
 | [0079](0079-n-ary-concatenation-folds-right-associated.md) | An n-ary concatenation folds right-associated | Accepted |
+| [0080](0080-cache-keys-derive-from-data.md) | A compiler cache key is derived from data, never from `id()` | Accepted |

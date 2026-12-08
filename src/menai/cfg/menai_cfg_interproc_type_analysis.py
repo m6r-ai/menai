@@ -266,7 +266,9 @@ class _FunctionInfo:
     make_closure instruction that created this one, so a free variable's fact
     can be read from the parent value it captures.  `value_facts` caches the
     most recent per-value facts computed for this function, so that a child's
-    free-var facts can be derived from its parent's facts.
+    free-var facts can be derived from its parent's facts.  `captured_parent_ids`
+    memoises which of the parent's values this function's free variables read,
+    which is fixed by the program's shape rather than by the analysis.
     """
 
     def __init__(
@@ -288,6 +290,7 @@ class _FunctionInfo:
         self.param_callee_unknown: list[bool] = [False] * func.param_count()
         self.return_fact: TypeFact = BOTTOM
         self.value_facts: dict[int, TypeFact] = {}
+        self.captured_parent_ids: tuple[int, ...] | None = None
         self.callee_ids: set[int] = set()
         self.input_signature: object = None
 
@@ -1126,7 +1129,6 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
 
             previous_facts = info.value_facts
             facts = self._intra_propagate_memoised(info, info_of)
-            info.value_facts = facts
 
             for callee_id in self._propagate_call_args(info, facts, info_of):
                 if callee_id not in queued:
@@ -1382,6 +1384,9 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
         callee's return fact moved may still join to the same result.  Skipping
         the recomputation when the inputs are unchanged therefore avoids
         re-deriving facts that cannot have moved.
+
+        This is the only place `value_facts` is written, so the cached facts are
+        always the ones the last recomputation produced.
         """
         signature = self._input_signature(info, info_of)
         if signature == info.input_signature:
@@ -1389,6 +1394,7 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
 
         facts = self._intra_propagate(info, info.param_facts, info_of)
         info.input_signature = signature
+        info.value_facts = facts
         return facts
 
     @staticmethod
@@ -1400,15 +1406,18 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
         Return a hashable signature of the inputs that determine a function's
         per-value facts.
 
-        The parent's facts are captured by the identity of its facts dict: the
-        parent is re-processed (and so its dict replaced) only when it is
-        enqueued, and a child is enqueued only when the parent's facts actually
-        changed, so identity is a sufficient proxy for the parent's contents.
+        The parent's facts enter by their *contents*, for the values this
+        function actually captures, and never by the identity of the dict that
+        holds them.  The dict is allocated afresh on every recomputation, so a
+        replaced-then-freed dict's address is handed to the next one; identity
+        would therefore report a changed dict as unchanged as soon as the
+        allocator reused an address, leaving this function's facts stale and its
+        guards in whatever state the stale facts imply.
         The parent's value-level unknown set is part of the child's inputs too —
         a free variable that captures an unknown-flagged value is itself
         unknown — so it is included directly.
         """
-        parent_facts = id(info.parent.value_facts) if info.parent is not None else None
+        parent_facts = MenaiCFGInterprocTypeAnalysis._captured_parent_facts(info)
         parent_unknown = (
             frozenset(info.parent.unknown_of_value) if info.parent is not None else frozenset()
         )
@@ -1826,6 +1835,45 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
             return BOTTOM
 
         return parent.value_facts.get(captured.id, BOTTOM)
+
+    @staticmethod
+    def _captured_parent_facts(info: _FunctionInfo) -> frozenset[tuple[object, ...]]:
+        """
+        Return the parent facts this function's free variables read.
+
+        This is the captured value id and fact key for every free variable,
+        which is exactly the part of the parent's per-value facts this function
+        derives its own facts from.  It is a pure function of the program's
+        shape and the parent's current facts, so a change to either is visible
+        in a comparison, and no object identity is involved.
+
+        The captured value ids are the same on every call, so they are memoised
+        on the function's info; only the facts are re-read.
+        """
+        parent = info.parent
+        parent_closure = info.parent_closure
+        if parent is None or parent_closure is None:
+            return frozenset()
+
+        if info.captured_parent_ids is None:
+            captured_ids: list[int] = []
+            for block in info.func.blocks:
+                for instr in block.instrs:
+                    if not isinstance(instr, MenaiCFGFreeVarInstr):
+                        continue
+
+                    captured = MenaiCFGInterprocTypeAnalysis._captured_parent_value(
+                        instr, parent_closure, parent,
+                    )
+                    if captured is not None:
+                        captured_ids.append(captured.id)
+
+            info.captured_parent_ids = tuple(captured_ids)
+
+        return frozenset(
+            (value_id,) + _fact_key(parent.value_facts.get(value_id, BOTTOM))
+            for value_id in info.captured_parent_ids
+        )
 
     @staticmethod
     def _captured_parent_value(
@@ -2421,14 +2469,15 @@ def _all_callee_ids(info: _FunctionInfo) -> set[int]:
     return result
 
 
-def _fact_key(fact: TypeFact) -> tuple[str, MenaiStructType | None]:
+def _fact_key(fact: TypeFact) -> tuple[str, MenaiStructType | None, MenaiEnumType | None]:
     """
     Return a hashable key for a TypeFact.
 
-    TypeFact is a mutable dataclass and so is unhashable; its (kind,
-    struct_type) pair identifies it exactly and both components are hashable.
+    TypeFact is a mutable dataclass and so is unhashable; its kind together with
+    the type identity it carries for the struct and enum kinds identifies it
+    exactly, and every component is hashable.
     """
-    return (fact.kind, fact.struct_type)
+    return (fact.kind, fact.struct_type, fact.enum_type)
 
 
 def _referenced_value_ids(func: MenaiCFGFunction) -> set[int]:

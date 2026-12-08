@@ -56,13 +56,19 @@ Covers:
 
 import pytest
 
-from menai import MenaiError
+from menai import Menai, MenaiError
 from menai.cfg.menai_cfg import (
     MenaiCFGBuiltinInstr,
     MenaiCFGConstInstr,
+    MenaiCFGFreeVarInstr,
     MenaiCFGGuardInstr,
     MenaiCFGStructGetIndexedInstr,
     MenaiCFGStructWithIndexedInstr,
+)
+from menai.cfg.menai_cfg_interproc_type_analysis import (
+    MenaiCFGInterprocTypeAnalysis,
+    _FunctionInfo,
+    _parent_map,
 )
 from menai.cfg.menai_cfg_optimization_pass import collect_functions
 from menai.cfg.menai_cfg_type_fact import ANY, BOTTOM, TypeFact, join
@@ -1521,3 +1527,141 @@ class TestUnknownCalleeFlowsThroughParameters:
 
     def test_result_correct(self, menai):
         assert menai.evaluate_and_format(RETRY_THROUGH_PARAMETER_SRC) == "((3) (2))"
+
+
+NESTED_CAPTURE_SRC = """
+(let ((read-bits
+       (lambda (b p n)
+         (let ((start-byte (integer/ p 8))
+               (start-bit (integer% p 8))
+               (nbytes (integer/ (integer+ (integer+ start-bit n) 7) 8)))
+           (let ((chunk
+                  (lambda (k acc)
+                    (if (integer>=? k nbytes)
+                        acc
+                        (chunk
+                         (integer+ k 1)
+                         (integer-bit-or
+                          acc
+                          (integer-bit-shift-left
+                           (bytes-nth b (integer+ start-byte k))
+                           (integer* 8 k))))))))
+             (list
+              (integer-bit-and
+               (integer-bit-shift-right (chunk 0 0) start-bit)
+               (integer- (integer-bit-shift-left 1 n) 1))
+              (integer+ p n)))))))
+  (list (read-bits (string-hex->bytes "6162") 0 8)
+        (read-bits (string-hex->bytes "6162") 0 3)))
+"""
+
+
+class TestMemoDependsOnParentFactContents:
+    """
+    A nested function's facts follow the facts its parent reports, and its
+    guards follow those facts.
+
+    The analysis memoises each function's per-value facts and recomputes them
+    only when the function's inputs changed.  One of those inputs is the
+    parent's per-value facts, which the nested function reads for the values it
+    captures.  If the memo compares the *identity* of the object holding those
+    facts rather than their contents, it can see "unchanged" after the parent
+    has reported something different, and the nested function keeps facts -- and
+    so guards -- derived from the parent's earlier state.  Compiling a program
+    twice in one process must therefore produce the same code: the second
+    compilation has no relation to what the first left in the allocator.
+    """
+
+    def test_repeated_compilation_emits_identical_code(self):
+        """
+        A program that captures a value into a nested recursive helper compiles
+        to the same bytecode on every compilation in one process.
+        """
+        menai = Menai()
+        first = menai.compile(NESTED_CAPTURE_SRC)
+        for _ in range(20):
+            again = menai.compile(NESTED_CAPTURE_SRC)
+            assert again.instructions == first.instructions
+            assert again.constants == first.constants
+            assert again.code_objects == first.code_objects
+
+    def test_captured_bytes_guard_eliminated(self):
+        """
+        Every call site passes bytes for `b`, so the nested helper needs no
+        guard on the value it captured.
+        """
+        cfg = _build_cfg(NESTED_CAPTURE_SRC)
+        assert _guard_count(cfg) == 0
+
+    def test_result_correct(self, menai):
+        assert menai.evaluate_and_format(NESTED_CAPTURE_SRC) == "((97 8) (1 3))"
+
+
+def _analysis_infos(cfg):
+    """
+    Build the analysis state for every function in a compiled CFG.
+
+    The parent of each function is the one whose make_closure created it, which
+    is what the analysis itself derives, so a nested function's info carries a
+    real parent to read free-var facts from.
+    """
+    parent_of = _parent_map(cfg)
+    info_of: dict[int, _FunctionInfo] = {}
+    for func in collect_functions(cfg):
+        parent_entry = parent_of.get(id(func))
+        info_of[id(func)] = _FunctionInfo(
+            func,
+            parent=info_of.get(id(parent_entry[0])) if parent_entry is not None else None,
+            parent_closure=parent_entry[1] if parent_entry is not None else None,
+        )
+
+    return info_of
+
+
+class TestInputSignatureIsContentBased:
+    """
+    The memo's notion of "the parent's facts changed" is their contents.
+
+    The memo for a function's per-value facts is keyed on a signature of its
+    inputs, one of which is the parent's per-value facts: a nested function reads
+    them for the values it captures.  The dict holding those facts is allocated
+    afresh on every recomputation, so its identity is not a usable proxy for its
+    contents -- the allocator hands a freed dict's address to the next one, and a
+    changed dict then looks unchanged.  A function that kept facts derived from
+    the parent's earlier state reports the wrong type for a captured value, which
+    is a guard either inserted where none is needed or omitted where one is.
+    """
+
+    def test_signature_changes_with_a_captured_parent_fact(self):
+        """
+        Replacing the fact of a captured value changes the nested function's
+        input signature.
+        """
+        info_of = _analysis_infos(_build_cfg(NESTED_CAPTURE_SRC))
+        child = next(
+            info for _, info in sorted(info_of.items())
+            if info.parent is not None
+            and any(instr.op == 'bytes-nth' for block in info.func.blocks
+                    for instr in block.instrs if isinstance(instr, MenaiCFGBuiltinInstr))
+        )
+        assert child.parent is not None
+
+        captured: set[int] = set()
+        for block in child.func.blocks:
+            for instr in block.instrs:
+                if not isinstance(instr, MenaiCFGFreeVarInstr):
+                    continue
+
+                value = MenaiCFGInterprocTypeAnalysis._captured_parent_value(
+                    instr, child.parent_closure, child.parent,
+                )
+                if value is not None:
+                    captured.add(value.id)
+
+        assert captured, "the nested function captures nothing from its parent"
+        value_id = min(captured)
+
+        before = MenaiCFGInterprocTypeAnalysis._input_signature(child, info_of)
+        child.parent.value_facts[value_id] = TypeFact(kind='string')
+        after = MenaiCFGInterprocTypeAnalysis._input_signature(child, info_of)
+        assert before != after

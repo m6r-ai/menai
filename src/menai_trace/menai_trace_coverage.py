@@ -233,7 +233,7 @@ class FunctionKey:
     treated as the same function in every program that compiled it.
 
     The short name strips the module-import index that the compiler adds to
-    closure names (for example `json#1#decode` becomes `decode`) and the
+    closure names (for example `json#12:3#decode` becomes `decode`) and the
     parameter-count suffix, because both can change with the import context.
     """
 
