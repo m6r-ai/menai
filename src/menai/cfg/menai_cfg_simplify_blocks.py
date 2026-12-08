@@ -1,34 +1,12 @@
 """
 CFG pass: simplify blocks.
 
-Three sub-passes run to a joint fixed point:
+Three sub-passes run to a joint fixed point: empty-block bypass, trivial return
+inlining, and equivalent raise merging.  The class docstring specifies each.
 
-1. Empty-block bypass
-   Eliminates blocks that are pure indirections — no instructions, no
-   patch_instrs, and an unconditional jump terminator — by re-pointing
-   their predecessors directly at their target.  The transformation itself
-   lives in `bypass_empty_blocks`, because any pass that empties a block
-   should apply it at the point the block is emptied rather than leave the
-   block for this pass to find.
-
-2. Trivial return inlining
-   Inlines trivial terminal blocks directly into their jump predecessors,
-   eliminating the jump entirely.  A trivial terminal block has no
-   patch_instrs, a MenaiCFGReturnTerm, and either no instructions or a
-   single MenaiCFGConstInstr.  For each predecessor that reaches such a
-   block via an unconditional jump, the jump is replaced by a copy of the
-   block's content (with a fresh SSA value when a const is involved).  If
-   all jump predecessors are inlined the terminal block itself is removed.
-
-3. Equivalent raise merging
-   Folds duplicate raise blocks into one.  A trivial raise block has no
-   patch_instrs, a MenaiCFGRaiseTerm, and either no instructions or a single
-   MenaiCFGConstInstr.  When several such blocks raise the same message —
-   the same constant value, or the same SSA value — every edge that targets
-   one of them is redirected to a single canonical block and the rest are
-   removed.  This is the raise analogue of sub-pass 2: a raise block reached
-   by a branch or switch edge cannot be inlined into its predecessor, so the
-   duplication is removed by merging the blocks instead.
+The bypass transformation lives in `bypass_empty_blocks`, not here, because any
+pass that empties a block applies it at the point the block is emptied rather
+than leave the block for this pass to find.
 """
 
 

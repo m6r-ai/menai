@@ -42,10 +42,9 @@ Sub-passes
    without executing the conditional, so the jump that follows it is that
    block's exit rather than the conditional's other arm.
 
-   Does not require a SlotMap — can run before or after slot allocation,
-   but running after ensures the instruction indices used for jump targets
-   are already resolved.  In practice this pass operates on label strings,
-   not instruction indices, so it is independent of allocation.
+   Does not require a SlotMap: this sub-pass rewrites label strings, not
+   instruction indices, so it is independent of slot allocation and can run
+   either side of it.
 
 3. Conditional-branch / load-const / return folding
    Replaces the pattern:

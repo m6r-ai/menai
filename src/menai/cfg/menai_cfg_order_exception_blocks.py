@@ -22,11 +22,12 @@ derives its emission order from the CFG (see MenaiVCodeBuilder).  This pass
 records the intent in the block list; the backend honours it by emitting
 raise-terminated blocks last.
 
-Two passes run after this one, so the partition has to survive them rather
-than be established last: neither introduces a raise-terminated block, and
-MergeExitBlocks preserves the order of the blocks it keeps, so the property
-still holds when the CFG reaches the backend.  A future pass that adds or
-moves blocks belongs before this one.
+Two passes run after this one — MenaiCFGMergeExitBlocks and
+MenaiCFGEnumSwitchFold — so the partition has to survive them rather than be
+established last.  Neither introduces a raise-terminated block, and both
+preserve the order of the blocks they keep, so the property still holds when
+the CFG reaches the backend.  A future pass that adds or moves blocks belongs
+before this one.
 """
 
 from menai.cfg.menai_cfg import MenaiCFGFunction, MenaiCFGRaiseTerm

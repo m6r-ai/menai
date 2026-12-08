@@ -23,7 +23,7 @@ Example after:
     join2:    %v2 = phi [(%a, A), (%b, B), (%c, C)]
 
 join1's phi is removed.  If join1 now has no instructions it becomes an
-empty block, which MenaiCFGSimplifyBlocks will then eliminate.
+empty block, which the pass bypasses at the end of the round.
 
 2. Trivial-phi elimination
    Recopies a phi node whose incoming values are all the same SSA value.
@@ -37,8 +37,8 @@ empty block, which MenaiCFGSimplifyBlocks will then eliminate.
               ... use %r ...
 
    Here %r is just %i.  Removing the phi makes the two predecessor blocks
-   empty indirections, which MenaiCFGSimplifyBlocks then eliminates, so the
-   VCode builder emits no redundant phi-elimination COPY for them.
+   empty indirections, which the pass bypasses, so the VCode builder emits no
+   redundant phi-elimination COPY for them.
 
 Safety
 ------
@@ -74,11 +74,11 @@ A phi that is a loop-carried variable (named by a
 MenaiCFGSelfLoopTerm.param_vals) is never removed: the back-edge machinery
 and the slot allocator name it by identity.
 
-Menai is pure, so dead-code elimination is always safe (AGENTS.md).  Removing
-a phi can leave the instructions that only fed it unreferenced, so the pass
-prunes dead definitions after each round rather than letting that work reach
-VCode.  The emptied pass-through blocks are left for MenaiCFGSimplifyBlocks,
-which runs next and owns block bypassing.
+Menai is pure, so dead-code elimination is always safe (ADR-0007).  Removing a
+phi can leave the instructions that only fed it unreferenced, so the pass prunes
+dead definitions after each round rather than letting that work reach VCode.
+The emptied pass-through blocks are bypassed in the same round, by
+`bypass_empty_blocks` rather than by a later pass.
 """
 
 
@@ -123,9 +123,8 @@ class MenaiCFGCollapsePhiChains(MenaiCFGPerFunctionPass):
     the value and the phi is removed.  A phi that is a loop-carried variable
     (named by a MenaiCFGSelfLoopTerm.param_vals) is never removed this way.
 
-    After collapsing, blocks that contained only the now-removed phi (and
-    an unconditional jump) become empty and will be eliminated by
-    MenaiCFGSimplifyBlocks in the next pass.
+    After collapsing, blocks that contained only the now-removed phi (and an
+    unconditional jump) become empty and are bypassed before the next round.
 
     Rebuilds any block whose instruction list changes; the input is not mutated.
     """

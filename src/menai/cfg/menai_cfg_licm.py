@@ -267,12 +267,10 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         if not changed:
             return func, False
 
-        # Hoisting empties the block it took an instruction from, and a loop
-        # body block whose only content was invariant is left a pure
-        # indirection.  Bypass those here: the pass that owns block bypassing
-        # runs earlier in the list, so a block emptied now would reach the VCode
-        # builder.  A block a back edge names is never bypassed, which is what
-        # makes this safe to call after the split.
+        # Hoisting empties the block it took an instruction from, and a loop body
+        # block whose only content was invariant is left a pure indirection.
+        # `bypass_empty_blocks` declines a block a back edge names, which is what
+        # makes it safe to call after the split.
         func, _ = bypass_empty_blocks(func)
 
         return func, changed
@@ -447,10 +445,11 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
             ]
 
             # A back edge names the header, so the header must not be left with
-            # nothing but its terminator: no later pass may remove that block,
-            # because empty-block bypass cannot run once loops are rotated
-            # (ADR-0071), and the loop would then be entered through a block
-            # that exists only to jump.  Nothing may be left behind to fill it
+            # nothing but its terminator.  Empty-block bypass declines any block
+            # a back edge names — `bypass_empty_blocks` guards this at every
+            # pipeline position, not only before rotation — so the block would
+            # survive and the loop would be entered through a block that exists
+            # only to jump (ADR-0071).  Nothing may be left behind to fill it
             # either: an instruction kept there would read a value the hoist has
             # moved into the pre-header, and a guard kept there would follow a
             # reader that now precedes it.  So the hoist is declined instead,
