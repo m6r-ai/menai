@@ -255,6 +255,7 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeTailApply,
     MenaiVCodeTailCall,
     MenaiVCodeOperand,
+    switch_labels,
 )
 from menai.menai_value import (
     MenaiBoolean,
@@ -1253,8 +1254,7 @@ def _jump_targets(instrs: list[MenaiVCodeInstr]) -> set[str]:
             targets.add(instr.label)
 
         elif isinstance(instr, (MenaiVCodeSwitchInteger, MenaiVCodeSwitchEnum)):
-            targets.add(instr.default_label)
-            targets.update(instr.labels)
+            targets.update(switch_labels(instr))
 
     return targets
 
@@ -1390,9 +1390,9 @@ def _thread_jumps(
             targeted_labels.add(redirect.get(instr.label, instr.label))
 
         elif isinstance(instr, (MenaiVCodeSwitchInteger, MenaiVCodeSwitchEnum)):
-            targeted_labels.add(redirect.get(instr.default_label, instr.default_label))
-            for label in instr.labels:
-                targeted_labels.add(redirect.get(label, label))
+            targeted_labels.update(
+                redirect.get(label, label) for label in switch_labels(instr)
+            )
 
     # Labels reachable via fall-through.  A label is reachable via
     # fall-through if the preceding non-label instruction is not an
@@ -1486,27 +1486,39 @@ def _thread_jumps(
             else:
                 result.append(instr)
 
-        elif isinstance(instr, (MenaiVCodeSwitchInteger, MenaiVCodeSwitchEnum)):
+        elif isinstance(instr, MenaiVCodeSwitchInteger):
             new_default = redirect.get(instr.default_label, instr.default_label)
             new_labels = tuple(redirect.get(l, l) for l in instr.labels)
             if new_default != instr.default_label or any(
                 nl != l for nl, l in zip(new_labels, instr.labels)
             ):
                 changed = True
-                if isinstance(instr, MenaiVCodeSwitchInteger):
-                    result.append(MenaiVCodeSwitchInteger(
-                        src=instr.src,
-                        min=instr.min,
-                        labels=new_labels,
-                        default_label=new_default,
-                    ))
+                result.append(MenaiVCodeSwitchInteger(
+                    src=instr.src,
+                    min=instr.min,
+                    labels=new_labels,
+                    default_label=new_default,
+                ))
 
-                else:
-                    result.append(MenaiVCodeSwitchEnum(
-                        src=instr.src,
-                        labels=new_labels,
-                        default_label=new_default,
-                    ))
+            else:
+                result.append(instr)
+
+        elif isinstance(instr, MenaiVCodeSwitchEnum):
+            new_enum_default = (
+                redirect.get(instr.default_label, instr.default_label)
+                if instr.default_label is not None
+                else None
+            )
+            new_labels = tuple(redirect.get(l, l) for l in instr.labels)
+            if new_enum_default != instr.default_label or any(
+                nl != l for nl, l in zip(new_labels, instr.labels)
+            ):
+                changed = True
+                result.append(MenaiVCodeSwitchEnum(
+                    src=instr.src,
+                    labels=new_labels,
+                    default_label=new_enum_default,
+                ))
 
             else:
                 result.append(instr)
@@ -1603,8 +1615,7 @@ def _inline_jump_to_return(
             live_labels.add(instr.label)
 
         elif isinstance(instr, (MenaiVCodeSwitchInteger, MenaiVCodeSwitchEnum)):
-            live_labels.add(instr.default_label)
-            live_labels.update(instr.labels)
+            live_labels.update(switch_labels(instr))
 
     # A label at the start of the instruction list is the function entry:
     # execution begins there unconditionally, so it is live even though there
@@ -1741,8 +1752,7 @@ def _fold_conditional_return(
             targeted_labels.add(instr.label)
 
         elif isinstance(instr, (MenaiVCodeSwitchInteger, MenaiVCodeSwitchEnum)):
-            targeted_labels.add(instr.default_label)
-            targeted_labels.update(instr.labels)
+            targeted_labels.update(switch_labels(instr))
 
         if not isinstance(instr, MenaiVCodeLabel):
             continue
@@ -1847,8 +1857,7 @@ def _fold_conditional_return(
             live_labels.add(instr.label)
 
         elif isinstance(instr, (MenaiVCodeSwitchInteger, MenaiVCodeSwitchEnum)):
-            live_labels.add(instr.default_label)
-            live_labels.update(instr.labels)
+            live_labels.update(switch_labels(instr))
 
     prev: MenaiVCodeInstr | None = None
     for instr in rewritten:

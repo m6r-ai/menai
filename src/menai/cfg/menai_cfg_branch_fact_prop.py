@@ -176,7 +176,10 @@ def _successor_facts(
         return [(target, dict(facts)) for target in targets]
 
     if isinstance(term, MenaiCFGSwitchEnumTerm):
-        targets = [*term.targets, term.default_block]
+        targets = list(term.targets)
+        if term.default_block is not None:
+            targets.append(term.default_block)
+
         return [(target, dict(facts)) for target in targets]
 
     return []

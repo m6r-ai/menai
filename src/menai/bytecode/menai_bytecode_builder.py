@@ -122,6 +122,13 @@ _GUARD_OPCODES: dict[str, Opcode] = {
 }
 
 _FIELD_NAMES = ('opcode', 'dest', 'src0', 'src1', 'src2')
+
+# Jump-table default target for a switch that has none: an enum switch whose arms
+# cover every variant of the scrutinee's enum type.  No index can leave such a
+# table, so the entry is never selected; the VM reports an internal fault rather
+# than jump if one ever is.  A negative value cannot be a real instruction index.
+_EXHAUSTIVE_SWITCH_DEFAULT = -1
+
 _SHIFTS = {
     'opcode': _OPCODE_SHIFT,
     'dest':   _DEST_SHIFT,
@@ -715,11 +722,19 @@ class MenaiBytecodeBuilder:
             if isinstance(instr, MenaiVCodeSwitchEnum):
                 src_slot = ctx.slot_of(instr.src)
                 enum_targets: list[int] = [0] * len(instr.labels)
-                default_target = label_index.get(instr.default_label, 0)
+                # A switch with no default (an exhaustive enum switch) points the
+                # table's default at the sentinel: every variant is covered, so the
+                # default is never selected, and the VM raises rather than jump if
+                # one ever is.
+                default_target = (
+                    _EXHAUSTIVE_SWITCH_DEFAULT
+                    if instr.default_label is None
+                    else label_index.get(instr.default_label, 0)
+                )
                 # Variant indices are dense from 0, so the table min is always 0.
                 table_idx = ctx.add_jump_table(0, default_target, enum_targets)
                 ctx.emit(Opcode.SWITCH_ENUM, src_slot, table_idx)
-                if instr.default_label not in label_index:
+                if instr.default_label is not None and instr.default_label not in label_index:
                     forward_table_entries.append((table_idx, -1, instr.default_label))
 
                 for slot_i, label in enumerate(instr.labels):

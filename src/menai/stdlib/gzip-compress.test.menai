@@ -5,6 +5,12 @@
       (t (import "menai-test"))
       (compress (:: gzip-compress compress))
       (mode (:: gzip-compress mode))
+
+      ; An enum type with the same variant names as gzip-compress's mode, but a
+      ; distinct type.  Its variant indices collide with mode's, which is what makes
+      ; the match's type test load-bearing rather than the index alone.
+      (foreign-mode (enum (auto stored fixed dynamic)))
+
       (decompress (:: gzip-decompress decompress))
       (assert-equal (:: t assert-equal))
       (expect-pass (:: t expect-pass))
@@ -72,6 +78,13 @@
        (lambda ()
          (compress (string->bytes "payload") 42)))
 
+      ; A mode value of another enum type is rejected rather than selecting an arm
+      ; by its variant index: the match tests the scrutinee's type before its
+      ; variant, and a colliding index does not make a foreign value match.
+      (test-rejects-foreign-mode
+       (lambda ()
+         (compress (string->bytes "payload") (foreign-mode 'auto))))
+
       (tests
        (list
          (list "header" (list (expect-pass "starts with the fixed 10-byte header" test-fixed-header)))
@@ -97,6 +110,9 @@
            "errors"
            (list
              (expect-fail "rejects a non-bytes argument" test-rejects-non-bytes "expects a bytes value")
-             (expect-fail "rejects an invalid mode argument" test-rejects-invalid-mode "No patterns matched"))))))
+             (expect-fail "rejects an invalid mode argument" test-rejects-invalid-mode "mode must be a gzip mode")
+             (expect-fail "rejects a mode of another enum type"
+                          test-rejects-foreign-mode
+                          "mode must be a gzip mode"))))))
 
   (export tests))

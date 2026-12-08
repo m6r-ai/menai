@@ -887,6 +887,18 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 break;
             }
 
+            /*
+             * A negative default target marks a switch compiled as exhaustive:
+             * the arms cover every variant of the value's enum type, and the
+             * compiler deleted the fall-through block because no index can
+             * leave the table.  Reaching this point means that proof was wrong,
+             * which is a compiler fault, so report it rather than jump.
+             */
+            if (t->default_target < 0) {
+                vm_err = MENAI_ERR_EXHAUSTIVE_SWITCH;
+                goto error;
+            }
+
             frame->ip = t->default_target;
             break;
         }

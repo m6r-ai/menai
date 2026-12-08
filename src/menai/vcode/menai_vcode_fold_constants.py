@@ -185,6 +185,7 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeSwitchEnum,
     MenaiVCodeSwitchInteger,
     MenaiVCodeTailCall,
+    switch_labels,
 )
 from menai.menai_value import (
     MenaiBoolean,
@@ -868,7 +869,7 @@ class _ReachingDefinitions:
             return (*instr.labels, instr.default_label)
 
         if isinstance(instr, MenaiVCodeSwitchEnum):
-            return (*instr.labels, instr.default_label)
+            return switch_labels(instr)
 
         return ()
 

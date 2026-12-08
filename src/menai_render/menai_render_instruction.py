@@ -30,7 +30,7 @@ def jump_targets(code: CodeObject) -> set[int]:
 
     A JUMP carries its target in src0; JUMP_IF_FALSE and JUMP_IF_TRUE carry it
     in src1.  SWITCH_INTEGER and SWITCH_ENUM targets come from their jump table —
-    every arm target plus the default.
+    every arm target plus the default, when the table has one.
     """
     switch_targets = {
         t
@@ -38,6 +38,7 @@ def jump_targets(code: CodeObject) -> set[int]:
         if instr.opcode in (Opcode.SWITCH_INTEGER, Opcode.SWITCH_ENUM)
         and instr.src1 < len(code.jump_tables)
         for t in (*code.jump_tables[instr.src1][2], code.jump_tables[instr.src1][1])
+        if t >= 0
     }
     return {
         instr.src1 if instr.opcode in (Opcode.JUMP_IF_FALSE, Opcode.JUMP_IF_TRUE)
@@ -219,11 +220,12 @@ def annotate_instruction(instr: Instruction, code: CodeObject) -> str:
             msg = code.constants[src0]
             annotation = f"  ; Raise error: {format_constant(msg)}"
 
-    elif opcode == Opcode.SWITCH_INTEGER:
+    elif opcode in (Opcode.SWITCH_INTEGER, Opcode.SWITCH_ENUM):
         if instr.src1 < len(code.jump_tables):
             t_min, t_default, targets = code.jump_tables[instr.src1]
             hi = t_min + len(targets) - 1
-            annotation = f"  ; see jt{instr.src1}: {t_min}..{hi} -> arms, else @{t_default}"
+            otherwise = f"@{t_default}" if t_default >= 0 else "none (all variants covered)"
+            annotation = f"  ; see jt{instr.src1}: {t_min}..{hi} -> arms, else {otherwise}"
 
     elif opcode in (Opcode.CALL, Opcode.TAIL_CALL):
         annotation = _callee_annotation(instr, code)
@@ -296,8 +298,9 @@ def render_code_metadata(code: CodeObject, indent: str = "", color: bool = False
         for j, (t_min, t_default, targets) in enumerate(code.jump_tables):
             hi = t_min + len(targets) - 1
             jid = f"jt{j}"
+            default = f"@{t_default}" if t_default >= 0 else "none (exhaustive)"
             lines.append(
-                f"{indent}{cyan(f'{jid:>6}: min={t_min}  default=@{t_default}  span={t_min}..{hi}', color)}"
+                f"{indent}{cyan(f'{jid:>6}: min={t_min}  default={default}  span={t_min}..{hi}', color)}"
             )
             for slot, target in enumerate(targets):
                 value = t_min + slot

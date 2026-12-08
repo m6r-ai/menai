@@ -400,10 +400,19 @@ class MenaiCFGSwitchEnumTerm:
     whole range.  The scrutinee is guaranteed enum (an enum guard is inserted by
     MenaiCFGGuardInsertion when the type is not statically known), so no runtime
     type dispatch is needed.
+
+    `default_block` is the id of the block jumped to when the variant index falls
+    outside the table, or None when the arms cover every variant of the
+    scrutinee's enum type and no such index exists.  None is a statement about
+    the value, not a missing answer: it makes the edge impossible, so the block
+    holding the match's fall-through becomes unreachable and the reachability
+    passes delete it.  MenaiCFGEnumSwitchDispatch is the only writer, and it sets
+    None only for a chain over one enum type that covers that type's whole
+    variant set, reached through the type's identity test.
     """
     value: MenaiCFGValue
     targets: tuple[int, ...]
-    default_block: int
+    default_block: int | None
 
 
 @dataclass
@@ -687,7 +696,8 @@ def _fmt_term(term: MenaiCFGTerminator) -> str:
         arms = ", ".join(
             f"{i}: block{t}" for i, t in enumerate(term.targets)
         )
-        return f"switch-enum {term.value} [{arms}] default=block{term.default_block}"
+        default = "none" if term.default_block is None else f"block{term.default_block}"
+        return f"switch-enum {term.value} [{arms}] default={default}"
 
     if isinstance(term, MenaiCFGReturnTerm):
         return f"return {term.value}"
@@ -737,7 +747,9 @@ def successor_ids(term: MenaiCFGTerminator | None) -> list[int]:
 
     if isinstance(term, MenaiCFGSwitchEnumTerm):
         targets = list(term.targets)
-        targets.append(term.default_block)
+        if term.default_block is not None:
+            targets.append(term.default_block)
+
         return targets
 
     if isinstance(term, MenaiCFGSelfLoopTerm):
@@ -825,7 +837,9 @@ def remap_term(
 
     if isinstance(term, MenaiCFGSwitchEnumTerm):
         new_enum_targets = tuple(remap_block(t) for t in term.targets)
-        new_enum_default = remap_block(term.default_block)
+        new_enum_default = (
+            remap_block(term.default_block) if term.default_block is not None else None
+        )
         if new_enum_targets == term.targets and new_enum_default == term.default_block:
             return term
 

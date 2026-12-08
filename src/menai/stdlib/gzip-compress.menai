@@ -55,11 +55,14 @@
                     (list-first rest)))
 
                (deflate (:: deflate-lib compress)))
-           (bytes-concat
-             header
-             (deflate b (deflate-mode block-mode))
-             (bytes-append-u32-le
-               (bytes-append-u32-le (bytes-concat) (bytes-crc32 b))
-               (integer-bit-and (bytes-length b) #xffffffff)))))))
+           (if (and (enum? block-mode)
+                    (enum-is-instance? block-mode mode))
+               (bytes-concat
+                 header
+                 (deflate b (deflate-mode block-mode))
+                 (bytes-append-u32-le
+                   (bytes-append-u32-le (bytes-concat) (bytes-crc32 b))
+                   (integer-bit-and (bytes-length b) #xffffffff)))
+               (error "gzip-compress: mode must be a gzip mode"))))))
 
   (export compress mode))

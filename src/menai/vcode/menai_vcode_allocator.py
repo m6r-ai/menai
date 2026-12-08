@@ -92,6 +92,7 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeSwitchEnum,
     MenaiVCodeTailApply,
     MenaiVCodeTailCall,
+    switch_labels,
 )
 
 
@@ -664,10 +665,8 @@ def _block_graph(
                 successors[here].add(next_block)
 
         elif isinstance(instr, (MenaiVCodeSwitchInteger, MenaiVCodeSwitchEnum)):
-            for label in instr.labels:
+            for label in switch_labels(instr):
                 successors[here].add(_target(label))
-
-            successors[here].add(_target(instr.default_label))
 
     return block_of, successors
 

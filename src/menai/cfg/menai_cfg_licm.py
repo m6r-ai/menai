@@ -1327,7 +1327,9 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
 
         if isinstance(term, MenaiCFGSwitchEnumTerm):
             targets = list(term.targets)
-            targets.append(term.default_block)
+            if term.default_block is not None:
+                targets.append(term.default_block)
+
             return targets
 
         if isinstance(term, MenaiCFGSelfLoopTerm) and term.target is not None:

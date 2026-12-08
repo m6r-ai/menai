@@ -54,6 +54,8 @@ New features:
   that are read exactly once; the steps that walk the cycle and close it now
   transfer, and the save does too when its slot is dead.  4,629 copies across 35
   benchmark cases become transfers, with the instruction count unchanged.
+- Enum switch operations can now eliminate default branches if they are provably
+  unreachable.
 
 Bug fixes:
 

@@ -127,6 +127,7 @@ class VMErrorCode(IntEnum):
     USER_ERROR = -60
     ENUM_VARIANT_NOT_FOUND = -61
     INVALID_RANGES = -62
+    EXHAUSTIVE_SWITCH = -63
 
 
 class _MenaiVMRuntimeError(Exception):
@@ -266,6 +267,9 @@ _ERROR_TABLE: dict[VMErrorCode, _ErrorTableEntry] = {
     ),
     VMErrorCode.INVALID_RANGES: _eval_error_entry(
         "character set must be a non-empty even-length vector of ascending codepoint range pairs"
+    ),
+    VMErrorCode.EXHAUSTIVE_SWITCH: _eval_error_entry(
+        "switch index out of range in a switch compiled as exhaustive"
     ),
 }
 

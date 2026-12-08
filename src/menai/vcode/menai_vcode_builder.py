@@ -223,7 +223,8 @@ class MenaiVCodeBuilder:
 
             elif isinstance(term, MenaiCFGSwitchEnumTerm):
                 successors = list(term.targets)
-                successors.append(term.default_block)
+                if term.default_block is not None:
+                    successors.append(term.default_block)
 
             elif isinstance(term, MenaiCFGSelfLoopTerm) and term.param_vals is not None:
                 # A MenaiIRLoop back-edge carries its loop-carried updates
@@ -445,11 +446,13 @@ class MenaiVCodeBuilder:
 
             elif isinstance(term, MenaiCFGSwitchEnumTerm):
                 src_reg = self._reg(term.value)
-                default = labels[term.default_block]
+                enum_default = (
+                    labels[term.default_block] if term.default_block is not None else None
+                )
                 instrs.append(MenaiVCodeSwitchEnum(
                     src=src_reg,
                     labels=tuple(labels[t] for t in term.targets),
-                    default_label=default,
+                    default_label=enum_default,
                 ))
                 max_reg_id = max(max_reg_id, term.value.id)
 
@@ -726,7 +729,8 @@ class MenaiVCodeBuilder:
                 for t in term.targets:
                     dfs(t)
 
-                dfs(term.default_block)
+                if term.default_block is not None:
+                    dfs(term.default_block)
 
             elif isinstance(term, MenaiCFGSelfLoopTerm) and term.target is not None:
                 dfs(term.target)
@@ -901,7 +905,8 @@ class MenaiVCodeBuilder:
 
             elif isinstance(term, MenaiCFGSwitchEnumTerm):
                 stack.extend(term.targets)
-                stack.append(term.default_block)
+                if term.default_block is not None:
+                    stack.append(term.default_block)
 
             elif isinstance(term, MenaiCFGSelfLoopTerm) and term.target is not None:
                 if term.target in region:

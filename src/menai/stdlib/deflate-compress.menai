@@ -804,6 +804,9 @@
                 (if (list-null? rest)
                     (mode 'auto)
                     (list-first rest))))
-           (encode-block b block-mode)))))
+           (if (and (enum? block-mode)
+                    (enum-is-instance? block-mode mode))
+               (encode-block b block-mode)
+               (error "deflate-compress: mode must be a deflate mode"))))))
 
   (export compress mode))

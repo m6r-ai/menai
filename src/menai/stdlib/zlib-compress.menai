@@ -67,9 +67,12 @@
                     (list-first rest)))
 
                (deflate (:: deflate-lib compress)))
-           (bytes-concat
-             header
-             (deflate b (deflate-mode block-mode))
-             (bytes-append-u32-be (bytes-concat) (adler32 b)))))))
+           (if (and (enum? block-mode)
+                    (enum-is-instance? block-mode mode))
+               (bytes-concat
+                 header
+                 (deflate b (deflate-mode block-mode))
+                 (bytes-append-u32-be (bytes-concat) (adler32 b)))
+               (error "zlib-compress: mode must be a zlib mode"))))))
 
   (export compress mode))

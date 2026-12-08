@@ -4,6 +4,12 @@
       (t (import "menai-test"))
       (encode (:: base64-encode encode))
       (ev (:: base64-encode variant))
+
+      ; An enum type with the same variant names as base64-encode's variant, but a
+      ; distinct type.  Its variant indices collide with variant's, which is what
+      ; makes the match's type test load-bearing rather than the index alone.
+      (foreign-variant (enum (standard standard-unpadded url url-unpadded)))
+
       (assert-equal (:: t assert-equal))
       (expect-pass (:: t expect-pass))
       (expect-fail (:: t expect-fail))
@@ -130,6 +136,18 @@
        (lambda ()
          (encode 42)))
 
+      ; A second argument that is not a variant value is rejected.
+      (test-rejects-invalid-variant
+       (lambda ()
+         (encode (string->bytes "f") 42)))
+
+      ; A variant value of another enum type is rejected rather than selecting an
+      ; arm by its variant index: the match tests the scrutinee's type before its
+      ; variant, and a colliding index does not make a foreign value match.
+      (test-rejects-foreign-variant
+       (lambda ()
+         (encode (string->bytes "f") (foreign-variant 'standard))))
+
       (tests
        (list
          (list
@@ -169,6 +187,12 @@
            "errors"
            (list
              (expect-fail "rejects a string argument" test-rejects-string "expects a bytes value")
-             (expect-fail "rejects an integer argument" test-rejects-integer "expects a bytes value"))))))
+             (expect-fail "rejects an integer argument" test-rejects-integer "expects a bytes value")
+             (expect-fail "rejects an invalid variant argument"
+                          test-rejects-invalid-variant
+                          "variant must be a base64 variant")
+             (expect-fail "rejects a variant of another enum type"
+                          test-rejects-foreign-variant
+                          "variant must be a base64 variant"))))))
 
   (export tests))

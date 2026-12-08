@@ -5,6 +5,12 @@
       (t (import "menai-test"))
       (compress (:: deflate-mod compress))
       (mode (:: deflate-mod mode))
+
+      ; An enum type with the same variant names as deflate-compress's mode, but a
+      ; distinct type.  Its variant indices collide with mode's, which is what makes
+      ; the match's type test load-bearing rather than the index alone.
+      (foreign-mode (enum (auto stored fixed dynamic)))
+
       (decompress (:: decompress-mod decompress))
       (assert-equal (:: t assert-equal))
       (expect-pass (:: t expect-pass))
@@ -291,6 +297,18 @@
        (lambda ()
          (compress "not bytes")))
 
+      ; A second argument that is not a mode value is rejected.
+      (test-rejects-invalid-mode
+       (lambda ()
+         (compress (string->bytes "payload") 42)))
+
+      ; A mode value of another enum type is rejected rather than selecting an arm
+      ; by its variant index: the match tests the scrutinee's type before its
+      ; variant, and a colliding index does not make a foreign value match.
+      (test-rejects-foreign-mode
+       (lambda ()
+         (compress (string->bytes "payload") (foreign-mode 'auto))))
+
       (tests
        (list
          (list
@@ -333,6 +351,11 @@
 
          (list
            "errors"
-           (list (expect-fail "rejects non-bytes argument" test-rejects-non-bytes "expects a bytes value"))))))
+           (list
+             (expect-fail "rejects non-bytes argument" test-rejects-non-bytes "expects a bytes value")
+             (expect-fail "rejects an invalid mode argument" test-rejects-invalid-mode "mode must be a deflate mode")
+             (expect-fail "rejects a mode of another enum type"
+                          test-rejects-foreign-mode
+                          "mode must be a deflate mode"))))))
 
   (export tests))

@@ -97,9 +97,14 @@
       (encode
        (lambda (b . rest)
          (let ((v
-                (if (list-null? rest)
-                    (variant 'standard)
-                    (list-first rest)))
+                (let ((requested
+                       (if (list-null? rest)
+                           (variant 'standard)
+                           (list-first rest))))
+                  (if (and (enum? requested)
+                           (enum-is-instance? requested variant))
+                      requested
+                      (error "base64-encode: variant must be a base64 variant"))))
 
                (alphabet (alphabet-for v))
                (pad (padded? v))

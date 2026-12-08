@@ -425,10 +425,15 @@ class MenaiVCodeSwitchEnum:
     value, else to default_label.  Variant indices are dense (0..n-1) by
     construction, so there is no `min` and no absent-arm entries.  Lowered to
     SWITCH_ENUM with a jump-table index.
+
+    `default_label` is None when the arms cover every variant of the scrutinee's
+    enum type, so no index can leave the table and there is no default edge.  The
+    emitted table then carries a sentinel default target that the VM refuses to
+    jump to.
     """
     src: MenaiVCodeReg
     labels: tuple[str, ...]
-    default_label: str
+    default_label: str | None
 
 
 @dataclass
@@ -581,6 +586,24 @@ def _fmt_regs(regs: tuple[MenaiVCodeReg | MenaiVCodeOperand, ...]) -> str:
     comma-separated string.
     """
     return "[" + ", ".join(str(r) for r in regs) + "]"
+
+
+def switch_labels(instr: MenaiVCodeSwitchInteger | MenaiVCodeSwitchEnum) -> tuple[str, ...]:
+    """
+    Return every label a switch instruction can jump to.
+
+    An exhaustive enum switch contributes only its arm labels, because it has no
+    default edge.  The passes that walk labels for liveness, redirects and block
+    reachability all ask this rather than reading the fields, so the absence of a
+    default is stated once.
+    """
+    if isinstance(instr, MenaiVCodeSwitchEnum):
+        if instr.default_label is None:
+            return instr.labels
+
+        return (*instr.labels, instr.default_label)
+
+    return (*instr.labels, instr.default_label)
 
 
 def _fmt_instr(instr: MenaiVCodeInstr) -> str:
