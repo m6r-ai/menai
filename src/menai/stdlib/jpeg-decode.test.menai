@@ -20,9 +20,13 @@
 ; the expected grids for 4:2:2 and 4:4:0 are those steps.
 ;
 ; What remains uncovered is only what no input can reach: the unmatched arm of
-; `frame-type-name`'s match (the module's own gate admits only the markers that
-; match names), and the arm of `extend` inlined into `decode-ac-value` that returns
-; zero (the AC decoder never reads a zero-bit coefficient).
+; `frame-type-name`'s match, whose subject the module's own gate admits only for
+; the markers the match names, so no other marker ever arrives to take it.
+;
+; `decode-ac-value` also carries the arm of `extend` that answers zero for a
+; coefficient of size zero.  `decode-ac` rejects a zero-size symbol before it
+; reaches that function, so the arm cannot run there, while the copy in
+; `decode-block` runs whenever a DC difference is coded as size zero.
 
 (let ((jpeg (import "jpeg-decode"))
       (t (import "menai-test"))
@@ -3858,6 +3862,30 @@
          (string-hex->bytes "b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8")
          (string-hex->bytes "f9faffda0008010100003f003fcff9ff003ffebfffd9")))
 
+      ; A Huffman table definition with a single one-bit code, named by `selector`,
+      ; that decodes to `symbol`.
+      (one-code-table
+       (lambda (selector symbol)
+         (bytes-concat
+           (list->bytes (list selector 1))
+           (list->bytes (map-list (lambda (i) 0) (range 0 15)))
+           (list->bytes (list symbol)))))
+
+      ; A scan whose AC table gives symbol 0x10 — a run of one zero before a
+      ; coefficient of size zero — the one-bit code 0, so its AC data asks for a
+      ; coefficient that no magnitude can express.
+      (fixture-ac-zero-size
+       (bytes-concat
+         (string-hex->bytes "ffd8ffdb004300")
+         (list->bytes (map-list (lambda (i) 1) (range 0 64)))
+         (string-hex->bytes "ffc0000b080008000801011100")
+         (string-hex->bytes "ffc40026")
+         (one-code-table 0 #x00)
+         (one-code-table #x10 #x10)
+         (string-hex->bytes "ffda0008010100003f00")
+         (string-hex->bytes "00")
+         (string-hex->bytes "ffd9")))
+
       ; Sixteen one bits: longer than the longest AC code, so no entry matches.
       (fixture-no-huffman-match
        (bytes-concat
@@ -4067,6 +4095,11 @@
                (lambda ()
                  (decode fixture-ac-past-block))
                "AC coefficient runs past the end of its block")
+             (expect-fail
+               "an AC symbol whose size is zero and whose run is not sixteen"
+               (lambda ()
+                 (decode fixture-ac-zero-size))
+               "AC symbol with a zero size must run sixteen zeros")
              (expect-fail
                "a Huffman code that matches no entry"
                (lambda ()

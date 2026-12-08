@@ -12,12 +12,11 @@
 ; of zigzag order.  Between them the run-length coding, including ZRL, is specified.
 ; A colour outside 0..255 specifies the clamp at each end of each transform.
 ;
-; Three arms of the quantisation-table scaling cannot be reached, because `quality`
-; is a module constant of 95 and no input selects another: the IJG rule's
-; below-50 half does not apply, and at a scale factor of 10 every entry of the base
-; tables scales to a value inside 1..255, so neither clamp of `scale-table` fires.
-; They are kept because they are the rule the tables are derived by, which is what
-; a maintainer changing `quality` needs to read.
+; The quantisation tables are scaled by the IJG rule, whose two halves and two
+; clamps are all reached by varying the container's "quality": a quality below 50
+; takes the 5000/quality half, a low one drives entries below 1, and a quality of 1
+; drives them above 255.  The default, when the container names no quality, is the
+; 95 the round-trip tolerance is calibrated against.
 
 (let ((jpeg-decode (import "jpeg-decode"))
       (jpeg-encode (import "jpeg-encode"))
@@ -40,6 +39,11 @@
        (lambda (colour)
          (decode (encode (solid colour)))))
 
+      ; The image that one flat colour encodes at `quality` and decodes back to.
+      (round-trips-at
+       (lambda (quality colour)
+         (decode (encode (dict-with (solid colour) "quality" quality)))))
+
       ; Assert that two colours differ by at most `tolerance` in every channel.  It
       ; raises so that a leaf whose only assertion is a comparison fails when the
       ; comparison does not hold, which a returned #f would not do.
@@ -51,6 +55,18 @@
                (list-zip (vector->list actual) (vector->list expected)))
              #t
              (error "the colour is further from the expected one than the tolerance allows"))))
+
+      ; The sum of the channel differences between two colours, as a measure of how
+      ; far one is from the other.
+      (distance
+       (lambda (actual expected)
+         (fold-list
+           integer+
+           0
+           (map-list
+             (lambda (pair)
+               (integer-abs (integer- (list-nth pair 0) (list-nth pair 1))))
+             (list-zip (vector->list actual) (vector->list expected))))))
 
       ; Assert that every channel of the first pixel is within `tolerance` of the
       ; colour the image was built from.
@@ -234,6 +250,43 @@
                 (within 2 (pixel image 3 4) (vector 224 224 224))
                 (within 2 (pixel image 7 7) (vector 124 124 124))))))
 
+      ; The quality is an option of the encoding, so the container may carry one.
+      ; A finer table keeps more of the colour transform's output, so the same flat
+      ; block decodes closer to the colour it came from at quality 90 than at 10,
+      ; where the coarser table leaves a visible offset.
+      (test-low-quality-is-coarser
+       (lambda ()
+         (let ((given (vector 200 100 50))
+               (coarse (pixel (decode (encode (dict-with (solid (vector 200 100 50)) "quality" 10))) 0 0))
+               (fine (pixel (decode (encode (dict-with (solid (vector 200 100 50)) "quality" 90))) 0 0)))
+           (assert-equal
+             (list (integer<? 0 (distance coarse given)) (integer<? (distance fine given) (distance coarse given)))
+             (list #t #t)))))
+
+      ; A quality above 50 takes the other half of the IJG rule, and the finest one
+      ; keeps the image closer to the original than the default does.
+      (test-high-quality-is-finer
+       (lambda ()
+         (assert-colour 1 (round-trips-at 100 (vector 200 100 50)) (vector 200 100 50))))
+
+      ; A quality outside 1..100 is rejected rather than producing a table the
+      ; scaling rule does not define.
+      (test-rejects-quality-out-of-range
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "pixels" (vector (vector (vector 1 2 3)))
+                 "meta" (dict "format" "jpeg" "channels" 3)
+                 "quality" 0))))
+
+      (test-rejects-non-integer-quality
+       (lambda ()
+         (encode
+           (dict "header" (dict "width" 1 "height" 1)
+                 "pixels" (vector (vector (vector 1 2 3)))
+                 "meta" (dict "format" "jpeg" "channels" 3)
+                 "quality" "high"))))
+
       (tests
        (list
          (list
@@ -258,6 +311,13 @@
              (expect-pass "keeps a one-pixel checkerboard" test-detail)
              (expect-pass "keeps a two-dimensional checkerboard" test-chequered)
              (expect-pass "keeps the highest frequency" test-highest-frequency)))
+         (list
+           "quality"
+           (list
+             (expect-pass "a low quality quantises more coarsely" test-low-quality-is-coarser)
+             (expect-pass "the finest quality keeps the colour" test-high-quality-is-finer)
+             (expect-fail "a quality below one" test-rejects-quality-out-of-range "between 1 and 100")
+             (expect-fail "a quality that is not an integer" test-rejects-non-integer-quality "between 1 and 100")))
          (list
            "rejects"
            (list

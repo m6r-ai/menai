@@ -546,6 +546,9 @@
       ; Decode the AC coefficients of one block from zigzag position k, dequantising
       ; as they are read.
       ; Returns (dict "state" state "coefficients" coefficients).
+      ; A zero size nibble means the symbol carries no coefficient at all, so only
+      ; the run of sixteen zeros may have one; any other run with that size cannot
+      ; describe a coefficient and is rejected rather than silently writing a zero.
       (decode-ac
        (lambda (b state k coefficients quant ac-table)
          (if (integer>=? k 64)
@@ -554,19 +557,28 @@
                (let ((symbol (vector-nth symbol-result 3)))
                  (if (integer=? symbol 0)
                      (dict "state" (vector-slice symbol-result 0 3) "coefficients" coefficients)
-                     (if (and (integer=? (integer/ symbol 16) 15)
-                              (integer=? (integer% symbol 16) 0))
-                         (decode-ac b (vector-slice symbol-result 0 3) (integer+ k 16) coefficients quant ac-table)
-                         (if (integer>=? (integer+ k (integer/ symbol 16)) 64)
-                             (error "Malformed JPEG: AC coefficient runs past the end of its block")
-                             (decode-ac-value
-                               b
-                               (vector-slice symbol-result 0 3)
-                               (integer+ k (integer/ symbol 16))
-                               (integer% symbol 16)
-                               coefficients
-                               quant
-                               ac-table)))))))))
+                     (let ((run (integer/ symbol 16))
+                           (size (integer% symbol 16)))
+                       (if (integer=? size 0)
+                           (if (integer=? run 15)
+                               (decode-ac
+                                 b
+                                 (vector-slice symbol-result 0 3)
+                                 (integer+ k 16)
+                                 coefficients
+                                 quant
+                                 ac-table)
+                               (error "Malformed JPEG: AC symbol with a zero size must run sixteen zeros"))
+                           (if (integer>=? (integer+ k run) 64)
+                               (error "Malformed JPEG: AC coefficient runs past the end of its block")
+                               (decode-ac-value
+                                 b
+                                 (vector-slice symbol-result 0 3)
+                                 (integer+ k run)
+                                 size
+                                 coefficients
+                                 quant
+                                 ac-table))))))))))
 
       ; Decode one block from the scan data.
       ;

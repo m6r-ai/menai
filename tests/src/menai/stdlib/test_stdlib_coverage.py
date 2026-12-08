@@ -29,7 +29,7 @@ _MODULE_SUFFIX = ".menai"
 # Modules whose own suite exercises every function in full.  A module leaves
 # this set only when a test is removed or a path stops being taken.
 #
-# Eight modules are absent, each for an instruction no input can execute rather
+# Seven modules are absent, each for an instruction no input can execute rather
 # than for a missing test.  The suite that owns each case states it in its own
 # header; in summary:
 #
@@ -40,9 +40,8 @@ _MODULE_SUFFIX = ".menai"
 #   gif-encode        a duplicated loop exit the compiler emits for a loop
 #                     written as a self-recursive call
 #   jpeg-decode       the unmatched arm of `frame-type-name`'s match, and the
-#                     zero-bit arm of `extend` as inlined into `decode-ac-value`
-#   jpeg-encode       the below-50 half of the IJG scaling rule and both clamps
-#                     of `scale-table`, dead while `quality` is the constant 95
+#                     zero-size arm of `extend` as inlined into `decode-ac-value`,
+#                     which rejects a zero-size symbol before it can get there
 #   png-decode        a type test on a value the compiler cannot see is already
 #                     of that type, and the arm of `normalise-pixel`'s match for
 #                     a `colour-type` that is not an integer
@@ -56,11 +55,11 @@ _MODULE_SUFFIX = ".menai"
 _FULLY_COVERED = frozenset({
     "base64-decode", "base64-encode", "bmp-decode", "bmp-encode", "complex",
     "csv-encode", "deflate-decompress", "docx-decode", "docx-encode", "gif-decode",
-    "gzip-compress", "gzip-decompress", "html-decode", "html-encode", "json-decode",
-    "json-encode", "png-encode", "pptx-encode", "stats", "tar-create",
-    "tar-entries", "tar-extract", "xlsx-decode", "xlsx-encode", "xml-decode",
-    "xml-encode", "zip-create", "zip-entries", "zip-extract", "zlib-compress",
-    "zlib-decompress",
+    "gzip-compress", "gzip-decompress", "html-decode", "html-encode", "jpeg-encode",
+    "json-decode", "json-encode", "png-encode", "pptx-encode", "stats",
+    "tar-create", "tar-entries", "tar-extract", "xlsx-decode", "xlsx-encode",
+    "xml-decode", "xml-encode", "zip-create", "zip-entries", "zip-extract",
+    "zlib-compress", "zlib-decompress",
 })
 
 

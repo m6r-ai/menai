@@ -10,10 +10,12 @@
 ; are padded by repeating the last row and column.
 ;
 ; The quantisation and Huffman tables are the standard Annex K ones, the
-; quantisation tables scaled for quality 95 (the IJG scaling rule), which keeps the
-; re-encoding loss small enough for the round-trip suite to assert a tight
-; tolerance.  There is no quality input because the value shape has nowhere to
-; carry one.
+; quantisation tables scaled by the IJG rule for a quality that defaults to 95,
+; which keeps the re-encoding loss small enough for the round-trip suite to assert
+; a tight tolerance.  A caller that wants a different quality puts an integer
+; "quality" field on the container; it is an option of the encoding rather than of
+; the image, so `decode` neither reads nor writes it and the round trip stays a
+; value round trip at whatever quality the caller chose.
 ;
 ; JPEG is lossy, so unlike the other codec pairs in this library
 ; (decode (encode v)) is not exactly v: it is the same size, with the same channel
@@ -293,9 +295,10 @@
                99
                99))
 
-      ; The quality the quantisation tables are scaled for.  The round-trip suite
-      ; asserts a per-channel tolerance that depends on it, so raising this tightens
-      ; the tolerance and enlarges the file.
+      ; The quality the quantisation tables are scaled for when the container names
+      ; none.  The round-trip suite asserts a per-channel tolerance that depends on
+      ; it, so raising this tightens the tolerance and enlarges the file, and a
+      ; caller wanting another quality sets "quality" on the container.
       (quality 95)
 
       (dc-luminance-bits (vector 0 1 5 1 1 1 1 1 1 0 0 0 0 0 0 0))
@@ -726,6 +729,21 @@
          (if (integer<? q 50)
              (integer/ 5000 q)
              (integer- 200 (integer* 2 q)))))
+
+      ; The quality to encode at: the container's "quality" when it carries one, and
+      ; `quality` otherwise.  Anything but an integer in 1..100 is a caller error: a
+      ; zero would divide by it, a value above 100 would ask for a table below the
+      ; coarsest the scaling rule defines, and a non-integer names no quality at all.
+      (quality-for
+       (lambda (given)
+         (if (none? given)
+             quality
+             (if (if (integer? given)
+                     (and (integer>=? given 1)
+                          (integer<=? given 100))
+                     #f)
+                 given
+                 (error "jpeg-encode: \"quality\" must be an integer between 1 and 100")))))
 
       ; The canonical code and length of each symbol in a Huffman table, as a
       ; vector indexed by symbol holding (vector code length).
@@ -1255,7 +1273,7 @@
                (let ((width (dict-get header "width"))
                      (height (dict-get header "height"))
                      (pixels (dict-get container "pixels")))
-                 (let ((scale (scale-for quality)))
+                 (let ((scale (scale-for (quality-for (dict-get container "quality")))))
                    (let ((quant-luminance (scale-table quant-luminance-base scale))
                          (quant-chrominance (scale-table quant-chrominance-base scale)))
                      (let ((dc-luminance (huffman-codes dc-luminance-bits dc-luminance-values))
