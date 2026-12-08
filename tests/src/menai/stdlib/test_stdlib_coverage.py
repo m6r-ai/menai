@@ -33,23 +33,26 @@ _MODULE_SUFFIX = ".menai"
 # than for a missing test.  The suite that owns each case states it in its own
 # header; in summary:
 #
-#   csv-decode        the compiler's fallthrough after an exhaustive match
+#   csv-decode        the fallthrough after a match over an enum whose arms name
+#                     every variant; the tag it dispatches on cannot be anything
+#                     else, and the jump table itself is already default-free
 #   deflate-compress  arms of `align-writer` and `writer->bytes` at call sites
 #                     whose writer is byte-aligned by construction, and the
 #                     floor of four in `code-length-count`
 #   gif-encode        a duplicated loop exit the compiler emits for a loop
 #                     written as a self-recursive call
-#   jpeg-decode       the unmatched arm of `frame-type-name`'s match, and the
-#                     zero-size arm of `extend` as inlined into `decode-ac-value`,
-#                     which rejects a zero-size symbol before it can get there
+#   jpeg-decode       the default of an integer switch, which has no type to be
+#                     exhaustive over, and the zero-size arm of `extend` as
+#                     inlined into `decode-ac-value`, which rejects a zero-size
+#                     symbol before it can get there
 #   png-decode        a type test on a value the compiler cannot see is already
 #                     of that type, and the arm of `normalise-pixel`'s match for
 #                     a `colour-type` that is not an integer
 #   pptx-decode       `decode-part`'s arm for a part with no byte content, as
 #                     inlined into `decode-parts-under`, whose parts the filter
 #                     ahead of it has already restricted to bytes
-#   regexp            `scan`'s guard on its back edge, and `regexp-m`'s arm for a
-#                     node that is not a `regexp-op`
+#   regexp            `scan`'s guard on its back edge, and `regexp-m`'s `_` arm
+#                     for a node that is not a `regexp-op`
 #
 # Each follows from what the compiler can see, so none can be closed by a test.
 _FULLY_COVERED = frozenset({

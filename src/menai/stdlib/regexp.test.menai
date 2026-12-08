@@ -11,7 +11,10 @@
 ;     advance one character at a time past the end.
 ;   - `regexp-m`'s `Unknown instruction` arm.  Its subject is the node tree the
 ;     parser builds, so every node carries a `regexp-op` variant and the type
-;     guard ahead of the jump table never fails.
+;     guard ahead of the jump table never fails.  The arm itself is the module's
+;     own `_` case and is reachable in principle — a node that were some other
+;     enum would take it — so it is excluded by the parser's invariant rather
+;     than being dead bytecode.
 
 (let ((r (import "regexp"))
       (t (import "menai-test"))
