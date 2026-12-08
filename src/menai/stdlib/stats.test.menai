@@ -436,6 +436,10 @@
        (lambda ()
          (assert-equal (list 1.0 2.0) (list->floats (list 1 2)))))
 
+      (test-list->floats-from-floats
+       (lambda ()
+         (assert-equal (list 1.0 2.0 3.0) (list->floats (list 1.0 2.0 3.0)))))
+
       (test-vector->floats-rejects-non-number
        (lambda ()
          (vector->floats (vector "a"))))
@@ -458,6 +462,8 @@
       ; rather than the result being restated.
       (ints (vector 1 2 3 4))
       (floats (vector 1.0 2.0 3.0 4.0))
+      (ints-list (list 1 2 3 4))
+      (floats-list (list 1.0 2.0 3.0 4.0))
       (edges (vector 1.0 2.5 5.0))
 
       (test-vector-functions-accept-integers
@@ -517,6 +523,64 @@
              (vector-correlate floats (vector 2.0 4.0 6.0 8.0))
              (vector-covariance floats (vector 2.0 4.0 6.0 8.0))
              (vector-linear-fit floats (vector 2.0 4.0 6.0 8.0))))))
+
+      (test-list-functions-accept-integers
+       (lambda ()
+         (assert-equal
+           (list
+             (list-mean ints-list)
+             (list-median ints-list)
+             (list-median-sorted ints-list)
+             (list-mode ints-list)
+             (list-variance ints-list)
+             (list-variance-population ints-list)
+             (list-stdev ints-list)
+             (list-stdev-population ints-list)
+             (list-sum ints-list)
+             (list-mean-absolute-deviation ints-list)
+             (list-quantile ints-list 0.5)
+             (list-quantile-sorted ints-list 0.5)
+             (list-percentile ints-list 50.0)
+             (list-iqr ints-list)
+             (list-histogram ints-list 2)
+             (list-histogram-edges ints-list edges)
+             (list-frequency ints-list)
+             (list-z-scores ints-list)
+             (list-normalise ints-list)
+             (list-summary ints-list))
+           (list
+             (list-mean floats-list)
+             (list-median floats-list)
+             (list-median-sorted floats-list)
+             (list-mode floats-list)
+             (list-variance floats-list)
+             (list-variance-population floats-list)
+             (list-stdev floats-list)
+             (list-stdev-population floats-list)
+             (list-sum floats-list)
+             (list-mean-absolute-deviation floats-list)
+             (list-quantile floats-list 0.5)
+             (list-quantile-sorted floats-list 0.5)
+             (list-percentile floats-list 50.0)
+             (list-iqr floats-list)
+             (list-histogram floats-list 2)
+             (list-histogram-edges floats-list edges)
+             (list-frequency floats-list)
+             (list-z-scores floats-list)
+             (list-normalise floats-list)
+             (list-summary floats-list)))))
+
+      (test-list-functions-accept-integer-pairs
+       (lambda ()
+         (assert-equal
+           (list
+             (list-correlate ints-list (list 2 4 6 8))
+             (list-covariance ints-list (list 2 4 6 8))
+             (list-linear-fit ints-list (list 2 4 6 8)))
+           (list
+             (list-correlate floats-list (list 2.0 4.0 6.0 8.0))
+             (list-covariance floats-list (list 2.0 4.0 6.0 8.0))
+             (list-linear-fit floats-list (list 2.0 4.0 6.0 8.0))))))
 
       ; A sample too small or malformed for the statistic is reported as #none
       ; rather than raising.
@@ -729,6 +793,190 @@
        (lambda ()
          (vector-linear-fit (vector (float-log 0.0)) (vector 1.0))))
 
+      (test-list-mean-rejects-non-number
+       (lambda ()
+         (list-mean (list "a"))))
+
+      (test-list-mean-rejects-non-finite
+       (lambda ()
+         (list-mean (list (float-log 0.0)))))
+
+      (test-list-median-rejects-non-number
+       (lambda ()
+         (list-median (list "a"))))
+
+      (test-list-median-rejects-non-finite
+       (lambda ()
+         (list-median (list (float-log 0.0)))))
+
+      (test-list-median-sorted-rejects-non-number
+       (lambda ()
+         (list-median-sorted (list "a"))))
+
+      (test-list-median-sorted-rejects-non-finite
+       (lambda ()
+         (list-median-sorted (list (float-log 0.0)))))
+
+      (test-list-mode-rejects-non-number
+       (lambda ()
+         (list-mode (list "a"))))
+
+      (test-list-mode-rejects-non-finite
+       (lambda ()
+         (list-mode (list (float-log 0.0)))))
+
+      (test-list-variance-rejects-non-number
+       (lambda ()
+         (list-variance (list "a"))))
+
+      (test-list-variance-rejects-non-finite
+       (lambda ()
+         (list-variance (list (float-log 0.0)))))
+
+      (test-list-variance-population-rejects-non-number
+       (lambda ()
+         (list-variance-population (list "a"))))
+
+      (test-list-variance-population-rejects-non-finite
+       (lambda ()
+         (list-variance-population (list (float-log 0.0)))))
+
+      (test-list-stdev-rejects-non-number
+       (lambda ()
+         (list-stdev (list "a"))))
+
+      (test-list-stdev-rejects-non-finite
+       (lambda ()
+         (list-stdev (list (float-log 0.0)))))
+
+      (test-list-stdev-population-rejects-non-number
+       (lambda ()
+         (list-stdev-population (list "a"))))
+
+      (test-list-stdev-population-rejects-non-finite
+       (lambda ()
+         (list-stdev-population (list (float-log 0.0)))))
+
+      (test-list-sum-rejects-non-number
+       (lambda ()
+         (list-sum (list "a"))))
+
+      (test-list-sum-rejects-non-finite
+       (lambda ()
+         (list-sum (list (float-log 0.0)))))
+
+      (test-list-mean-absolute-deviation-rejects-non-number
+       (lambda ()
+         (list-mean-absolute-deviation (list "a"))))
+
+      (test-list-mean-absolute-deviation-rejects-non-finite
+       (lambda ()
+         (list-mean-absolute-deviation (list (float-log 0.0)))))
+
+      (test-list-quantile-rejects-non-number
+       (lambda ()
+         (list-quantile (list "a") 0.5)))
+
+      (test-list-quantile-rejects-non-finite
+       (lambda ()
+         (list-quantile (list (float-log 0.0)) 0.5)))
+
+      (test-list-quantile-sorted-rejects-non-number
+       (lambda ()
+         (list-quantile-sorted (list "a") 0.5)))
+
+      (test-list-quantile-sorted-rejects-non-finite
+       (lambda ()
+         (list-quantile-sorted (list (float-log 0.0)) 0.5)))
+
+      (test-list-percentile-rejects-non-number
+       (lambda ()
+         (list-percentile (list "a") 50.0)))
+
+      (test-list-percentile-rejects-non-finite
+       (lambda ()
+         (list-percentile (list (float-log 0.0)) 50.0)))
+
+      (test-list-iqr-rejects-non-number
+       (lambda ()
+         (list-iqr (list "a"))))
+
+      (test-list-iqr-rejects-non-finite
+       (lambda ()
+         (list-iqr (list (float-log 0.0)))))
+
+      (test-list-histogram-rejects-non-number
+       (lambda ()
+         (list-histogram (list "a") 2)))
+
+      (test-list-histogram-rejects-non-finite
+       (lambda ()
+         (list-histogram (list (float-log 0.0)) 2)))
+
+      (test-list-histogram-edges-rejects-non-number
+       (lambda ()
+         (list-histogram-edges (list "a") (vector 1.0 2.0))))
+
+      (test-list-histogram-edges-rejects-non-finite
+       (lambda ()
+         (list-histogram-edges (list (float-log 0.0)) (vector 1.0 2.0))))
+
+      (test-list-frequency-rejects-non-number
+       (lambda ()
+         (list-frequency (list "a"))))
+
+      (test-list-frequency-rejects-non-finite
+       (lambda ()
+         (list-frequency (list (float-log 0.0)))))
+
+      (test-list-z-scores-rejects-non-number
+       (lambda ()
+         (list-z-scores (list "a"))))
+
+      (test-list-z-scores-rejects-non-finite
+       (lambda ()
+         (list-z-scores (list (float-log 0.0)))))
+
+      (test-list-normalise-rejects-non-number
+       (lambda ()
+         (list-normalise (list "a"))))
+
+      (test-list-normalise-rejects-non-finite
+       (lambda ()
+         (list-normalise (list (float-log 0.0)))))
+
+      (test-list-summary-rejects-non-number
+       (lambda ()
+         (list-summary (list "a"))))
+
+      (test-list-summary-rejects-non-finite
+       (lambda ()
+         (list-summary (list (float-log 0.0)))))
+
+      (test-list-correlate-rejects-non-number
+       (lambda ()
+         (list-correlate (list "a") (list 1.0))))
+
+      (test-list-correlate-rejects-non-finite
+       (lambda ()
+         (list-correlate (list (float-log 0.0)) (list 1.0))))
+
+      (test-list-covariance-rejects-non-number
+       (lambda ()
+         (list-covariance (list "a") (list 1.0))))
+
+      (test-list-covariance-rejects-non-finite
+       (lambda ()
+         (list-covariance (list (float-log 0.0)) (list 1.0))))
+
+      (test-list-linear-fit-rejects-non-number
+       (lambda ()
+         (list-linear-fit (list "a") (list 1.0))))
+
+      (test-list-linear-fit-rejects-non-finite
+       (lambda ()
+         (list-linear-fit (list (float-log 0.0)) (list 1.0))))
+
       (tests
        (list
          (list
@@ -845,7 +1093,10 @@
            (list
              (expect-pass "every univariate function accepts an integer column" test-vector-functions-accept-integers)
              (expect-pass "every relationship function accepts integer columns"
-                          test-vector-functions-accept-integer-pairs)))
+                          test-vector-functions-accept-integer-pairs)
+             (expect-pass "every univariate function accepts an integer list" test-list-functions-accept-integers)
+             (expect-pass "every relationship function accepts integer lists"
+                          test-list-functions-accept-integer-pairs)))
          (list
            "argument validation"
            (list
@@ -966,6 +1217,112 @@
                           "must be a number")
              (expect-fail "vector-linear-fit rejects a non-finite value"
                           test-vector-linear-fit-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-mean rejects a non-number" test-list-mean-rejects-non-number "must be a number")
+             (expect-fail "list-mean rejects a non-finite value" test-list-mean-rejects-non-finite "must be finite")
+             (expect-fail "list-median rejects a non-number" test-list-median-rejects-non-number "must be a number")
+             (expect-fail "list-median rejects a non-finite value" test-list-median-rejects-non-finite "must be finite")
+             (expect-fail "list-median-sorted rejects a non-number"
+                          test-list-median-sorted-rejects-non-number
+                          "must be a number")
+             (expect-fail "list-median-sorted rejects a non-finite value"
+                          test-list-median-sorted-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-mode rejects a non-number" test-list-mode-rejects-non-number "must be a number")
+             (expect-fail "list-mode rejects a non-finite value" test-list-mode-rejects-non-finite "must be finite")
+             (expect-fail "list-variance rejects a non-number" test-list-variance-rejects-non-number "must be a number")
+             (expect-fail "list-variance rejects a non-finite value"
+                          test-list-variance-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-variance-population rejects a non-number"
+                          test-list-variance-population-rejects-non-number
+                          "must be a number")
+             (expect-fail "list-variance-population rejects a non-finite value"
+                          test-list-variance-population-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-stdev rejects a non-number" test-list-stdev-rejects-non-number "must be a number")
+             (expect-fail "list-stdev rejects a non-finite value" test-list-stdev-rejects-non-finite "must be finite")
+             (expect-fail "list-stdev-population rejects a non-number"
+                          test-list-stdev-population-rejects-non-number
+                          "must be a number")
+             (expect-fail "list-stdev-population rejects a non-finite value"
+                          test-list-stdev-population-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-sum rejects a non-number" test-list-sum-rejects-non-number "must be a number")
+             (expect-fail "list-sum rejects a non-finite value" test-list-sum-rejects-non-finite "must be finite")
+             (expect-fail "list-mean-absolute-deviation rejects a non-number"
+                          test-list-mean-absolute-deviation-rejects-non-number
+                          "must be a number")
+             (expect-fail "list-mean-absolute-deviation rejects a non-finite value"
+                          test-list-mean-absolute-deviation-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-quantile rejects a non-number" test-list-quantile-rejects-non-number "must be a number")
+             (expect-fail "list-quantile rejects a non-finite value"
+                          test-list-quantile-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-quantile-sorted rejects a non-number"
+                          test-list-quantile-sorted-rejects-non-number
+                          "must be a number")
+             (expect-fail "list-quantile-sorted rejects a non-finite value"
+                          test-list-quantile-sorted-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-percentile rejects a non-number"
+                          test-list-percentile-rejects-non-number
+                          "must be a number")
+             (expect-fail "list-percentile rejects a non-finite value"
+                          test-list-percentile-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-iqr rejects a non-number" test-list-iqr-rejects-non-number "must be a number")
+             (expect-fail "list-iqr rejects a non-finite value" test-list-iqr-rejects-non-finite "must be finite")
+             (expect-fail "list-histogram rejects a non-number"
+                          test-list-histogram-rejects-non-number
+                          "must be a number")
+             (expect-fail "list-histogram rejects a non-finite value"
+                          test-list-histogram-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-histogram-edges rejects a non-number"
+                          test-list-histogram-edges-rejects-non-number
+                          "must be a number")
+             (expect-fail "list-histogram-edges rejects a non-finite value"
+                          test-list-histogram-edges-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-frequency rejects a non-number"
+                          test-list-frequency-rejects-non-number
+                          "must be a number")
+             (expect-fail "list-frequency rejects a non-finite value"
+                          test-list-frequency-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-z-scores rejects a non-number" test-list-z-scores-rejects-non-number "must be a number")
+             (expect-fail "list-z-scores rejects a non-finite value"
+                          test-list-z-scores-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-normalise rejects a non-number"
+                          test-list-normalise-rejects-non-number
+                          "must be a number")
+             (expect-fail "list-normalise rejects a non-finite value"
+                          test-list-normalise-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-summary rejects a non-number" test-list-summary-rejects-non-number "must be a number")
+             (expect-fail "list-summary rejects a non-finite value"
+                          test-list-summary-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-correlate rejects a non-number"
+                          test-list-correlate-rejects-non-number
+                          "must be a number")
+             (expect-fail "list-correlate rejects a non-finite value"
+                          test-list-correlate-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-covariance rejects a non-number"
+                          test-list-covariance-rejects-non-number
+                          "must be a number")
+             (expect-fail "list-covariance rejects a non-finite value"
+                          test-list-covariance-rejects-non-finite
+                          "must be finite")
+             (expect-fail "list-linear-fit rejects a non-number"
+                          test-list-linear-fit-rejects-non-number
+                          "must be a number")
+             (expect-fail "list-linear-fit rejects a non-finite value"
+                          test-list-linear-fit-rejects-non-finite
                           "must be finite")))
          (list
            "converters"
@@ -973,6 +1330,7 @@
              (expect-pass "vector->floats converts integers" test-vector->floats-from-integers)
              (expect-pass "vector->floats leaves floats unchanged" test-vector->floats-from-floats)
              (expect-pass "list->floats converts integers" test-list->floats-from-integers)
+             (expect-pass "list->floats leaves floats unchanged" test-list->floats-from-floats)
              (expect-fail "vector->floats rejects a non-number"
                           test-vector->floats-rejects-non-number
                           "must be a number")

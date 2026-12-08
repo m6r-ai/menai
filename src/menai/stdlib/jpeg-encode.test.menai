@@ -11,6 +11,13 @@
 ; directions, and the highest-frequency fixture puts its only coefficient at the end
 ; of zigzag order.  Between them the run-length coding, including ZRL, is specified.
 ; A colour outside 0..255 specifies the clamp at each end of each transform.
+;
+; Three arms of the quantisation-table scaling cannot be reached, because `quality`
+; is a module constant of 95 and no input selects another: the IJG rule's
+; below-50 half does not apply, and at a scale factor of 10 every entry of the base
+; tables scales to a value inside 1..255, so neither clamp of `scale-table` fires.
+; They are kept because they are the rule the tables are derived by, which is what
+; a maintainer changing `quality` needs to read.
 
 (let ((jpeg-decode (import "jpeg-decode"))
       (jpeg-encode (import "jpeg-encode"))

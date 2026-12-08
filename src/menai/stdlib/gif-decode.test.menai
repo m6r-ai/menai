@@ -1,8 +1,10 @@
 ; Tests for gif-decode.menai
 
 (let ((gif (import "gif-decode"))
+      (gif-encode (import "gif-encode"))
       (t (import "menai-test"))
       (decode (:: gif decode))
+      (encode (:: gif-encode encode))
       (assert-equal (:: t assert-equal))
       (expect-pass (:: t expect-pass))
       (expect-fail (:: t expect-fail))
@@ -36,6 +38,36 @@
 
       ; A 2x1 file with no global colour table at all.
       (no-global-palette (string-hex->bytes "474946383961020001007000002c0000000002000100800909090808080202440a003b"))
+
+      ; A square grid of indices into a 256-entry table, wide enough for the LZW
+      ; dictionary to pass 1024 entries.  The code width then passes nine bits, and
+      ; a code of that width or more can start at a bit offset that carries it
+      ; across three bytes.
+      (large-side 48)
+
+      (large-palette
+       (list->vector
+         (map-list
+           (lambda (i)
+             (vector i i i))
+           (range 0 256))))
+
+      (large-grid
+       (list->vector
+         (map-list
+           (lambda (y)
+             (list->vector
+               (map-list
+                 (lambda (x)
+                   (integer% (integer+ (integer* x 7) (integer* y 13)) 251))
+                 (range 0 large-side))))
+           (range 0 large-side))))
+
+      ; A file value holding the large grid as its only frame.
+      (large-file
+       (dict "header" (dict "width" large-side "height" large-side)
+             "palette" large-palette
+             "frames" (vector (dict "width" large-side "height" large-side "pixels" large-grid))))
 
       ; The logical screen descriptor is reported field by field.
       (test-header
@@ -103,6 +135,11 @@
       (test-frame-count
        (lambda ()
          (assert-equal (vector-length (dict-get (decode animated) "frames")) 2)))
+
+      ; A grid large enough to widen the codes round-trips through the encoder.
+      (test-large-image-pixels
+       (lambda ()
+         (assert-equal (dict-get (vector-nth (dict-get (decode (encode large-file)) "frames") 0) "pixels") large-grid)))
 
       ; The first frame's graphic control fields are reported.
       (test-frame-control
@@ -320,6 +357,7 @@
            "animation"
            (list
              (expect-pass "every frame is reported" test-frame-count)
+             (expect-pass "a grid large enough to widen the codes round-trips" test-large-image-pixels)
              (expect-pass "a frame's delay, disposal and transparency are reported" test-frame-control)
              (expect-pass "a frame following one with no control extension reports defaults"
                           test-later-frame-without-control)

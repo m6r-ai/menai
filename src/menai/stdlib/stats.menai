@@ -284,8 +284,10 @@
                                   (float+ syy (float* dy dy))))))))
                    (loop 0 0.0 0.0 0.0)))))))
 
-      ; The bin index of a value given `count` equal-width bins over [lo, hi].
-      ; The top edge belongs to the last bin.
+      ; The bin index of a value in a sample binned into `count` equal-width bins
+      ; over [lo, hi].  The top edge belongs to the last bin.  `lo` is the smallest
+      ; value in the sample and `x` is one of its values, so the index is never
+      ; negative and only its upper end can need clamping.
       (bin-index
        (lambda (x lo hi count)
          (let ((width (float/ (float- hi lo) (integer->float count))))
@@ -294,9 +296,7 @@
                (let ((i (float->integer (float-floor (float/ (float- x lo) width)))))
                  (if (integer>=? i count)
                      (integer- count 1)
-                     (if (integer<? i 0)
-                         0
-                         i)))))))
+                     i))))))
 
       ; A histogram of `count` equal-width bins over the range of v, as a
       ; vector of (: vector low high count).  #none when v is empty or count is

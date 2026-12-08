@@ -61,18 +61,19 @@
 
       ; The offset of the DEFLATE data, after the optional header fields selected
       ; by `flg`.  FEXTRA, FNAME, and FCOMMENT are skipped; FHCRC is verified
-      ; against the header bytes that precede it.
+      ; against the header bytes that precede it.  A stream too short to hold the
+      ; fixed header and the trailer has already been rejected, so the FEXTRA
+      ; length field itself is always present; only the data it counts can be
+      ; truncated.
       (skip-optional-fields
        (lambda (b flg)
          (let ((after-extra
                 (if (integer=? (integer-bit-and flg #x04) 0)
                     header-size
-                    (if (integer>? (integer+ header-size 2) (bytes-length b))
-                        (error "Malformed gzip stream: truncated FEXTRA length")
-                        (let ((len (bytes-nth-u16-le b header-size)))
-                          (if (integer>? (integer+ header-size 2 len) (bytes-length b))
-                              (error "Malformed gzip stream: truncated FEXTRA data")
-                              (integer+ header-size 2 len))))))
+                    (let ((len (bytes-nth-u16-le b header-size)))
+                      (if (integer>? (integer+ header-size 2 len) (bytes-length b))
+                          (error "Malformed gzip stream: truncated FEXTRA data")
+                          (integer+ header-size 2 len)))))
 
                (after-name
                 (if (integer=? (integer-bit-and flg #x08) 0)

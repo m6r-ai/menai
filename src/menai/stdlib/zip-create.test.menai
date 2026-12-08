@@ -109,6 +109,48 @@
                (dict-get (list-first (dict-get r "entries")) "uncompressed-size"))
              (list 8 17)))))
 
+      ; A deflated entry is encoded as a stored, fixed-Huffman or dynamic-Huffman
+      ; block, whichever is smallest.  The contents are chosen so that each block
+      ; type is selected at least once and so that the coded stream ends at more
+      ; than one bit position, including exactly on a byte boundary, which is what
+      ; decides whether the coder pads a last partial byte.  Each recovers its
+      ; content exactly, and no entry is expanded beyond the stored form, which is
+      ; five bytes of header over the content.
+      (test-deflate-block-choice
+       (lambda ()
+         (let ((contents
+                (list
+                  (string->bytes "")
+                  (string->bytes "abc")
+                  (list->bytes (list 8 9 10))
+                  (string->bytes "hello hello hello")
+                  (list->bytes
+                    (map-list
+                      (lambda (i)
+                        (integer- 255 i))
+                      (range 0 64))))))
+           (let ((archive
+                  (create
+                    (dict "entries" (map-list
+                                      (lambda (i)
+                                        (dict "name" (string-concat "f" (integer->string i) ".bin")
+                                              "compression" 8
+                                              "content" (list-nth contents i)))
+                                      (range 0 5))))))
+             (let ((listed (dict-get (entries archive) "entries")))
+               (assert-equal
+                 (list
+                   (map-list
+                     (lambda (e)
+                       (dict-get e "content"))
+                     (dict-get (extract archive) "entries"))
+                   (all-list?
+                     (lambda (e)
+                       (integer<=? (dict-get e "compressed-size") (integer+ 5 (dict-get e "uncompressed-size"))))
+                     listed)
+                   (integer<? (dict-get (list-nth listed 3) "compressed-size") 17))
+                 (list contents #t #t)))))))
+
       ; A non-dict argument is rejected.
       (test-rejects-non-dict
        (lambda ()
@@ -138,7 +180,8 @@
              (expect-pass "uncompressed size is recomputed" test-uncompressed-size-recomputed)
              (expect-pass "compressed size is recomputed" test-compressed-size-recomputed)
              (expect-pass "a directory entry has no content" test-directory-entry)
-             (expect-pass "an entry may request deflate" test-deflate-compression)))
+             (expect-pass "an entry may request deflate" test-deflate-compression)
+             (expect-pass "every block type recovers its content" test-deflate-block-choice)))
 
          (list
            "meta"

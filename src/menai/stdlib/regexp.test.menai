@@ -1,4 +1,17 @@
 ; Tests for regexp.menai
+;
+; Two instructions of the module cannot be executed by any input, so the report
+; counts them as reachable while nothing enters them:
+;
+;   - `scan`'s `pos > length` guard on its back edge.  `scan` is only entered
+;     with a non-empty literal prefix, and a prefix found at offset `hit` of
+;     position `pos` ends at or before the end of the subject, so the next
+;     position tried is never past the end.  The guard at the loop head exits
+;     instead.  The same guard is live in `loop`, whose candidate position can
+;     advance one character at a time past the end.
+;   - `regexp-m`'s `Unknown instruction` arm.  Its subject is the node tree the
+;     parser builds, so every node carries a `regexp-op` variant and the type
+;     guard ahead of the jump table never fails.
 
 (let ((r (import "regexp"))
       (t (import "menai-test"))
@@ -190,6 +203,29 @@
        (lambda ()
          (assert-equal (search (compile "\\S+") "  abc") (list 2 5))))
 
+      ; A negated class whose ranges overlap coalesces them before complementing,
+      ; so a character inside either range is rejected.
+      (test-class-negated-overlapping-ranges
+       (lambda ()
+         (assert-equal (list (search? (compile "[^a-cb-d]") "b") (search? (compile "[^a-cb-d]") "e")) (list #f #t))))
+
+      ; A negated class excluding the first codepoint has no complement below it,
+      ; so the complement starts at the next codepoint and the negated NUL itself
+      ; matches nothing.
+      (test-class-negated-excluding-first-codepoint
+       (lambda ()
+         (assert-equal
+           (list
+             (search? (compile (string-concat "[^" (integer-codepoint->string 0) "]")) (integer-codepoint->string 0))
+             (search? (compile (string-concat "[^" (integer-codepoint->string 0) "]")) "a"))
+           (list #f #t))))
+
+      ; A negated class excluding the last codepoint complements to the whole
+      ; remaining range.
+      (test-class-negated-excluding-last-codepoint
+       (lambda ()
+         (assert-equal (search (compile (string-concat "[^" (integer-codepoint->string 1114111) "]")) "a") (list 0 1))))
+
       ; An escaped character is a literal, so "\\." matches a dot.
       (test-class-escaped-literal
        (lambda ()
@@ -294,6 +330,12 @@
       (test-quantifier-literal-brace
        (lambda ()
          (assert-equal (search (compile "a{b}") "xa{b}y") (list 1 5))))
+
+      ; A brace whose count runs to the end of the pattern is not a quantifier,
+      ; because no closing brace follows it.
+      (test-quantifier-unterminated-brace-count
+       (lambda ()
+         (assert-equal (search (compile "a{12") "xa{12") (list 1 5))))
 
       ; A star gives back characters so the rest of the pattern can match.
       (test-quantifier-star-backtracks
@@ -670,6 +712,9 @@
              (expect-pass "negated shorthand digit class" test-class-shorthand-non-digit)
              (expect-pass "negated shorthand word class" test-class-shorthand-non-word)
              (expect-pass "negated shorthand space class" test-class-shorthand-non-space)
+             (expect-pass "overlapping ranges in a negated class" test-class-negated-overlapping-ranges)
+             (expect-pass "a negated class excluding the first codepoint" test-class-negated-excluding-first-codepoint)
+             (expect-pass "a negated class excluding the last codepoint" test-class-negated-excluding-last-codepoint)
              (expect-pass "an escaped character is a literal" test-class-escaped-literal)
              (expect-pass "any character matches one character" test-class-any-character)))
 
@@ -694,6 +739,8 @@
              (expect-pass "zero-or-more repeat is a star" test-quantifier-zero-or-more)
              (expect-pass "zero-or-more repeat matches zero" test-quantifier-zero-or-more-zero)
              (expect-pass "a brace that is not a quantifier is literal" test-quantifier-literal-brace)
+             (expect-pass "a brace count running to the end of the pattern is literal"
+                          test-quantifier-unterminated-brace-count)
              (expect-pass "a star gives back characters" test-quantifier-star-backtracks)
              (expect-pass "a star gives back many characters" test-quantifier-star-backtracks-many)
              (expect-pass "a class star gives back characters" test-quantifier-class-star-backtracks)

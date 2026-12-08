@@ -29,26 +29,38 @@ _MODULE_SUFFIX = ".menai"
 # Modules whose own suite exercises every function in full.  A module leaves
 # this set only when a test is removed or a path stops being taken.
 #
-# `deflate-decompress`, `png-encode` and `zip-create` are absent because inlining
-# a capability module into its caller leaves the caller carrying an arm its own
-# suite cannot take: a dead defensive arm in `output-refresh-window`, and the
-# type-error arm of `compress` in both encoders, which no caller can reach
-# because each hands the compressor a value it has already checked.  `zip-create`
-# is also missing `write-bits`' zero-count arm and the arm of `encode-auto`'s
-# shortest comparison where the stored encoding wins.  None can be closed by a
-# test of the calling module.
+# Eight modules are absent, each for an instruction no input can execute rather
+# than for a missing test.  The suite that owns each case states it in its own
+# header; in summary:
 #
-# `pptx-decode` is absent for the same reason.  Inlining `decode-part` into
-# `decode-parts-under`'s loop leaves that function carrying the arm for a part
-# with no byte content, which it cannot take: `parts-under` filters to names whose
-# content is bytes before the loop sees them, and the two loops are separate once
-# inlined, so no fact connects the filter to the test.
+#   csv-decode        the compiler's fallthrough after an exhaustive match
+#   deflate-compress  arms of `align-writer` and `writer->bytes` at call sites
+#                     whose writer is byte-aligned by construction, and the
+#                     floor of four in `code-length-count`
+#   gif-encode        a duplicated loop exit the compiler emits for a loop
+#                     written as a self-recursive call
+#   jpeg-decode       the unmatched arm of `frame-type-name`'s match, and the
+#                     zero-bit arm of `extend` as inlined into `decode-ac-value`
+#   jpeg-encode       the below-50 half of the IJG scaling rule and both clamps
+#                     of `scale-table`, dead while `quality` is the constant 95
+#   png-decode        a type test on a value the compiler cannot see is already
+#                     of that type, and the arm of `normalise-pixel`'s match for
+#                     a `colour-type` that is not an integer
+#   pptx-decode       `decode-part`'s arm for a part with no byte content, as
+#                     inlined into `decode-parts-under`, whose parts the filter
+#                     ahead of it has already restricted to bytes
+#   regexp            `scan`'s guard on its back edge, and `regexp-m`'s arm for a
+#                     node that is not a `regexp-op`
+#
+# Each follows from what the compiler can see, so none can be closed by a test.
 _FULLY_COVERED = frozenset({
-    "bmp-decode", "bmp-encode", "complex", "csv-encode", "docx-decode", "docx-encode",
-    "gzip-compress", "html-decode", "html-encode", "json-encode", "json-decode",
-    "pptx-encode", "tar-create", "tar-entries", "tar-extract",
-    "xlsx-decode", "xlsx-encode", "xml-decode", "xml-encode", "zip-entries",
-    "zip-extract", "zlib-compress",
+    "base64-decode", "base64-encode", "bmp-decode", "bmp-encode", "complex",
+    "csv-encode", "deflate-decompress", "docx-decode", "docx-encode", "gif-decode",
+    "gzip-compress", "gzip-decompress", "html-decode", "html-encode", "json-decode",
+    "json-encode", "png-encode", "pptx-encode", "stats", "tar-create",
+    "tar-entries", "tar-extract", "xlsx-decode", "xlsx-encode", "xml-decode",
+    "xml-encode", "zip-create", "zip-entries", "zip-extract", "zlib-compress",
+    "zlib-decompress",
 })
 
 

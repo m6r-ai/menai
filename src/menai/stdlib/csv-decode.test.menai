@@ -1,4 +1,9 @@
 ; Tests for csv-decode.menai
+;
+; One instruction of the module cannot be executed: the raise the compiler places
+; after the `match` on the field dispatcher.  The dispatcher is an enum and every
+; variant has an arm, so the fallthrough that fires when no arm matches is
+; unreachable rather than a missing case.
 
 (let ((csv (import "csv-decode"))
       (t (import "menai-test"))
@@ -112,6 +117,12 @@
        (lambda ()
          (assert-equal (decode "\"a\"\"b\"") (vector (vector "a\"b")))))
 
+      ; A field with more than one doubled quote assembles a value from more than
+      ; two runs of the input.
+      (test-doubled-quote-twice
+       (lambda ()
+         (assert-equal (decode "\"a\"\"b\"\"c\"") (vector (vector "a\"b\"c")))))
+
       ; A field that is just a quote decodes correctly.
       (test-just-a-quote
        (lambda ()
@@ -220,6 +231,7 @@
              (expect-pass "quoted field with newline" test-quoted-with-newline)
              (expect-pass "quoted field with CRLF" test-quoted-with-crlf)
              (expect-pass "doubled quote is a literal quote" test-doubled-quote)
+             (expect-pass "a field with two doubled quotes" test-doubled-quote-twice)
              (expect-pass "field that is just a quote" test-just-a-quote)
              (expect-pass "empty quoted field" test-empty-quoted-field)
              (expect-pass "quoted and unquoted fields mixed" test-mixed-quoting)

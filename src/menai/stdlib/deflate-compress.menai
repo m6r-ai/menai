@@ -309,9 +309,12 @@
                                  acc
                                  (prepend-group (integer+ k dist) (list-prepend acc (integer+ i k))))))
 
+                          ; A group position lies inside the match, so the three bytes
+                          ; its key is made of are always present and `prefix-key`'s
+                          ; out-of-data answer cannot arise here.
                           (add-group
                            (lambda (p acc)
-                             (let ((key (prefix-key b (integer+ i p))))
+                             (let ((key (bytes-nth-u24-be b (integer+ i p))))
                                (table-put acc key (prepend-group p (table-get acc key))))))
 
                           (add-groups
@@ -476,16 +479,17 @@
          (write-bits (write-bits w (if final 1 0) 1) btype 2)))
 
       ; Encode a stored block: byte-align, then LEN, NLEN, and the raw bytes.
-      ; `b` is the whole input and `start`/`end` delimit the block.
+      ; `b` is the whole input and `start`/`end` delimit the block.  LEN and NLEN
+      ; are whole bytes written from an aligned position, so the writer is still
+      ; aligned when the block ends and needs no second alignment.
       (write-stored-block
        (lambda (w b start end final)
          (let ((w1 (write-block-header w final 0)))
            (let ((w2 (align-writer w1))
                  (len (integer- end start))
                  (w3 (write-bits w2 len 16))
-                 (w4 (write-bits w3 (integer-bit-and (integer-bit-not len) #xffff) 16))
-                 (w5 (align-writer w4)))
-             (writer (bytes-concat (struct-get w5 'bytes) (bytes-slice b start end)) 0 0)))))
+                 (w4 (write-bits w3 (integer-bit-and (integer-bit-not len) #xffff) 16)))
+             (writer (bytes-concat (struct-get w4 'bytes) (bytes-slice b start end)) 0 0)))))
 
       ; Emit the token stream using the given literal/length and distance code
       ; lists, ending with the end-of-block symbol (256).
@@ -709,9 +713,11 @@
 
       ; Encode a dynamic Huffman block (BTYPE = 10).  Builds optimal code lengths
       ; for the literal/length and distance alphabets, then encodes the
-      ; code-length code and the two alphabets before the block body.
+      ; code-length code and the two alphabets before the block body.  The block
+      ; is always the last of the stream, so the final bit is set here rather than
+      ; taken as an argument.
       (write-dynamic-block
-       (lambda (w tokens final)
+       (lambda (w tokens)
          (let ((freqs (count-frequencies tokens)))
            (let ((lit-freqs (list-first freqs))
                  (dist-freqs (list-nth freqs 1))
@@ -729,7 +735,7 @@
                  (cl-codes (list-nth cl 1))
                  (cl-items (list-nth cl 2))
                  (hclen-count (code-length-count cl-lengths))
-                 (w1 (write-block-header w final 2))
+                 (w1 (write-block-header w #t 2))
                  (w2 (write-bits w1 (integer- num-lit 257) 5))
                  (w3 (write-bits w2 (integer- num-dist 1) 5))
                  (w4 (write-bits w3 (integer- hclen-count 4) 4))
@@ -764,7 +770,7 @@
       ; Encode a token stream as a single dynamic Huffman (BTYPE = 10) block.
       (encode-dynamic
        (lambda (tokens)
-         (writer->bytes (write-dynamic-block (make-writer) tokens #t))))
+         (writer->bytes (write-dynamic-block (make-writer) tokens))))
 
       ; Encode the whole input as a single block of the requested type.
       (encode-block

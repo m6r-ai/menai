@@ -1,4 +1,13 @@
 ; Tests for png-decode.menai
+;
+; Three instructions of the module cannot be executed.  Both are arms of a test on
+; a value the compiler cannot see is already of one type, so they remain in the
+; bytecode after the branch around them has been specialised:
+;
+;   - the `(string? type)` test in `decode` around the `bytes->string` call that
+;     produced `type`;
+;   - the arm of `normalise-pixel`'s match that a `colour-type` which is not an
+;     integer would take, where the header has already been read as an integer.
 
 (let ((png-mod (import "png-decode"))
       (t (import "menai-test"))

@@ -1,4 +1,21 @@
 ; Tests for deflate-compress.menai
+;
+; Four arms of the module cannot be reached from any input.  They are arms of
+; helpers inlined at a call site whose writer is byte-aligned by construction,
+; and one arm of a loop bounded by the format itself, so the report counts them
+; as reachable while no execution can enter them:
+;
+;   - `align-writer`'s already-aligned arm inside `write-stored-block`.  The
+;     three-bit block header always leaves three bits pending, so the writer
+;     there is never aligned.
+;   - the padding arm of `writer->bytes` inside `encode-stored` and inside its
+;     loop.  A stored block ends on a byte boundary, and the header, LEN, NLEN
+;     and data of one are all whole bytes from that point, so the writer a
+;     stored stream ends with is already aligned.
+;   - the `4` floor of `code-length-count`.  A code length in 1..15 is always
+;     transmitted as a literal at its first occurrence, so the code-length code
+;     always holds a symbol that lies past the fourth entry of the special
+;     order and HCLEN is never smaller than 1.
 
 (let ((deflate-mod (import "deflate-compress"))
       (decompress-mod (import "deflate-decompress"))

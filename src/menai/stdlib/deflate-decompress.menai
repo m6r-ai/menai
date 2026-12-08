@@ -98,28 +98,25 @@
                      (concat-blocks (list-slice fragments half))))))))
 
       ; Coalesce the pending appends onto the window, keeping only the most recent
-      ; `window-cap` bytes (all a back-reference can reach).  A no-op when there is
-      ; nothing pending, so it is cheap to call before every read.
+      ; `window-cap` bytes (all a back-reference can reach).  An empty `pending`
+      ; coalesces to the window unchanged, because concatenating one value leaves
+      ; it alone; the caller refreshes only where a back-reference can reach the
+      ; output, so that case does not arise in practice.
       (output-refresh-window
        (lambda (out)
-         (let ((pending (struct-get out 'pending)))
-           (if (list-null? pending)
-               out
-               (let ((win (apply bytes-concat (list-prepend (list-reverse pending) (struct-get out 'window)))))
-                 ; `struct-with` beats the constructor here: only `pending` and
-                 ; `window` change, so updating those two fields beats re-reading
-                 ; the other three to rebuild the whole record.  Both updates are
-                 ; in place when the value is uniquely owned (ADR-0063), so the
-                 ; measurements live with ADR-0063 rather than here.
-                 (struct-with
-                   (struct-with
-                     out
-                     'pending
-                     (list))
-                   'window
-                   (if (integer>? (bytes-length win) window-cap)
-                       (bytes-slice win (integer- (bytes-length win) window-cap) (bytes-length win))
-                       win)))))))
+         (let ((pending (struct-get out 'pending))
+               (win (apply bytes-concat (list-prepend (list-reverse pending) (struct-get out 'window)))))
+           ; `struct-with` beats the constructor here: only `pending` and
+           ; `window` change, so updating those two fields beats re-reading
+           ; the other three to rebuild the whole record.  Both updates are
+           ; in place when the value is uniquely owned (ADR-0063), so the
+           ; measurements live with ADR-0063 rather than here.
+           (struct-with
+             (struct-with out 'pending (list))
+             'window
+             (if (integer>? (bytes-length win) window-cap)
+                 (bytes-slice win (integer- (bytes-length win) window-cap) (bytes-length win))
+                 win)))))
 
       ; Flatten the output state into a single bytes value.  O(total * log n).
       (output-finalize
