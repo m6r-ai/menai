@@ -278,10 +278,12 @@ references in every block of the function, so while the dead arm is still in the
 chain it reads looks live, survives in a reachable block, and is emitted and executed for
 nothing.  Removing a capture has the same consequence for the value that filled it.
 
+`clean_up_after_branch_rewrite` performs that sequence, and the block bypass the sweep then
+makes possible, in the order the three require; a pass that rewrites a branch calls it rather
+than repeating the three calls, so the order is stated once.
+
 Do not leave either to a pass later in the list.  The passes that own these transformations
 run early, so "a later pass will clean it up" means "it will not be cleaned up".
-`remove_unreachable_blocks` and `prune_dead_definitions` exist to be called by the pass that
-created the shape.
 
 Removing a block also removes the phi entries that name it.  A join is reachable in its own
 right, so it outlives an arm the rewrite disconnected, and its phi still pairs a value with a
@@ -303,6 +305,12 @@ rewritten away" ([ADR-0071](../../docs/adr/0071-phi-chain-collapse-must-bypass-i
 applied to the block a terminator names, not only to the values it names.  Loop-invariant
 code motion must not leave its loop-entry block empty in the first place; removing the
 resulting block afterwards is not equivalent.
+
+`bypass_empty_blocks` is the exception that proves the rule: it declines any block a
+`MenaiCFGSelfLoopTerm` targets, so it is the one form of block bypass that is safe wherever it
+runs.  That guard is the precondition for `clean_up_after_branch_rewrite` being callable from
+a pass at any position; a bypass that does not make the same check is not interchangeable
+with it.
 
 ### Hoisting must not introduce a raise on a path that did not have one
 

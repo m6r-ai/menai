@@ -19,10 +19,8 @@ this pass folds.  The transformation is a pure optimisation: it removes a
 branch that could only have gone one way, and a branch has no other effect.
 
 The arm the branch could not have taken becomes unreachable, so the pass
-removes those blocks before sweeping the definitions the removed branch left
-unread.  Sweeping first would keep them: the reference counts it works from
-include every block, so a value read only by the dead arm would look live and
-survive into the emitted code.
+hands the function to clean_up_after_branch_rewrite, which removes the
+disconnected blocks and then sweeps the definitions they left unread.
 """
 
 from dataclasses import replace
@@ -40,9 +38,7 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
-    bypass_empty_blocks,
-    prune_dead_definitions,
-    remove_unreachable_blocks,
+    clean_up_after_branch_rewrite,
 )
 
 
@@ -86,13 +82,7 @@ class MenaiCFGBranchFactProp(MenaiCFGPerFunctionPass):
                 break
 
             func = replace(func, blocks=tuple(new_blocks))
-            func, _ = remove_unreachable_blocks(func)
-            func, _ = prune_dead_definitions(func)
-
-            # Sweeping can empty the block that held the folded test.  Bypass
-            # it here: the pass that owns block bypassing runs earlier in the
-            # list, so a block emptied now would reach the VCode builder.
-            func, _ = bypass_empty_blocks(func)
+            func = clean_up_after_branch_rewrite(func)
             changed_overall = True
 
         return func, changed_overall

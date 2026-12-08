@@ -7,11 +7,9 @@ proven, the predicate's result is known without a runtime check, and the branch
 it feeds can be re-wired to the taken target.  The predicate instruction is
 then dead (unless its result is used elsewhere) and is removed, and any
 instruction that only fed the predicate is now dead too.  Re-wiring the branch
-also makes the untaken arm unreachable, so the pass removes the blocks it
-disconnected before sweeping the operand chain: the reference counts
-prune_dead_definitions works from include every block, so a definition read
-only by the dead arm would otherwise look live and stay in the emitted code.
-The fold therefore leaves no orphaned instructions and no dead blocks behind.
+also makes the untaken arm unreachable, so the pass hands the result to
+clean_up_after_branch_rewrite and the fold therefore leaves no orphaned
+instructions and no dead blocks behind.
 
 This pass consumes the per-value type facts computed by
 MenaiCFGInterprocTypeAnalysis (stored on MenaiCFGFunction.type_facts) and runs
@@ -57,10 +55,8 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
-    bypass_empty_blocks,
-    prune_dead_definitions,
+    clean_up_after_branch_rewrite,
     replace_block,
-    remove_unreachable_blocks,
 )
 from menai.cfg.menai_cfg_type_fact import TypeFact
 
@@ -129,18 +125,7 @@ class MenaiCFGPredicateFold(MenaiCFGPerFunctionPass):
             changed = True
 
         if changed:
-            # Re-wiring the branch disconnects the untaken arm, so its blocks go
-            # first: they still reference the values that fed the arm, and the
-            # sweeper counts references in every block.  Then the folded
-            # predicate's operand chain, which the branch no longer reads, is
-            # dead and is swept.
-            func, _ = remove_unreachable_blocks(func)
-            func, _ = prune_dead_definitions(func)
-
-            # Sweeping can empty the block that held the folded predicate.
-            # Bypass it here: the pass that owns block bypassing runs earlier in
-            # the list, so a block emptied now would reach the VCode builder.
-            func, _ = bypass_empty_blocks(func)
+            func = clean_up_after_branch_rewrite(func)
 
         return func, changed
 

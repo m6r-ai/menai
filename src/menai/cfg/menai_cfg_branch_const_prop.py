@@ -71,10 +71,10 @@ incoming entry and then itself becomes a candidate).
 
 This pass is designed to run after MenaiCFGCollapsePhiChains (which flattens
 nested phi chains, producing the wide flat phis that are most amenable to
-this optimisation) and before MenaiCFGSimplifyBlocks.  The pass removes the
-blocks its rewrites make unreachable, and prunes the definitions they leave
-unread, before returning; the empty predecessor blocks its rewiring leaves
-are SimplifyBlocks' input.
+this optimisation) and before MenaiCFGSimplifyBlocks.  Each round hands the
+rewritten function to clean_up_after_branch_rewrite, so the blocks the rewrite
+disconnects and the definitions it orphans are gone before the next round
+reads the function.
 
 Example — branch case, the (or p1 (or p2 (or p3 p4))) pattern:
 
@@ -146,9 +146,7 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
-    bypass_empty_blocks,
-    prune_dead_definitions,
-    remove_unreachable_blocks,
+    clean_up_after_branch_rewrite,
 )
 from menai.menai_value import (
     MenaiBoolean,
@@ -215,18 +213,7 @@ class MenaiCFGBranchConstProp(MenaiCFGPerFunctionPass):
             if not round_changed:
                 break
 
-            # Rewiring an arm can leave the join block and the arm's old
-            # predecessors unreachable, and the constants the arm consumed
-            # unused.  Clean both up before the next round so later passes do
-            # not walk dead blocks or count their references.
-            func, _ = remove_unreachable_blocks(func)
-            func, _ = prune_dead_definitions(func)
-
-            # The sweep can also strand a block that held nothing but the test
-            # and its branch, which is this pass's own rewrite emptying it.
-            # Bypass it now rather than leave it to MenaiCFGSimplifyBlocks, which
-            # runs next only by the order of the pass list.
-            func, _ = bypass_empty_blocks(func)
+            func = clean_up_after_branch_rewrite(func)
             changed_overall = True
 
         return func, changed_overall

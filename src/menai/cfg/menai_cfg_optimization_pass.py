@@ -687,11 +687,8 @@ def prune_dead_definitions(
     removal are seen by the next; the loop terminates because each round either
     removes at least one instruction or stops.
 
-    The counts cover every block, including one no path reaches.  A caller that
-    has just disconnected blocks must therefore call `remove_unreachable_blocks`
-    first: a value read only by a block that is still in the list counts as
-    live, so the sweep keeps it in a reachable block, where it is emitted and
-    executed for nothing.
+    The counts cover every block, including one no path reaches, so a block the
+    caller has just disconnected still keeps the values it reads alive.
     """
     changed_overall = False
     back_edge_destinations = _back_edge_destination_ids(func)
@@ -728,6 +725,46 @@ def prune_dead_definitions(
         changed_overall = True
 
     return func, changed_overall
+
+
+def clean_up_after_branch_rewrite(func: MenaiCFGFunction) -> MenaiCFGFunction:
+    """
+    Remove the blocks a branch rewrite disconnected, then sweep what it orphaned.
+
+    A pass that makes a branch unconditional leaves the arm it did not take with
+    no predecessor, and the definitions only that arm read unreferenced.  This
+    performs the cleanups such a pass owes, in the order they are required, and
+    the block bypass the sweep then makes possible.
+
+    The order is load-bearing.  `remove_unreachable_blocks` runs first because
+    `prune_dead_definitions` counts references in every block of the function: a
+    value read only by a disconnected block looks live while that block is still
+    in the list, so the sweep keeps the chain in a reachable block, where the
+    bytecode emits and executes it for nothing.  Removing a block also drops the
+    phi entries that name it, so the references such an entry held stop counting
+    before the sweep reads them.
+
+    `bypass_empty_blocks` runs last because the sweep is what empties the block
+    that held the folded test.  The pass that owns block bypassing runs early in
+    the list, so no later pass is guaranteed to bypass a block emptied here: it
+    would reach the VCode builder as a jump that costs an instruction.
+
+    Do not leave any of the three to a later pass.  The passes that own these
+    transformations run early, so "a later pass will clean it up" means "it will
+    not be cleaned up".
+
+    Args:
+        func: The function whose branch rewrite has just disconnected an edge.
+
+    Returns:
+        The cleaned-up function.  A caller reports the change its own rewrite
+        made; this performs no rewrite of its own and is not a way to detect one.
+    """
+    func, _ = remove_unreachable_blocks(func)
+    func, _ = prune_dead_definitions(func)
+    func, _ = bypass_empty_blocks(func)
+
+    return func
 
 
 def compute_dominators_in_subgraph(

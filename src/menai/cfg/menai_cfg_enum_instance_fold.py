@@ -63,14 +63,10 @@ Both condition shapes the analysis recognises are handled:
     the true edge only the enum-is-instance? branch can have been taken, so the
     test is known #t there too.
 
-The false edge of a folded branch becomes unreachable.  The pass removes the
-blocks the entry can no longer reach before it prunes instructions, so a value
-or capture read only by the dead arm does not stay live.  This cleanup is done
-here rather than left to MenaiCFGSimplifyBlocks: that pass runs earlier in the
-pipeline and is not re-run, and it does not remove arbitrary unreachable
-blocks.  The test instruction and any instruction that only fed it are dead
-once the branch is re-wired; prune_dead_definitions sweeps them so the fold
-leaves no orphaned instructions behind.
+The false edge of a folded branch becomes unreachable.  The pass hands the
+function to clean_up_after_branch_rewrite, which removes the blocks the entry
+can no longer reach and sweeps the test instruction and anything that only fed
+it, so the fold leaves no orphaned instructions or dead blocks behind.
 """
 
 from dataclasses import replace
@@ -88,9 +84,7 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
-    bypass_empty_blocks,
-    prune_dead_definitions,
-    remove_unreachable_blocks,
+    clean_up_after_branch_rewrite,
 )
 from menai.cfg.menai_cfg_type_fact import TypeFact, join
 
@@ -159,22 +153,7 @@ class MenaiCFGEnumInstanceFold(MenaiCFGPerFunctionPass):
 
         func = replace(func, blocks=tuple(new_blocks))
 
-        # The untaken arm is now unreachable.  Remove it before pruning
-        # definitions: the reference counts include dead blocks, so a value
-        # read only by the dead arm would otherwise stay live.
-        func, _ = remove_unreachable_blocks(func)
-
-        # The folded test's result is no longer read by the branch, and the
-        # instructions that only fed the test are now dead too.  Sweep them so
-        # the fold does not leave an orphaned operand chain for the bytecode to
-        # carry.
-        func, _ = prune_dead_definitions(func)
-
-        # Sweeping can empty the block the folded test lived in.  Bypass it
-        # here: the pass that owns block bypassing runs earlier in the list, so
-        # a block emptied now would reach the VCode builder.
-        func, _ = bypass_empty_blocks(func)
-
+        func = clean_up_after_branch_rewrite(func)
         return func, True
 
     def _block_local_facts(

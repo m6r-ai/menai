@@ -44,14 +44,10 @@ replaces the terminator without adding a path, it cannot make an arm reachable
 that was not.  It would only be unsafe to hoist the switch above its type test, or
 to fold a switch reached without one.
 
-The unselected arms become unreachable.  The pass removes those blocks and then
-sweeps the definitions the removed switch left unread: the enum construction,
-and anything that only fed it, is dead once the switch is gone.  The order
-matters, and it is the reverse of the obvious one.  Each arm reads the scrutinee
-(a match arm destructures it), so while the dead arms are still in the block
-list the construction looks referenced and stays in a reachable block, where it
-is emitted and allocated once per call.  Removing the disconnected blocks first
-is what makes the sweep see it.
+The unselected arms become unreachable.  The pass hands the function to
+clean_up_after_branch_rewrite, which removes those blocks and then sweeps the
+definitions the removed switch left unread: the enum construction, and anything
+that only fed it, is dead once the switch is gone.
 
 Position in the pipeline
 ------------------------
@@ -90,9 +86,7 @@ from menai.cfg.menai_cfg import (
 from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
-    bypass_empty_blocks,
-    prune_dead_definitions,
-    remove_unreachable_blocks,
+    clean_up_after_branch_rewrite,
 )
 
 
@@ -132,18 +126,7 @@ class MenaiCFGEnumSwitchFold(MenaiCFGPerFunctionPass):
 
         func = replace(func, blocks=tuple(new_blocks))
 
-        # The unselected arms still reference the scrutinee, so the blocks the
-        # fold disconnected go before the sweep: otherwise the reference counts
-        # keep the construction alive in a reachable block, where the bytecode
-        # emits and allocates it once per call.
-        func, _ = remove_unreachable_blocks(func)
-        func, _ = prune_dead_definitions(func)
-
-        # Removing the unselected arms can leave a join that held only the
-        # switch's merge a pure indirection.  This is the last CFG pass, so
-        # nothing after it would bypass such a block: do it here.
-        func, _ = bypass_empty_blocks(func)
-
+        func = clean_up_after_branch_rewrite(func)
         return func, True
 
 
