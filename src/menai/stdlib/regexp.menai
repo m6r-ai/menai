@@ -421,7 +421,7 @@
                                (try (list-rest states))
                                r))))))
               (try (list-reverse (consume pos caps (list (list pos caps)))))))
-           (_ (error "Unknown instruction")))))
+           (_ (error "regexp: malformed compiled value: node must be a regexp node")))))
 
       ; regexp-match-from returns (list <end> <captures>) for a match of `node`
       ; anchored at `start`, or #none.  The capture vector is initialised to one

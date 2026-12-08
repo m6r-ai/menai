@@ -1,7 +1,7 @@
 ; Tests for regexp.menai
 ;
-; Two instructions of the module cannot be executed by any input, so the report
-; counts them as reachable while nothing enters them:
+; One instruction of the module cannot be executed by any input, so the report
+; counts it as reachable while nothing enters it:
 ;
 ;   - `scan`'s `pos > length` guard on its back edge.  `scan` is only entered
 ;     with a non-empty literal prefix, and a prefix found at offset `hit` of
@@ -9,12 +9,10 @@
 ;     position tried is never past the end.  The guard at the loop head exits
 ;     instead.  The same guard is live in `loop`, whose candidate position can
 ;     advance one character at a time past the end.
-;   - `regexp-m`'s `Unknown instruction` arm.  Its subject is the node tree the
-;     parser builds, so every node carries a `regexp-op` variant and the type
-;     guard ahead of the jump table never fails.  The arm itself is the module's
-;     own `_` case and is reachable in principle — a node that were some other
-;     enum would take it — so it is excluded by the parser's invariant rather
-;     than being dead bytecode.
+;
+; `regexp-m`'s `malformed compiled value` arm is *not* in that class: the module
+; exports its compiled-regexp type, so a caller can construct a value whose node
+; the parser would never build, and the arm reports it.  One leaf covers that.
 
 (let ((r (import "regexp"))
       (t (import "menai-test"))
@@ -27,6 +25,7 @@
       (split (:: r split))
       (replace (:: r replace))
       (regexp? (:: r regexp?))
+      (make-regexp (:: r regexp))
       (assert-equal (:: t assert-equal))
       (expect-pass (:: t expect-pass))
       (expect-fail (:: t expect-fail))
@@ -659,6 +658,13 @@
        (lambda ()
          (replace (compile "a") "abc" "x$")))
 
+      ; The module exports its compiled-regexp type, so a caller can construct a
+      ; value whose node the parser would never build.  The matcher reports such a
+      ; node instead of reading it as one of its own.
+      (test-node-not-a-regexp-op
+       (lambda ()
+         (search (make-regexp "bogus" (list 5) "" #none 0) "abc")))
+
       (tests
        (list
          (list
@@ -680,7 +686,10 @@
              (expect-fail "a lone open bracket raises" test-compile-lone-open-bracket "Unterminated character class")
              (expect-fail "a class ending after a range raises"
                           test-compile-unterminated-range-class
-                          "Unterminated character class")))
+                          "Unterminated character class")
+             (expect-fail "a constructed value holds a node the parser would not build"
+                          test-node-not-a-regexp-op
+                          "regexp: malformed compiled value: node must be a regexp node")))
 
          (list
            "literal"

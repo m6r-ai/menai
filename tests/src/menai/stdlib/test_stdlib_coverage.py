@@ -51,8 +51,7 @@ _MODULE_SUFFIX = ".menai"
 #   pptx-decode       `decode-part`'s arm for a part with no byte content, as
 #                     inlined into `decode-parts-under`, whose parts the filter
 #                     ahead of it has already restricted to bytes
-#   regexp            `scan`'s guard on its back edge, and `regexp-m`'s `_` arm
-#                     for a node that is not a `regexp-op`
+#   regexp            `scan`'s guard on its back edge
 #
 # Each follows from what the compiler can see, so none can be closed by a test.
 _FULLY_COVERED = frozenset({
