@@ -21,6 +21,29 @@ within one `execute()` call) and never shared across instances or threads.
 
 See [ADR-0006](../../../docs/adr/0006-no-process-global-mutable-state-in-c-vm.md).
 
+## A value may not depend on the process or the platform
+
+ADR-0006 above is one half of a rule; this is the other half. No part of the *process* may
+influence a computation, and no part of the *platform* may influence a value either. The
+observed value, whether a program raises and which error it raises must be a function of the
+program, its module set, its prelude and a declared language version.
+
+The C VM is where that is currently broken, in a closed and enumerated set: the transcendental
+opcodes call the host C library, whose results the C standard does not pin; `string->float` is
+`strtod` and `float->string` is a `snprintf`/`strtod` round-trip loop, both of which read
+`LC_NUMERIC` and accept grammar the language does not document; the build picks `-O3` or `-O2`
+by compiler and pins neither floating-point contraction nor the fast-math transformations; and
+`MAX_FRAME_DEPTH` is a compiled-in resource bound that inlining can move, so an otherwise
+unobservable optimisation can decide whether a program raises.
+
+Do not add a new instance. An operation the C standard does not fix to the last bit is
+implemented here, not delegated; a float is formatted and parsed by our own routine in the C
+locale, not by `printf`/`strtod`; and a bound that changes what a program does is metered, not
+`#define`d. IEEE 754 does pin `+ - * /`, `sqrt`, `floor`, `ceil`, `trunc`, `round`, `fabs`,
+`copysign`, `fmod`, `modf`, `frexp` and `ldexp`, so those may stay as they are.
+
+See [ADR-0082](../../../docs/adr/0082-determinism-is-a-language-property.md).
+
 ## A `MenaiValue` must be tag-tested before it is dereferenced
 
 `#none`, the booleans, integers in the fixnum range and floats in the inline window are

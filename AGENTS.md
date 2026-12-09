@@ -354,6 +354,16 @@ carries the alternatives that were rejected.
   copies the whole nested tail once per link, and a recursive encoder then copies its child's
   output at every level.
   See [ADR-0079](docs/adr/0079-n-ary-concatenation-folds-right-associated.md).
+- **A result may not depend on the platform.** A value, whether a program raises, and
+  which error it raises must be a function of the source, the modules it resolves, the
+  prelude and standard library, and a declared language version — and of nothing else.
+  An operation the C standard does not pin to the last bit (the transcendental float
+  builtins, decimal↔binary conversion) must be implemented by Menai rather than
+  delegated to the host's C library, locale or `printf`; Unicode tables must be compiled
+  in and their version named; and a resource bound that can change what a program does
+  must be metered in a currency the compiler cannot move, never stated as a structural
+  quantity such as call depth.
+  See [ADR-0082](docs/adr/0082-determinism-is-a-language-property.md).
 
 ## Cross-package contracts
 
