@@ -42,6 +42,22 @@ before this decision and 8.7 ms after it. A probe appending two pieces per itera
 20,000 bytes cost 2.19 ms left-associated and 0.08 ms right-associated; doubling the output
 quadrupled the left-associated time and doubled the right-associated time.
 
+The convention assumes that the first argument is the accumulator. A concatenation that
+builds output around a fixed literal prefix puts the literal first and the growing text
+behind it:
+
+```menai
+(string-concat "<" tag (encode-attributes attrs) ">" (encode-children children) "</" tag ">")
+```
+
+A literal is shared from the constant pool, so it is the one receiver that provably cannot
+grow: the outermost link allocates a buffer for the literal plus the whole nested tail and
+copies both. Right-associated, every link does this, and the tail of the deepest link holds
+the child's entire encoded subtree, so a recursive encoder copies each child's output once per
+link at every level. Measured on `html-encode`'s `deep-200` case, which nests 200 elements,
+the mean was 0.082 ms left-associated and 0.139 ms right-associated — with the same 10,287
+executed instructions either way, which is the blindness described above.
+
 ## Decision
 
 The desugarer folds the **concatenations** right-associated: `(concat a b c)` lowers to
@@ -49,6 +65,12 @@ The desugarer folds the **concatenations** right-associated: `(concat a b c)` lo
 then the receiver of the outermost link, which is the value the loop carries, so that link
 appends in place. The nested calls build one temporary from the remaining arguments, which
 costs their combined length per iteration rather than the accumulator's.
+
+The right fold is kept only when the first operand is not a literal constant — a string
+literal, a bytes literal or a quoted list. A literal cannot be grown in place, so the right
+fold would copy the nested tail once per link; with the left fold the first link builds a
+temporary and each later link extends that temporary in place, copying the largest operand
+once. A variable or a call result, which is the loop-carrying case, keeps the right fold.
 
 This applies to `list-concat`, `string-concat`, `bytes-concat` and `vector-concat`. Every
 other fold-reducible operation keeps the left fold. Association is a pure cost decision, and
@@ -79,6 +101,11 @@ the desugarer sits. The allocator's coalescing phases are also load-bearing for 
 ways unrelated to this cost, and adding a whole-function slot rewrite to them was a bad place
 to spend the risk.
 
+**Right-fold only when the first operand is a loop parameter.** Rejected as unavailable
+here: the desugarer runs before any loop or CFG analysis, so it has no notion of a loop
+parameter. "Not a literal" is the part of the same test that is decidable at this point, and
+it is the part that removes the provable loss.
+
 **Rewrite the affected standard library call sites.** There are around fifty n-ary
 concatenations in the standard library, some with nineteen arguments. Rejected: it fixes the
 call sites that exist and teaches nothing about the next one, and the two-statement form a
@@ -96,6 +123,9 @@ right.
 
 - A loop that appends several pieces per iteration to any of the four containers is linear in
   its output rather than quadratic, without the caller being aware of the rule.
+- A recursive encoder that wraps its children's output in a literal prefix and suffix copies
+  each child's output once per level of nesting rather than once per link at every level. The
+  remaining copies are inherent to building a parent from an immutable child string.
 - The idiomatic form is the fast form: no caller has to choose between readability and a
   temporary binding.
 
@@ -104,6 +134,9 @@ right.
 - The gain is asymptotic and invisible to instruction counts, so it cannot be measured by the
   opcode profile. It is measured by wall clock at the largest input the suite has, or by bytes
   copied. A future bisect that relies on instruction counts will report no change.
+- The association has a syntactic special case. A literal is the only receiver that can be
+  proven un-growable at desugar time; a variable that is not the loop accumulator can still be
+  shared, and the right fold still copies its tail.
 - The rule depends on a calling convention — the accumulator is the first argument — and that
   is not enforced. A concatenation that accumulates into its *last* argument is still
   quadratic. The convention is what every call site in the standard library follows, and

@@ -349,6 +349,10 @@ carries the alternatives that were rejected.
   copies the whole accumulator once per extra argument, is quadratic for a loop that appends
   several pieces, and is invisible to instruction counts. The other fold-reducible operations
   stay left-associated; do not align them with the concatenations.
+  A literal first operand — a string, bytes or quoted literal — is the one receiver that
+  provably cannot grow, so that call site keeps the left fold instead: right-associating it
+  copies the whole nested tail once per link, and a recursive encoder then copies its child's
+  output at every level.
   See [ADR-0079](docs/adr/0079-n-ary-concatenation-folds-right-associated.md).
 
 ## Cross-package contracts

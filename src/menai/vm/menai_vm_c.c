@@ -4963,42 +4963,40 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 ncp++;
             }
 
-            uint32_t *cp_buf = (uint32_t *)menai_pool_alloc(vs, (size_t)ncp * sizeof(uint32_t));
-            if (MENAI_UNLIKELY(!cp_buf)) {
+            /*
+             * The counting pass validated the encoding and gives the exact result
+             * length, so allocate the string before decoding and fill it directly.
+             * A staging buffer would copy every codepoint a second time, and its
+             * only purpose is a length this pass already knows.
+             */
+            MenaiString *result = alloc_menai_string(vs, ncp);
+            if (MENAI_UNLIKELY(!result)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
 
             i = 0;
             ssize_t cp_idx = 0;
+            uint32_t *out = result->data;
             while (i < nbytes) {
                 uint8_t c = data[i];
                 if (c < 0x80) {
-                    cp_buf[cp_idx++] = c;
+                    out[cp_idx++] = c;
                     i += 1;
                 } else if ((c & 0xE0) == 0xC0) {
-                    cp_buf[cp_idx++] = ((uint32_t)(c & 0x1F) << 6) | (data[i+1] & 0x3F);
+                    out[cp_idx++] = ((uint32_t)(c & 0x1F) << 6) | (data[i+1] & 0x3F);
                     i += 2;
                 } else if ((c & 0xF0) == 0xE0) {
-                    cp_buf[cp_idx++] = ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)(data[i+1] & 0x3F) << 6) | (data[i+2] & 0x3F);
+                    out[cp_idx++] = ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)(data[i+1] & 0x3F) << 6) | (data[i+2] & 0x3F);
                     i += 3;
                 } else {
-                    cp_buf[cp_idx++] = ((uint32_t)(c & 0x07) << 18) | ((uint32_t)(data[i+1] & 0x3F) << 12) | ((uint32_t)(data[i+2] & 0x3F) << 6) | (data[i+3] & 0x3F);
+                    out[cp_idx++] = ((uint32_t)(c & 0x07) << 18) | ((uint32_t)(data[i+1] & 0x3F) << 12) | ((uint32_t)(data[i+2] & 0x3F) << 6) | (data[i+3] & 0x3F);
                     i += 4;
                 }
             }
 
-            MenaiString *result = alloc_menai_string(vs, ncp);
-            if (MENAI_UNLIKELY(!result)) {
-                menai_pool_free(vs, cp_buf);
-                vm_err = MENAI_ERR_NOMEM;
-                goto error;
-            }
-
-            memcpy(result->data, cp_buf, ncp * sizeof(uint32_t));
             menai_value_release(vs, frame_regs[dest]);
             frame_regs[dest] = (MenaiValue *)result;
-            menai_pool_free(vs, cp_buf);
             break;
         }
 
@@ -5040,8 +5038,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             ssize_t nbytes = b->length;
             const uint8_t *data = b->data;
 
-            uint32_t *cp_buf = (uint32_t *)menai_pool_alloc(vs, (size_t)(nbytes * 2) * sizeof(uint32_t));
-            if (MENAI_UNLIKELY(!cp_buf)) {
+            /* Two codepoints per byte, known before the first byte is read. */
+            MenaiString *result = alloc_menai_string(vs, nbytes * 2);
+            if (MENAI_UNLIKELY(!result)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
@@ -5051,22 +5050,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
             };
 
+            uint32_t *cp_buf = result->data;
             for (ssize_t i = 0; i < nbytes; i++) {
                 cp_buf[i * 2] = hex_chars[(data[i] >> 4) & 0xF];
                 cp_buf[i * 2 + 1] = hex_chars[data[i] & 0xF];
             }
 
-            MenaiString *result = alloc_menai_string(vs, nbytes * 2);
-            if (MENAI_UNLIKELY(!result)) {
-                menai_pool_free(vs, cp_buf);
-                vm_err = MENAI_ERR_NOMEM;
-                goto error;
-            }
-
-            memcpy(result->data, cp_buf, nbytes * 2 * sizeof(uint32_t));
             menai_value_release(vs, frame_regs[dest]);
             frame_regs[dest] = (MenaiValue *)result;
-            menai_pool_free(vs, cp_buf);
             break;
         }
 
@@ -7136,6 +7127,22 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 cur = cur->tail;
             }
 
+            /*
+             * A single element needs no separator and no copy: return it.  This
+             * is the shape (list->string (map-list ...)) takes for a node with
+             * one child, which a recursive encoder reaches once per level, and
+             * copying there would copy the child's whole output twice for
+             * nothing.  The element is immutable, so returning it is safe; the
+             * extra reference stops the in-place append path from growing it.
+             */
+            if (n == 1) {
+                MenaiValue *elem = a->head;
+                menai_value_retain(elem);
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = elem;
+                break;
+            }
+
             /* Compute total output length. */
             ssize_t sep_len = b->length;
             const uint32_t *sep_data = b->data;
@@ -7147,13 +7154,19 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 cur = cur->tail;
             }
 
-            uint32_t *lts_buf = total > 0 ? (uint32_t *)menai_pool_alloc(vs, (size_t)total * sizeof(uint32_t)) : NULL;
-            if (MENAI_UNLIKELY(total > 0 && !lts_buf)) {
+            /*
+             * Fill the result directly.  A staging buffer would copy the whole
+             * concatenation into it and then copy it again into the string; the
+             * elements stay reachable through `a` in its register, so they
+             * cannot be collected while the result is being filled.
+             */
+            MenaiString *r = alloc_menai_string(vs, total);
+            if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
 
-            uint32_t *dst = lts_buf;
+            uint32_t *dst = r->data;
             cur = a;
             bool first = true;
             while (cur->head) {
@@ -7172,17 +7185,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 cur = cur->tail;
             }
 
-            MenaiString *r = alloc_menai_string(vs, total);
-            if (MENAI_UNLIKELY(!r)) {
-                menai_pool_free(vs, lts_buf);
-                vm_err = MENAI_ERR_NOMEM;
-                goto error;
-            }
-
-            memcpy(r->data, lts_buf, total * sizeof(uint32_t));
             menai_value_release(vs, frame_regs[dest]);
             frame_regs[dest] = (MenaiValue *)r;
-            menai_pool_free(vs, lts_buf);
             break;
         }
 

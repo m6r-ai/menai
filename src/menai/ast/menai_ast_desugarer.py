@@ -63,9 +63,34 @@ _FOLD_VARIADIC = frozenset({
 # the value the loop already carries — so that link appends in place.  The
 # nested calls build one short temporary from the remaining arguments, which
 # costs their combined length per iteration rather than the accumulator's.
+#
+# The first argument is the accumulator by convention, and that only pays when
+# it is a value the program owns.  A literal is not: it is shared from the
+# constant pool, so the outermost link cannot append to it and allocates a
+# buffer for the literal plus the whole nested tail.  A call site that builds
+# output behind a literal prefix — (string-concat "<" tag ... ) — would copy
+# its tail once per link, and a recursive encoder that copies its child's
+# result at every level is quadratic in the nesting depth.  The left fold is
+# never worse there: its first link builds a temporary and each later link
+# extends that temporary in place.  Such a call site keeps the left fold.
 _RIGHT_ASSOCIATIVE_FOLD = frozenset({
     'list-concat', 'string-concat', 'bytes-concat', 'vector-concat',
 })
+
+_CONCAT_LITERAL_TYPES = (MenaiASTString, MenaiASTBytes)
+
+
+def _is_concat_literal(expr: MenaiASTNode) -> bool:
+    """Return True when expr is a constant that a concatenation link cannot grow."""
+    if isinstance(expr, _CONCAT_LITERAL_TYPES):
+        return True
+
+    if not isinstance(expr, MenaiASTList) or expr.is_empty():
+        return False
+
+    head = expr.first()
+    return isinstance(head, MenaiASTSymbol) and head.name == 'quote'
+
 
 _COMPARISON_CHAIN = frozenset({
     'integer<?', 'integer>?', 'integer<=?', 'integer>=?',
@@ -1220,7 +1245,7 @@ class MenaiASTDesugarer:
         # 3+ args: fold, associating to the right for the concatenations.
         desugared_args = [self.desugar(arg) for arg in args]
         fold_op = self._make_symbol('$' + op_name, expr)
-        if op_name in _RIGHT_ASSOCIATIVE_FOLD:
+        if op_name in _RIGHT_ASSOCIATIVE_FOLD and not _is_concat_literal(desugared_args[0]):
             result = desugared_args[-1]
             for arg in reversed(desugared_args[1:-1]):
                 result = self._make_list((fold_op, arg, result), expr)

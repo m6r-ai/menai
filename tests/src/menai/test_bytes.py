@@ -77,6 +77,12 @@ class TestBytesConstruction:
         assert menai.evaluate('(bytes->string (string-hex->bytes "ceb1"))') == "\u03b1"
         assert menai.evaluate('(bytes->string (string-hex->bytes "f09f918b"))') == "\U0001f44b"
 
+    def test_bytes_to_string_of_a_slice(self, menai):
+        """bytes->string decodes a slice view through its owner's storage."""
+        assert menai.evaluate(
+            '(bytes->string (bytes-slice (string->bytes "xx\u00e9\u4e16yy") 2 7))'
+        ) == "\u00e9\u4e16"
+
     def test_bytes_to_string_invalid_utf8(self, menai):
         """bytes->string raises error on invalid UTF-8."""
         with pytest.raises(MenaiEvalError, match="invalid UTF-8"):

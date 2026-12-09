@@ -684,6 +684,46 @@ class TestDesugarerFoldAssociation:
         assert innermost.first().name == '$bytes-concat'
         assert [innermost.elements[1].name, innermost.elements[2].name] == ['c', 'd']
 
+    def test_concat_with_a_literal_first_operand_folds_to_the_left(self):
+        """
+        A literal first operand keeps the left fold.
+
+        A literal is shared from the constant pool, so the outermost link of a
+        right fold cannot append to it and instead copies the literal plus the
+        whole nested tail into a new buffer.  The left fold builds a temporary
+        first and extends that temporary at each later link.
+        """
+        desugarer = MenaiASTDesugarer()
+        expr = parse_and_analyze_expression('(string-concat "<" a b c)')
+        result = desugarer.desugar(expr)
+
+        assert isinstance(result, MenaiASTList)
+        assert result.first().name == '$string-concat'
+        assert result.elements[2].name == 'c'
+
+        left = result.elements[1]
+        assert isinstance(left, MenaiASTList)
+        assert left.first().name == '$string-concat'
+        assert left.elements[2].name == 'b'
+
+        innermost = left.elements[1]
+        assert isinstance(innermost, MenaiASTList)
+        assert isinstance(innermost.elements[1], MenaiASTString)
+        assert innermost.elements[1].value == '<'
+        assert innermost.elements[2].name == 'a'
+
+    def test_list_concat_with_a_quoted_first_operand_folds_to_the_left(self):
+        """A quoted list is a shared constant, so it keeps the left fold too."""
+        desugarer = MenaiASTDesugarer()
+        expr = parse_and_analyze_expression("(list-concat '(1) a b)")
+        result = desugarer.desugar(expr)
+
+        assert isinstance(result, MenaiASTList)
+        assert result.first().name == '$list-concat'
+        assert isinstance(result.elements[1], MenaiASTList)
+        assert result.elements[1].first().name == '$list-concat'
+        assert result.elements[2].name == 'b'
+
     def test_non_concatenation_fold_stays_left_associated(self):
         """A fold that gains nothing from reassociation keeps its left fold."""
         desugarer = MenaiASTDesugarer()

@@ -46,6 +46,23 @@ New features:
   could append in place and a loop appending several pieces per iteration was
   quadratic in its output length.  `replace-whitespace` goes from 102.8 ms to
   8.7 ms.
+- An n-ary concatenation now folds right-associated only when its first operand is not
+  a literal.  A literal is shared from the constant pool, so it cannot grow in place:
+  right-associating a call such as `(string-concat "<" tag ... )` copied the whole
+  nested tail once per link.  `html-encode`'s `deep-200` case took 0.139 ms against
+  0.082 ms left-associated; the whole encode suite is faster and no case regresses.
+- `list->string` returns its single element without copying it, and otherwise fills the
+  result string directly instead of copying the concatenation into a staging buffer and
+  then copying it into the string.  The one-element case is what
+  `(list->string (map-list ...))` costs for a node with one child, which a recursive
+  encoder reaches once per level; `html-encode`'s `deep-200` case goes from 0.082 ms to
+  0.056 ms.
+- `bytes->string` and `bytes->string-hex` fill the result string directly instead of
+  building a staging buffer and copying it in, so a conversion no longer allocates the
+  buffer or copies the whole text a second time.  `bytes->string` already counts the
+  codepoints to size the result, and the hex form's length is twice the input's, so
+  neither needed the staging buffer.  The gain is a fraction of the parse cost on the
+  OOXML decoders, which convert each part once.
 - `vector-concat` is variadic like the other concatenations:
   `(vector-concat a b c)` and `(vector-concat)` are now accepted.
 - A swap of two values at a loop's back edge now costs no copies.
