@@ -5,17 +5,24 @@ Covers:
   1. An element accessor whose receiver is a phi over container literals becomes
      a phi over the elements it selected, and the container phi and the
      constructions feeding it are swept once nothing reads them.
-  2. The fold covers each element-selecting accessor: first, last, nth at a
+  2. An accessor whose receiver is a container literal built in the same block
+     becomes the element itself, and the literal is swept when the accessor was
+     its only reader.
+  3. The fold covers each element-selecting accessor: first, last, nth at a
      constant index, and the vector form of nth.
-  3. An arm whose literal does not have the selected element declines the whole
-     fold, because folding it would suppress the raise the accessor performs.
-  4. An accessor that computes a value from the literal's shape is not folded.
-  5. A receiver that is not a phi in the accessor's own block is not folded.
-  6. End-to-end: a value read out of a merged container carries the element's
+  4. An arm whose literal does not have the selected element declines the fold,
+     because folding it would suppress the raise the accessor performs.
+  5. An accessor that computes a value from the literal's shape is not folded.
+  6. A receiver that is neither a phi in the accessor's block nor a literal built
+     there is not folded.
+  7. End-to-end: a value read out of a merged container carries the element's
      type, so the match that dispatches on it needs neither a type test nor a
      fall-through arm.
-  7. End-to-end: a folded element that a back edge carries still reaches the
+  8. End-to-end: a folded element that a back edge carries still reaches the
      next iteration, and the loop computes the value it did before the fold.
+  9. End-to-end: a tuple built on one path of an `if` and read by its builder's
+     caller carries its elements' types, so the type test on a value read from it
+     is folded away.
 """
 
 from menai.bytecode.menai_bytecode import Opcode, unpack_instruction
@@ -463,3 +470,183 @@ class TestEndToEnd:
         """
         menai = Menai()
         assert menai.evaluate_and_format(src) == "310"
+
+
+class TestFoldedLiteral:
+    """An accessor on a container literal built in its own block names the element."""
+
+    def test_list_first_becomes_the_first_element(self):
+        """
+        entry: %l = make_list [%a, %b]
+               %x = list-first %l
+               return %x
+
+        %x becomes %a, and the literal and the accessor are swept with it.
+        """
+        first, second = v("a"), v("b")
+        literal = v("l")
+        accessor = v("x")
+        f = func(
+            block(
+                0,
+                MenaiCFGMakeListInstr(result=literal, args=(first, second)),
+                MenaiCFGBuiltinInstr(result=accessor, op="list-first", args=(literal,)),
+                terminator=MenaiCFGReturnTerm(value=accessor),
+                label="entry",
+            ),
+        )
+
+        new_f, changed = fold(f)
+        assert changed
+
+        entry = new_f.blocks[0]
+        assert not entry.instrs
+        assert entry.terminator.value.id == first.id
+
+    def test_list_nth_becomes_the_indexed_element(self):
+        """`list-nth` on a local literal names the element at its constant index."""
+        a, b, c = v("a"), v("b"), v("c")
+        literal, accessor, index = v("l"), v("x"), v("i")
+        f = func(
+            block(
+                0,
+                MenaiCFGMakeListInstr(result=literal, args=(a, b, c)),
+                MenaiCFGConstInstr(result=index, value=MenaiInteger(value=2)),
+                MenaiCFGBuiltinInstr(result=accessor, op="list-nth", args=(literal, index)),
+                terminator=MenaiCFGReturnTerm(value=accessor),
+                label="entry",
+            ),
+        )
+
+        new_f, changed = fold(f)
+        assert changed
+        assert new_f.blocks[0].terminator.value.id == c.id
+
+    def test_vector_nth_becomes_the_indexed_element(self):
+        """`vector-nth` on a local vector literal names the element it selects."""
+        a, b = v("a"), v("b")
+        literal, accessor, index = v("v"), v("x"), v("i")
+        f = func(
+            block(
+                0,
+                MenaiCFGMakeVectorInstr(result=literal, args=(a, b)),
+                MenaiCFGConstInstr(result=index, value=MenaiInteger(value=1)),
+                MenaiCFGBuiltinInstr(result=accessor, op="vector-nth", args=(literal, index)),
+                terminator=MenaiCFGReturnTerm(value=accessor),
+                label="entry",
+            ),
+        )
+
+        new_f, changed = fold(f)
+        assert changed
+        assert new_f.blocks[0].terminator.value.id == b.id
+
+    def test_a_literal_read_elsewhere_is_kept(self):
+        """
+        The literal is also returned, so it stays; only the accessor folds.  That
+        is what separates this case from ADR-0070's binding form, which needs
+        every use of the literal to be an accessor before it can fold one.
+        """
+        a, b = v("a"), v("b")
+        literal, accessor = v("l"), v("x")
+        f = func(
+            block(
+                0,
+                MenaiCFGMakeListInstr(result=literal, args=(a, b)),
+                MenaiCFGBuiltinInstr(result=accessor, op="list-first", args=(literal,)),
+                terminator=MenaiCFGReturnTerm(value=literal),
+                label="entry",
+            ),
+        )
+
+        new_f, changed = fold(f)
+        assert changed
+        assert any(
+            isinstance(instr, MenaiCFGMakeListInstr) and instr.result.id == literal.id
+            for instr in new_f.blocks[0].instrs
+        )
+        assert not any(
+            isinstance(instr, MenaiCFGBuiltinInstr) and instr.op == "list-first"
+            for instr in new_f.blocks[0].instrs
+        )
+
+    def test_an_out_of_range_index_is_not_folded(self):
+        """
+        The literal has no element 2, so the accessor would raise for the only
+        shape that reaches it and folding it would suppress the raise.
+        """
+        a, b = v("a"), v("b")
+        literal, accessor, index = v("l"), v("x"), v("i")
+        f = func(
+            block(
+                0,
+                MenaiCFGMakeListInstr(result=literal, args=(a, b)),
+                MenaiCFGConstInstr(result=index, value=MenaiInteger(value=2)),
+                MenaiCFGBuiltinInstr(result=accessor, op="list-nth", args=(literal, index)),
+                terminator=MenaiCFGReturnTerm(value=accessor),
+                label="entry",
+            ),
+        )
+
+        new_f, changed = fold(f)
+        assert not changed
+        assert any(
+            isinstance(instr, MenaiCFGBuiltinInstr) and instr.op == "list-nth"
+            for instr in new_f.blocks[0].instrs
+        )
+
+    def test_a_literal_two_edges_away_is_not_folded(self):
+        """
+        The literal is built in block 0 and read in block 2, so the element would
+        have to stay live across two edges in place of the reader the fold
+        replaces.  Nothing folds.
+        """
+        a, b = v("a"), v("b")
+        literal, accessor = v("l"), v("x")
+        f = func(
+            block(
+                0,
+                MenaiCFGMakeListInstr(result=literal, args=(a, b)),
+                terminator=MenaiCFGJumpTerm(target=1),
+                label="entry",
+            ),
+            block(1, terminator=MenaiCFGJumpTerm(target=2), label="middle"),
+            block(
+                2,
+                MenaiCFGBuiltinInstr(result=accessor, op="list-first", args=(literal,)),
+                terminator=MenaiCFGReturnTerm(value=accessor),
+                label="tail",
+            ),
+        )
+
+        new_f, changed = fold(f)
+        assert not changed
+        assert any(
+            isinstance(instr, MenaiCFGBuiltinInstr) and instr.op == "list-first"
+            for instr in new_f.blocks[2].instrs
+        )
+
+
+class TestEndToEndLiteral:
+    """A tuple built on one path of an `if` and unpacked by the caller."""
+
+    def test_a_read_element_carries_its_type_without_a_merge(self):
+        """
+        The shape `png-decode` has: a helper builds a two-element list where it
+        succeeds and raises where it does not, so the caller's read lands in the
+        arm that built the list with no merge between them.  The element's type
+        reaches the test on it, which then folds away.
+        """
+        src = """
+        (let ((pair (lambda (n)
+                      (if (integer=? n 0)
+                          (list (integer->string n) 1)
+                          (error "pair: no pair")))))
+          (lambda (n)
+            (if (string? (list-first (pair n))) 10 20)))
+        """
+        menai = Menai()
+        code = menai.compile(src)
+
+        assert _count_op(code, Opcode.STRING_P) == 0
+        assert menai.evaluate_and_format(f"({src} 0)") == "10"

@@ -97,14 +97,17 @@ becomes unreferenced. Folding `list-length` deletes the literal and every elemen
 reads — safe because Menai is pure, and consistent with dead-binding elimination.
 See [ADR-0070](../../docs/adr/0070-accessor-on-a-container-literal-folds.md).
 
-### An element accessor also folds through a phi, and that runs before the type analysis
+### An element accessor also folds where the CFG can see its receiver's shape, before the type analysis
 
 `MenaiCFGAccessorFold` folds the accessors that *select* an element — `list-first`,
 `list-last`, `list-nth` at a constant index, `vector-nth` at a constant index — when the
-receiver is a phi, in the same block, whose every incoming value is a container literal. The
-selected element already exists on its own path, so the fold names it and duplicates nothing.
-`list-length`, `list-rest` and `list-null?` would have to manufacture a value per arm and are
-not folded.
+receiver is a container literal the CFG can see the shape of. Two shapes qualify: a phi, in
+the same block, whose every incoming value is a literal, which folds to a phi over the
+selected elements; and a literal the accessor can reach without a phi — built in its own
+block, or in the one block that block is entered from — which folds to the element itself.
+The selected element already exists on its own path, so the fold names it and duplicates
+nothing. `list-length`, `list-rest` and `list-null?` would have to manufacture a value per arm
+and are not folded.
 
 It must run before `MenaiCFGInterprocTypeAnalysis`, which is its consumer: a phi of container
 literals is only known to be a list, so nothing about its elements is provable, whereas the
@@ -114,6 +117,11 @@ The new phi keeps the container phi's predecessors rather than re-keying anythin
 a block. That is not a style choice: a back edge names the values it carries, so a value that
 crossed an edge without being carried would be read next iteration with nothing having written
 it.
+
+One round can fold an accessor that reads an accessor it also folds, so the substitution the
+pass applies has to follow every chain to its end. Folding one and leaving a use naming the
+other leaves a read whose definition the same round removed, and nothing downstream reports it:
+the slot allocator is the first to notice, with an internal error.
 See [ADR-0081](../../docs/adr/0081-element-accessor-distributes-through-a-phi.md).
 
 ### A phi result is defined once per arm, and the slot allocator must survive that

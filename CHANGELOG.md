@@ -49,10 +49,11 @@ New features:
 - `vector-concat` is variadic like the other concatenations:
   `(vector-concat a b c)` and `(vector-concat)` are now accepted.
 - A swap of two values at a loop's back edge now costs no copies.
-- An element accessor applied to a phi over container literals folds into a phi over the
-  selected elements, so a value packed into a list and unpacked at the merge no longer
-  builds the list and its type reaches the merge.  715,054 fewer executed instructions over
-  the benchmark corpus (-0.30%), -31% on `csv-decode`'s `plain-1000x10`, with no case slower.
+- An element accessor whose receiver's shape the compiler can see folds into the element it
+  selects — through a phi over container literals, or a literal the accessor can reach — so a
+  value packed into a list and unpacked again no longer builds the list.  2,092,909 fewer
+  executed instructions over the benchmark corpus (-0.87%), -31% on `csv-decode`'s
+  `plain-1000x10` and -7.8% on `xml-decode`'s `entities-2000`, with no case slower.
 
 Bug fixes:
 

@@ -1,4 +1,4 @@
-# ADR-0081: An element accessor distributes through a phi over container literals
+# ADR-0081: An element accessor folds where the CFG can see its receiver's shape
 
 Date: 2026-12-08  
 Status: Accepted
@@ -65,7 +65,29 @@ becomes
 %x = phi [a0 <- p0, b0 <- p1]
 ```
 
-The rule holds ADR-0070's two properties, for the same reasons.
+The same accessor applied to a container literal the accessor can *reach* without a phi
+folds to the element directly:
+
+```text
+%c = make_list [a0, a1]      %c = make_list [a0, a1]        (block P)
+%x = list-first %c                     ...                   (block P)
+                             %x = list-first %c              (block B, whose only
+becomes                                                       predecessor is P)
+
+%x = a0                      %x = a0
+```
+
+That is ADR-0070's inline-literal case, which the IR optimizer misses whenever the literal is
+wrapped in the `if` that chooses between building it and raising: the binding's value is then
+not a literal, and by the time the CFG exists there is no phi either, because the arm that
+raises has no successor to merge with.  `read-chunk` in `png-decode` is exactly that shape, and
+the read it feeds lands one block past the construction.  The receiver must be in the
+accessor's block or in the block the accessor's block is entered from, which is not the entry
+block: with one way in, every execution of the accessor's block follows that predecessor, so
+the element is defined when the accessor runs.  A literal further away is declined, because the
+element would then have to stay live across more of the function for a reader this replaces.
+
+Neither rule holds ADR-0070's two properties by accident.
 
 **It agrees with the VM on every shape.**  The fold declines unless every arm's
 literal actually has the selected element.  An arm whose literal is too short
@@ -195,6 +217,16 @@ container instead of describing it.
   edge remains.
 - One more pass over every block in every function, and one extra phi per folded
   read.  A function with no merged container pays a scan.
+
+### Folding a reader and its reader in one round must resolve the chain
+
+One round folds accessors in program order, so an accessor that reads another accessor the
+same round folded records a replacement that is itself replaced.  Substituting once leaves the
+outer use naming a value whose definition that round removed, and nothing between this pass and
+the slot allocator reports it: the allocator is the first to notice, with a register that has
+no slot.  The pass therefore follows every replacement chain to its end before substituting.
+Keeping the folds in one round rather than one per round is what makes this possible, and the
+cost of resolving the chains is smaller than another pass over every function.
 
 ### The fold required the slot allocator to stop reusing a phi result's slot
 

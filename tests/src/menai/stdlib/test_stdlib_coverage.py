@@ -40,15 +40,14 @@ _MODULE_SUFFIX = ".menai"
 #   jpeg-decode       `frame-type-name`'s match fall-through, which the caller's
 #                     gate leaves no marker for, and the zero-size arm of
 #                     `extend` in `decode-ac-value`
-#   png-decode        the false arm of `(string? typ)` in `decode`, and of
-#                     `(integer? colour-type)` in the per-row lambda
+#   png-decode        the false arm of `(integer? colour-type)` in the per-row
+#                     lambda
 #   pptx-decode       `decode-parts-under`'s arm for a part whose content is not
 #                     bytes, which `parts-under` has already excluded
 #   regexp            `scan`'s `pos > length` exit on its back edge
 #
-# Each is either an instruction the compiler emits that no proof can retire, or
-# an arm a module's own invariant keeps out of reach.  None is a gap these tests
-# could close.
+# Each is a property of the compiled form or of the module's own invariants
+# rather than a gap in these tests.
 _FULLY_COVERED = frozenset({
     "base64-decode", "base64-encode", "bmp-decode", "bmp-encode", "complex",
     "csv-decode", "csv-encode", "deflate-decompress", "docx-decode", "docx-encode", "gif-decode",
