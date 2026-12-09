@@ -1,13 +1,11 @@
 ; Tests for csv-decode.menai
 ;
-; One instruction of the module cannot be executed by any input to `decode`: the
-; raise the compiler places after the `match` on the field dispatcher.  The
-; dispatcher is an enum and every variant has an arm, so the jump table has no
-; default.  What remains is the fallthrough the two guards ahead of the table
-; branch to — `enum?` and then the group's `enum-is-instance?` — and the tag
-; reaching them comes from `after-field`, which only ever builds one of that
-; enum's own variants.  The fallthrough is therefore reachable in principle and
-; excluded by the module's own invariant, not dead bytecode.
+; Every instruction of the module is exercised by these tests.  The tag the
+; field dispatcher matches on is read out of a two-element list that `after-field`
+; builds on one of three paths, so the compiler folds the read into a phi of the
+; three paths' enum constants, proves the enum type from it, and removes the
+; `enum?` and `enum-is-instance?` guards ahead of the jump table along with the
+; "no patterns matched" arm they branched to.
 
 (let ((csv (import "csv-decode"))
       (t (import "menai-test"))

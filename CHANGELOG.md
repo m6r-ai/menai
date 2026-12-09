@@ -48,14 +48,11 @@ New features:
   8.7 ms.
 - `vector-concat` is variadic like the other concatenations:
   `(vector-concat a b c)` and `(vector-concat)` are now accepted.
-- A swap of two values at a loop's back edge costs no copies.  Breaking a
-  parallel copy group whose slots form a cycle saved one source into a scratch
-  slot and emitted all three steps as `COPY`s, retaining and releasing values
-  that are read exactly once; the steps that walk the cycle and close it now
-  transfer, and the save does too when its slot is dead.  4,629 copies across 35
-  benchmark cases become transfers, with the instruction count unchanged.
-- Enum switch operations can now eliminate default branches if they are provably
-  unreachable.
+- A swap of two values at a loop's back edge now costs no copies.
+- An element accessor applied to a phi over container literals folds into a phi over the
+  selected elements, so a value packed into a list and unpacked at the merge no longer
+  builds the list and its type reaches the merge.  715,054 fewer executed instructions over
+  the benchmark corpus (-0.30%), -31% on `csv-decode`'s `plain-1000x10`, with no case slower.
 
 Bug fixes:
 

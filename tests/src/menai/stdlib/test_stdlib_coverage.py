@@ -29,13 +29,10 @@ _MODULE_SUFFIX = ".menai"
 # Modules whose own suite exercises every function in full.  A module leaves
 # this set only when a test is removed or a path stops being taken.
 #
-# Seven modules are absent, each for an instruction no input can execute rather
+# Six modules are absent, each for an instruction no input can execute rather
 # than for a missing test.  The suite that owns each case states it in its own
 # header; in summary:
 #
-#   csv-decode        the fallthrough after a match over an enum whose arms name
-#                     every variant; the tag it dispatches on cannot be anything
-#                     else, and the jump table itself is already default-free
 #   deflate-compress  arms of `align-writer` and `writer->bytes` at call sites
 #                     whose writer is byte-aligned by construction, and the
 #                     floor of four in `code-length-count`
@@ -56,7 +53,7 @@ _MODULE_SUFFIX = ".menai"
 # Each follows from what the compiler can see, so none can be closed by a test.
 _FULLY_COVERED = frozenset({
     "base64-decode", "base64-encode", "bmp-decode", "bmp-encode", "complex",
-    "csv-encode", "deflate-decompress", "docx-decode", "docx-encode", "gif-decode",
+    "csv-decode", "csv-encode", "deflate-decompress", "docx-decode", "docx-encode", "gif-decode",
     "gzip-compress", "gzip-decompress", "html-decode", "html-encode", "jpeg-encode",
     "json-decode", "json-encode", "png-encode", "pptx-encode", "stats",
     "tar-create", "tar-entries", "tar-extract", "xlsx-decode", "xlsx-encode",

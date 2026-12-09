@@ -22,6 +22,7 @@ from menai.ast.menai_lexer import MenaiLexer
 from menai.bytecode.menai_bytecode import CodeObject
 from menai.bytecode.menai_bytecode_builder import MenaiBytecodeBuilder
 from menai.cfg.menai_cfg_builder import MenaiCFGBuilder
+from menai.cfg.menai_cfg_accessor_fold import MenaiCFGAccessorFold
 from menai.cfg.menai_cfg_branch_const_prop import MenaiCFGBranchConstProp
 from menai.cfg.menai_cfg_branch_fact_prop import MenaiCFGBranchFactProp
 from menai.cfg.menai_cfg_collapse_phi_chains import MenaiCFGCollapsePhiChains
@@ -136,6 +137,12 @@ class MenaiCompiler:
             MenaiCFGSimplifyBlocks(),
             MenaiCFGSwitchDispatch(),
             MenaiCFGEnumSwitchDispatch(),
+            # Folding an accessor that reads an element of a merged container is
+            # what lets the analysis below report a type for the value read out of
+            # it: a phi of container literals is known only to be a list, so the
+            # accessor's result can never be typed, whereas the phi this pass
+            # leaves in its place joins the arms' own facts.
+            MenaiCFGAccessorFold(),
             MenaiCFGInterprocTypeAnalysis(),
             MenaiCFGStructInstanceFold(),
             MenaiCFGEnumInstanceFold(),

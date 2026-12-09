@@ -32,6 +32,7 @@ from menai.ast.menai_ast_prelude_injector import MenaiASTPreludeInjector
 from menai.ast.menai_ast_semantic_analyzer import MenaiASTSemanticAnalyzer
 from menai.ast.menai_lexer import MenaiLexer
 from menai.cfg.menai_cfg import MenaiCFGFunction
+from menai.cfg.menai_cfg_accessor_fold import MenaiCFGAccessorFold
 from menai.cfg.menai_cfg_branch_const_prop import MenaiCFGBranchConstProp
 from menai.cfg.menai_cfg_builder import MenaiCFGBuilder
 from menai.cfg.menai_cfg_collapse_phi_chains import MenaiCFGCollapsePhiChains
@@ -79,6 +80,14 @@ _SOURCES = {
     "raise": """
         (lambda (x) (if (integer=? x 0) (error "zero") x))
     """,
+    "merged-tuple": """
+        (lambda (x)
+          (let ((pair (lambda (n)
+                        (if (integer=? n 0)
+                            (list "a" 1)
+                            (list "b" 2)))))
+            (list-first (pair x))))
+    """,
 }
 
 
@@ -124,6 +133,7 @@ def _snapshot(func: MenaiCFGFunction) -> str:
 
 _PASS_CASES = [
     ("CollapsePhiChains", MenaiCFGCollapsePhiChains(), "match-switch"),
+    ("AccessorFold", MenaiCFGAccessorFold(), "merged-tuple"),
     ("BranchConstProp", MenaiCFGBranchConstProp(), "const-branch"),
     ("SimplifyBlocks", MenaiCFGSimplifyBlocks(), "const-branch"),
     ("SwitchDispatch", MenaiCFGSwitchDispatch(), "match-switch"),
