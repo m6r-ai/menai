@@ -71,6 +71,12 @@ New features:
   value packed into a list and unpacked again no longer builds the list.  2,092,909 fewer
   executed instructions over the benchmark corpus (-0.87%), -31% on `csv-decode`'s
   `plain-1000x10` and -7.8% on `xml-decode`'s `entities-2000`, with no case slower.
+- `string-index` builds its Boyer-Moore-Horspool skip table only for a haystack of at
+  least 512 codepoints, and sizes it to 256 entries rather than 4096.  1,000,000 searches
+  of a 21-codepoint haystack go from 0.53 s to 0.16 s.
+- `string-upcase` skips the expansion lookup for every codepoint below U+00DF, the
+  smallest that has one: 1,000,000 uppercases of a 21-codepoint string go from 0.20 s
+  to 0.16 s.
 
 Bug fixes:
 
@@ -89,6 +95,8 @@ Internal structure changes:
 - The CFG pass manager asserts that every phi entry names a block that exists,
   so a pass that disconnects blocks and forgets their entries fails where the
   mistake is made.
+- Added a `string-ops` case for a short haystack, which every existing case missed by
+  searching 20,000 codepoints: 0.78 ms with the old skip table, 0.17 ms now.
 
 ## v0.13.0 (2026-11-30)
 

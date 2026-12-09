@@ -976,6 +976,18 @@ static const MenaiUpcaseExpansion menai_upcase_expansions[] = {
 static inline const MenaiUpcaseExpansion *
 unicode_upcase_expansion(uint32_t cp)
 {
+    /*
+     * The smallest codepoint with a multi-codepoint uppercase mapping is ß
+     * (U+00DF), so nothing below it can be in the table.  Every ASCII codepoint
+     * takes this test and skips the search, which matters because string-upcase
+     * uppercases one codepoint at a time and the overwhelmingly common case is
+     * text that expands nowhere.  Keep this in step with the first entry of
+     * menai_upcase_expansions.
+     */
+    if (cp < 0x00DF) {
+        return 0;
+    }
+
     int lo = 0;
     int hi = MENAI_UPCASE_EXPANSION_COUNT - 1;
     while (lo <= hi) {
@@ -1454,6 +1466,18 @@ alloc_menai_string_from_trim(MenaiVMState *vs, MenaiString *s)
     return alloc_menai_string_from_slice(vs, s, start, end);
 }
 
+/*
+ * The haystack length below which menai_string_find scans for the needle
+ * instead of building a skip table.
+ *
+ * The table is initialised in full on entry however short the haystack is, so
+ * its cost is paid by every call, and only a haystack long enough to be skipped
+ * through many times can earn it back.  Measured on a 21-codepoint haystack the
+ * initialisation cost about eight times the whole scan that found the needle.
+ * Scanning below the threshold is cheap, so the threshold errs high.
+ */
+#define MENAI_FIND_SKIP_MIN_HAYSTACK 512
+
 ssize_t
 menai_string_find(MenaiString *haystack, MenaiString *needle)
 {
@@ -1473,15 +1497,9 @@ menai_string_find(MenaiString *haystack, MenaiString *needle)
     const uint32_t *n = needle->data;
 
     /*
-     * Boyer-Moore-Horspool.  The bad-character table is indexed by the low
-     * 12 bits of a codepoint rather than the whole codepoint: a full table
-     * for UTF-32 would need 4 GiB, and a lossy index is safe here because a
-     * shift that is too small only causes a redundant comparison, never a
-     * missed match.  The low 12 bits cover ASCII and Latin-1 exactly, which
-     * is where the common cases live.
-     *
-     * For a single-codepoint needle there is no window to skip within, so
-     * fall back to a plain scan.
+     * A single-codepoint needle has no window to skip within, so it always
+     * scans.  So does any needle searched for in a haystack too short to repay
+     * a skip table: each window offset is compared with one memcmp.
      */
     if (nlen == 1) {
         for (ssize_t i = 0; i <= limit; i++) {
@@ -1493,7 +1511,26 @@ menai_string_find(MenaiString *haystack, MenaiString *needle)
         return -1;
     }
 
-    enum { SKIP_SIZE = 1 << 12 };
+    if (hlen < MENAI_FIND_SKIP_MIN_HAYSTACK) {
+        for (ssize_t i = 0; i <= limit; i++) {
+            if (memcmp(h + i, n, (size_t)nlen * sizeof(uint32_t)) == 0) {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /*
+     * Boyer-Moore-Horspool.  The bad-character table is indexed by the low byte
+     * of a codepoint rather than the whole codepoint: a full table for UTF-32
+     * would need 4 GiB, and a lossy index is safe here because a shift that is
+     * too small only causes a redundant comparison, never a missed match.  The
+     * low byte covers ASCII exactly, which is where the common cases live, and
+     * sizing the table to a byte rather than to the low 12 bits cuts its
+     * initialisation by a factor of sixteen.
+     */
+    enum { SKIP_SIZE = 1 << 8 };
     ssize_t skip[SKIP_SIZE];
     for (int i = 0; i < SKIP_SIZE; i++) {
         skip[i] = nlen;

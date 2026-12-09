@@ -57,6 +57,7 @@ _SEARCH_CASES = {
     "search long/present": _search_case(20000, 16, True),
     "search short needle": _search_case(20000, 2, False),
     "search needle=haystack": _search_case(20000, 20000, True),
+    "search short haystack": {**_search_case(48, 2, True), "fold": 2000},
 }
 
 _HASH_CASES = {
@@ -86,10 +87,35 @@ def _search_expr(case_input: dict) -> str:
     The haystack arrives as injected bytes and is converted to a string at
     runtime, for the same reason the needle is constructed rather than written
     as a literal.
+
+    A case may carry a "fold" count, which searches that many times inside one
+    timed execution.  A single search of a short haystack completes in tens of
+    nanoseconds, which the fixed cost of entering the VM would swamp, so the
+    fold amplifies the per-search cost until it is what the case measures.
+
+    The folded search appends a codepoint chosen by the loop index to the
+    haystack before searching it.  Without that, the haystack and the needle are
+    both loop-invariant and the search is exactly the work a later optimisation
+    pass is entitled to move out of the loop, which would leave the case
+    measuring nothing.  Appending one codepoint costs a copy of the haystack and
+    cannot be hoisted, because its operand changes on every iteration.
     """
     needle = _needle_expr(case_input["needle"])
+    haystack = '(bytes->string (dict-get inputs "input-data"))'
+    fold = case_input.get("fold")
+    if fold is None:
+        return f"(string-index {haystack} {needle})"
+
     return (
-        f'(string-index (bytes->string (dict-get inputs "input-data")) {needle})'
+        f"(let ((h {haystack})"
+        f"      (n {needle})"
+        '      (pad (list->string (list "a" "b"))))'
+        "  (fold-list"
+        "    (lambda (acc i)"
+        "      (integer+ acc"
+        "        (string-index (string-concat h (string-nth pad (integer% i 2))) n)))"
+        "    0"
+        f"    (range 0 {fold})))"
     )
 
 
