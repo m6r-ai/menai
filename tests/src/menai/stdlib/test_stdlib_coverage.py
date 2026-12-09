@@ -31,26 +31,24 @@ _MODULE_SUFFIX = ".menai"
 #
 # Six modules are absent, each for an instruction no input can execute rather
 # than for a missing test.  The suite that owns each case states it in its own
-# header; in summary:
+# header; in summary, naming the function the coverage report names:
 #
-#   deflate-compress  arms of `align-writer` and `writer->bytes` at call sites
-#                     whose writer is byte-aligned by construction, and the
-#                     floor of four in `code-length-count`
-#   gif-encode        a duplicated loop exit the compiler emits for a loop
-#                     written as a self-recursive call
-#   jpeg-decode       the default of an integer switch, which has no type to be
-#                     exhaustive over, and the zero-size arm of `extend` as
-#                     inlined into `decode-ac-value`, which rejects a zero-size
-#                     symbol before it can get there
-#   png-decode        a type test on a value the compiler cannot see is already
-#                     of that type, and the arm of `normalise-pixel`'s match for
-#                     a `colour-type` that is not an integer
-#   pptx-decode       `decode-part`'s arm for a part with no byte content, as
-#                     inlined into `decode-parts-under`, whose parts the filter
-#                     ahead of it has already restricted to bytes
-#   regexp            `scan`'s guard on its back edge
+#   deflate-compress  the byte-aligned arms of `align-writer` and `writer->bytes`
+#                     at call sites whose writer is aligned by construction, and
+#                     the floor of four in `code-length-count`
+#   gif-encode        a duplicated loop exit in `frame-bytes`
+#   jpeg-decode       `frame-type-name`'s match fall-through, which the caller's
+#                     gate leaves no marker for, and the zero-size arm of
+#                     `extend` in `decode-ac-value`
+#   png-decode        the false arm of `(string? typ)` in `decode`, and of
+#                     `(integer? colour-type)` in the per-row lambda
+#   pptx-decode       `decode-parts-under`'s arm for a part whose content is not
+#                     bytes, which `parts-under` has already excluded
+#   regexp            `scan`'s `pos > length` exit on its back edge
 #
-# Each follows from what the compiler can see, so none can be closed by a test.
+# Each is either an instruction the compiler emits that no proof can retire, or
+# an arm a module's own invariant keeps out of reach.  None is a gap these tests
+# could close.
 _FULLY_COVERED = frozenset({
     "base64-decode", "base64-encode", "bmp-decode", "bmp-encode", "complex",
     "csv-decode", "csv-encode", "deflate-decompress", "docx-decode", "docx-encode", "gif-decode",

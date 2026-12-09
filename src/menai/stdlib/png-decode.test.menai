@@ -1,13 +1,14 @@
 ; Tests for png-decode.menai
 ;
-; Three instructions of the module cannot be executed.  Both are arms of a test on
-; a value the compiler cannot see is already of one type, so they remain in the
-; bytecode after the branch around them has been specialised:
+; Two arms of the module cannot be executed.  Each survives as the false arm of a
+; type test on a value the compiler cannot see is already of that type, after the
+; branch around it has been specialised:
 ;
-;   - the `(string? type)` test in `decode` around the `bytes->string` call that
-;     produced `type`;
-;   - the arm of `normalise-pixel`'s match that a `colour-type` which is not an
-;     integer would take, where the header has already been read as an integer.
+;   - `(string? typ)` in `decode`, where `typ` is the `bytes->string` result that
+;     `read-chunk` returns as the first element of its tuple;
+;   - `(integer? colour-type)` in the per-row lambda, around the arm of
+;     `normalise-pixel`'s match that a `colour-type` which is not an integer would
+;     take, where the header has already been read as an integer.
 
 (let ((png-mod (import "png-decode"))
       (t (import "menai-test"))

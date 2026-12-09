@@ -1,7 +1,7 @@
 ; Tests for pptx-decode.menai
 ;
-; One instruction of the module cannot be executed: the arm of `decode-part` that
-; answers #none for a part whose content is not bytes, as inlined into
+; One arm of the module cannot be executed: the one that answers #none for a part
+; whose content is not bytes, as `decode-part` is inlined into
 ; `decode-parts-under`.  `parts-under` selects only parts whose content is bytes,
 ; so that copy never rejects one.  The same arm is live in `relationships-of-part`,
 ; which a package may genuinely omit a part for.
