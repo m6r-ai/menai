@@ -97,6 +97,22 @@ becomes unreferenced. Folding `list-length` deletes the literal and every elemen
 reads — safe because Menai is pure, and consistent with dead-binding elimination.
 See [ADR-0070](../../docs/adr/0070-accessor-on-a-container-literal-folds.md).
 
+### A phi result is defined once per arm, and the slot allocator must survive that
+
+Phi elimination writes a phi result from every predecessor, so its register id has several
+definitions. `allocate_slots` scans linearly and gives each definition its own lifetime, which
+makes such a register look dead between its copies; it hands the slot to the next value that
+needs one, and the next copy writes over it. Nothing is damaged while nothing else is live
+across the copies — a join holding one phi result — and everything is damaged when two are, so a
+pass that adds a second phi to a join must expect this: it was a real miscompile in
+`deflate-compress` before the allocator repaired it.
+
+The repair is deliberately narrow. A register whose own definitions never had another value
+allocated into its slot between them is left where the scan put it, so adding a phi does not
+silently shift the slots of everything else in the function. Do not widen it to a blanket
+reservation: that moves unrelated slots, and it costs a copy in every loop that was relying on
+two values sharing one.
+
 ### A `COPY` retains its source and `MOVE` is reserved for a transfer
 
 `Opcode.COPY` (formerly `MOVE`), `MenaiVCodeCopy` and `is_phi_copy` are one operation: it

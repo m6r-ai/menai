@@ -19,6 +19,8 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeBuiltin,
     MenaiVCodeFunction,
     MenaiVCodeJump,
+    MenaiVCodeJumpIfTrue,
+    MenaiVCodeLabel,
     MenaiVCodeLoadConst,
     MenaiVCodeMakeClosure,
     MenaiVCodeCopy,
@@ -26,7 +28,7 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeReg,
     MenaiVCodeReturn,
 )
-from menai.menai_value import MenaiInteger
+from menai.menai_value import MenaiBoolean, MenaiInteger
 from menai.vcode.menai_vcode_allocator import allocate_slots
 
 
@@ -152,3 +154,84 @@ class TestFoldedConstantCopyKeepsSelfLoopGroup:
         slot_map = allocate_slots(func)
 
         assert slot_map.slot_of(_reg(2, "updated")) == slot_map.slot_of(_reg(0, "index"))
+
+
+def _join_with_two_phi_results():
+    """
+    Build a VCode function whose join block holds two phi results:
+
+      entry:  r1 = LOAD_CONST #t
+              JUMP_IF_TRUE r1, else
+              r2 = LOAD_CONST 1
+              r3 = LOAD_CONST 2
+              r6 = r2                     ; phi copy, first arm
+              r7 = r3                     ; phi copy, first arm
+              JUMP join
+      else:   r4 = LOAD_CONST 3
+              r5 = LOAD_CONST 4
+              r6 = r4                     ; phi copy, second arm
+              r7 = r5                     ; phi copy, second arm
+      join:   r8 = integer+ [r6, r7]
+              return r8
+
+    Each phi result has one definition per arm, so both r6 and r7 are live from
+    the point the second arm's copies execute until the sum, and the two ranges
+    overlap.
+    """
+    cond = _reg(1, "cond")
+    then_left, then_right = _reg(2, "then-left"), _reg(3, "then-right")
+    else_left, else_right = _reg(4, "else-left"), _reg(5, "else-right")
+    left_phi, right_phi = _reg(6, "left"), _reg(7, "right")
+    total = _reg(8, "total")
+
+    instrs = (
+        MenaiVCodeLoadConst(dst=cond, value=MenaiBoolean(value=True)),
+        MenaiVCodeJumpIfTrue(cond=cond, label="else"),
+        MenaiVCodeLoadConst(dst=then_left, value=MenaiInteger(value=1)),
+        MenaiVCodeLoadConst(dst=then_right, value=MenaiInteger(value=2)),
+        MenaiVCodeCopy(
+            dst=left_phi, src=then_left, is_phi_copy=True
+        ),
+        MenaiVCodeCopy(
+            dst=right_phi, src=then_right, is_phi_copy=True
+        ),
+        MenaiVCodeJump(label="join"),
+        MenaiVCodeLabel(name="else"),
+        MenaiVCodeLoadConst(dst=else_left, value=MenaiInteger(value=3)),
+        MenaiVCodeLoadConst(dst=else_right, value=MenaiInteger(value=4)),
+        MenaiVCodeCopy(
+            dst=left_phi, src=else_left, is_phi_copy=True
+        ),
+        MenaiVCodeCopy(
+            dst=right_phi, src=else_right, is_phi_copy=True
+        ),
+        MenaiVCodeLabel(name="join"),
+        MenaiVCodeBuiltin(
+            dst=total,
+            op="integer+",
+            args=(
+                MenaiVCodeOperand.of_reg(left_phi),
+                MenaiVCodeOperand.of_reg(right_phi),
+            ),
+        ),
+        MenaiVCodeReturn(value=MenaiVCodeOperand.of_reg(total)),
+    )
+    return MenaiVCodeFunction(instrs=instrs)
+
+
+class TestJoinWithTwoPhiResults:
+    """Two phi results live across one join must not share a slot."""
+
+    def test_the_two_results_have_different_slots(self):
+        func = _join_with_two_phi_results()
+        slot_map = allocate_slots(func)
+
+        assert slot_map.slot_of(_reg(6, "left")) != slot_map.slot_of(_reg(7, "right"))
+
+    def test_the_arm_temporaries_have_different_slots(self):
+        """Each arm's two constants are live until their copies, so they differ too."""
+        func = _join_with_two_phi_results()
+        slot_map = allocate_slots(func)
+
+        assert slot_map.slot_of(_reg(2, "then-left")) != slot_map.slot_of(_reg(3, "then-right"))
+        assert slot_map.slot_of(_reg(4, "else-left")) != slot_map.slot_of(_reg(5, "else-right"))

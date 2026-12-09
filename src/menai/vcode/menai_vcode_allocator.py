@@ -17,6 +17,19 @@ A linear scan is used for all other registers:
    own independent lifetime: from the definition index to the last use before
    the next redefinition of the same register id (or end of list).
 
+   A register that is defined more than once cannot be allocated from those
+   lifetimes alone.  A phi result is written by one copy per arm, so its slot is
+   released at each copy and handed to the next value that needs one, while the
+   copies in the other arms write the same slot again.  A join holding a single
+   phi result gets away with it because nothing else is live across it, and one
+   holding two does not: the second result is live at the first result's copies.
+   Such a register is therefore assigned one slot that is reserved for the whole
+   function and never reused, exactly as a param or a loop-carried variable is —
+   but only where the scan actually wrote over it.  A register whose own
+   definitions never have another value allocated into its slot between them is
+   left exactly where the scan put it, so the common single-phi join is
+   unaffected.
+
 2. Walk the instruction list forward.  At each definition point assign the
    lowest slot not currently occupied by a live register.  When a register is
    redefined, its previous definition is killed first, freeing its slot for
@@ -270,6 +283,32 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
 
         for reg_id in defs:
             _kill_if_dead(reg_id, idx)
+
+    # A register that an instruction defines more than once is not a linear-scan
+    # value, and the scan can silently damage one.  Phi elimination writes a phi
+    # result once per arm, so the same register id has several definitions at
+    # points the scan treats as separate lifetimes: the slot is released at the
+    # end of each definition's lifetime and handed to whatever needs one next,
+    # and the next copy then overwrites that value.  A single phi result gets
+    # away with it because nothing else is live across its copies; a join holding
+    # two does not, and the two results share a slot with both live.
+    #
+    # The optimistic slot is therefore kept unless another value is defined into
+    # it between two of this register's own definitions, which is the case that
+    # does the damage.  Such a register is moved to a slot above everything the
+    # scan allocated; the slot it held simply becomes free, so a function with no
+    # conflict is allocated exactly as it was without this repair.
+    for reg_id, def_indices in sorted(reg_defs.items()):
+        if len(def_indices) < 2 or reg_id in fixed_reg_id_set:
+            continue
+
+        if not _slot_written_between_definitions(
+            instr_defs, slots, slots[reg_id], def_indices
+        ):
+            continue
+
+        slots[reg_id] = next_new_slot
+        next_new_slot += 1
 
     # Ensure slot_count covers all assigned slots.
     slot_count = next_new_slot
@@ -912,6 +951,30 @@ def _has_no_other_copy(
             return False
 
     return True
+
+
+def _slot_written_between_definitions(
+    instr_defs: Sequence[Sequence[int]],
+    slots: dict[int, int],
+    slot: int,
+    def_indices: Sequence[int],
+) -> bool:
+    """
+    Return True if an instruction between two of `def_indices` defines into `slot`.
+
+    A register defined more than once keeps one slot for the value its last
+    definition wrote, so a write into that slot between two of its own
+    definitions destroys the value the earlier one was carrying.  A write
+    elsewhere, or none at all, leaves the register the linear scan's slot to
+    reuse and costs nothing.
+    """
+    for previous, following in zip(def_indices, def_indices[1:]):
+        for idx in range(previous + 1, following):
+            for defined_id in instr_defs[idx]:
+                if slots.get(defined_id) == slot:
+                    return True
+
+    return False
 
 
 def definition_lifetimes(
