@@ -77,6 +77,7 @@ is_no_dest_opcode(int opcode)
     case OP_JUMP_IF_FALSE:
     case OP_JUMP_IF_TRUE:
     case OP_SWITCH_INTEGER:
+    case OP_SWITCH_ENUM:
     case OP_RETURN_IF_FALSE:
     case OP_RETURN_IF_TRUE:
     case OP_RAISE_ERROR:
