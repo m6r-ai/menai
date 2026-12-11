@@ -6,6 +6,12 @@ writes the corresponding C definitions to src/menai/vm/menai_vm_opcodes.h:
 the opcode values, the per-opcode constant-foldability masks, the per-opcode
 operand-type contracts, and the per-opcode result type.
 
+The operand-type contract is what a MENAI_DEBUG_TYPES build checks each
+instruction against, so the emitted table is the whole specification of those
+checks: one table drives every position, and a position the table does not
+declare has no check.  An opcode that takes operands but declares no contract
+therefore fails such a build outright rather than being silently unchecked.
+
 The result type of an opcode-backed builtin is read from the type-signature
 table, which is its authority, rather than declared a second time beside the
 opcode.  The internal opcodes — the ones no builtin is backed by — are declared
@@ -92,10 +98,10 @@ def _internal_result_types(base: Path) -> dict[str, str | None]:
     """
     Return the result type each internal opcode establishes, by member name.
 
-    This table lives beside the type numbering rather than here, because the
-    emitter replays the validator's transfer function when it computes the
-    declared block-entry states, and a second copy of "what does this opcode
-    establish" would let the two disagree — which shows up as a rejected claim.
+    This table lives beside the type numbering rather than here so that the
+    facts about a type are stated in one module.  A second copy of "what does
+    this opcode establish" would let the two disagree, and the disagreement
+    would surface only as a wrong entry in the generated header.
     """
     path = base / "src" / "menai" / "bytecode" / "menai_type_codes.py"
     table = _module_assignments(path).get("INTERNAL_RESULT_TYPES")
@@ -370,34 +376,34 @@ def main() -> None:
     lines.append("};")
     lines.append("")
 
-    # Declaration flags: an opcode whose contract was never declared is
-    # unverified rather than unrestricted.  A zero here with a non-zero
-    # argument count is the audit's list of operand reads that no check covers.
-    lines.append("/*")
-    lines.append(" * Set for an opcode whose operand-type contract is declared in the Opcode")
-    lines.append(" * enum.  A zero entry means the contract has never been declared, so the")
-    lines.append(" * validator's type-evidence pass cannot justify any of its operand reads.")
-    lines.append(" */")
-    lines.append(
-        "static const unsigned char MENAI_OPCODE_TYPES_DECLARED"
-        "[MENAI_OPCODE_COUNT] = {"
-    )
-    for name, value, _arg_count, _const_mask, types_token in matches:
-        declared = 1 if _parse_types(types_token) else 0
-        lines.append(f"    [{value}] = {declared},  /* {name} */")
-
-    lines.append("};")
+    # Totality of the contract is a property of the build rather than of a run.
+    # An opcode with operands and no declaration has nothing a check can be
+    # generated from, and every configuration reads the same table, so the build
+    # that generates it refuses to compile rather than emitting an instruction
+    # no check covers.  The set is known here, at generation time, which is why
+    # the failure is a build failure and why it can name the opcodes.
+    undeclared = [
+        name for name, _value, arg_count, _const_mask, types_token in matches
+        if int(arg_count or 0) > 0 and not _parse_types(types_token)
+    ]
+    if undeclared:
+        lines.append(
+            "#error \"opcode takes operands but declares no contract, so no check "
+            "can be generated for it: " + ", ".join(undeclared) + "\""
+        )
+    else:
+        lines.append("/* Every opcode with operands declares its contract. */")
     lines.append("")
 
     # Result types: what each opcode establishes for the slot its destination
-    # names, so the audit can carry a proven type forward within a block
-    # instead of requiring a guard on every read of a value it just computed.
+    # names.  The projection exists so that the facts about a type are derived
+    # from one source; nothing at run time consumes it today.
     lines.append("/*")
     lines.append(" * Per-opcode result type: the type an instruction establishes for the slot")
     lines.append(" * its destination names.  MENAI_OPT_UNRESTRICTED means the opcode")
-    lines.append(" * establishes nothing.  LOAD_CONST, COPY and MOVE are resolved by the audit")
-    lines.append(" * itself: the first takes the type of the constant it loads, and the other")
-    lines.append(" * two take the type their source proves.")
+    lines.append(" * establishes nothing.  LOAD_CONST, COPY and MOVE establish nothing here:")
+    lines.append(" * the first takes the type of the constant it loads, and the other two")
+    lines.append(" * take the type their source proves.")
     lines.append(" */")
     lines.append(
         "static const unsigned char MENAI_OPCODE_RESULT_TYPES"

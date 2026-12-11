@@ -63,7 +63,29 @@ reviewed and it's really hard to review something that tries to do more than one
 
 ## Verifying your changes
 
-Before submitting any change, run the full suite of static analysis tools:
+Before submitting any change, build the extension and run every test:
+
+```bash
+make test
+```
+
+`make test` builds if it needs building and runs the whole suite, including the
+standard library module tests. `make test-fast` skips those while you iterate.
+
+Then run the operand-type checks, which exist only in a debug build:
+
+```bash
+make test-types
+```
+
+The release build omits every one of those checks, so this is the only way to
+exercise the operands the compiler's type analysis assumes. The target builds
+the checked extension, runs the full suite, and then restores the release
+build, so it is safe to run before benchmarking. A failure is a compiler bug or
+a wrong declaration rather than a failing test, which is why CI runs the same
+configuration.
+
+Finally, run the static analysis tools:
 
 ```bash
 python -m tools.code_checker

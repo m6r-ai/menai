@@ -190,6 +190,17 @@ it appears as the input grows, often beyond the sizes the benchmark cases use.
   All checks must pass cleanly before the work is done. It runs mypy, pylint, and the style
   checker described under Code generation. Contributors get the same rules from
   `CONTRIBUTING.md`; keep the two consistent when a rule changes.
+- Run `make test-types` as well, which builds the VM with the per-instruction operand-type
+  checks and runs the full suite against them. Release builds omit those checks, so this is
+  the only configuration in which the operands the type analysis assumes are exercised, and
+  CI runs it for that reason (ADR-0084). A failure there is a compiler bug or a wrong
+  declaration, never a failing test.
+- Build through the Makefile's targets, not `setup.py` directly. The extension is a product
+  of the sources *and* of the `MENAI_DEBUG_*` configuration, and distutils tracks only the
+  sources, so `setup.py` alone will reuse objects from whichever configuration was built
+  last and produce an extension without the checks you asked for. The targets record the
+  configuration in a stamp, so switching between them is a real rebuild in either
+  direction.
 
 ## Code generation
 

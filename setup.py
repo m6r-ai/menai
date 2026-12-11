@@ -80,6 +80,19 @@ extensions = [
             f"{_MENAI_VM_SRC}/menai_vm_vector.c",
         ],
         include_dirs=[_MENAI_VM_SRC],
+        #
+        # The generated header is a real input to every translation unit, but
+        # distutils tracks only the .c files it compiles.  Without this a
+        # header-only change (an _op(...) edit) reuses stale objects, which
+        # silently produces an extension built against the previous tables.
+        #
+        # This does not cover a change of MENAI_DEBUG_* configuration:
+        # distutils does not track -D flags, so switching configurations here
+        # reuses the previous objects and produces an extension without the
+        # requested checks.  Use the Makefile's build targets, which record the
+        # configuration they built and clear the objects when it changes.
+        #
+        depends=[f"{_MENAI_VM_SRC}/menai_vm_opcodes.h"],
         extra_compile_args=(
             ["/O2", "/std:c11", "/WX"] if sys.platform == "win32"
             else [_posix_optimisation_level(), "-std=c11", "-Werror"]
@@ -90,6 +103,8 @@ extensions = [
             [("MENAI_DEBUG_MAGIC", "1")] if os.environ.get("MENAI_DEBUG_MAGIC") else []
         ) + (
             [("MENAI_DEBUG_GC", "1")] if os.environ.get("MENAI_DEBUG_GC") else []
+        ) + (
+            [("MENAI_DEBUG_TYPES", "1")] if os.environ.get("MENAI_DEBUG_TYPES") else []
         ),
     ),
 ]

@@ -43,13 +43,21 @@ def _op(
     imposes no requirement on that position.  An empty tuple declares that the
     opcode imposes no requirement on any position.
 
+    A declared type asserts two things about the position it names: that the
+    opcode reads it on every path the instruction executes, and that the value
+    there is a source operand rather than an immediate the instruction encodes.
+    A check is emitted ahead of the instruction from this declaration, so a
+    position read only on one path would raise on a correct program, and
+    declaring a type for a count, index or jump target would check a field that
+    holds a number rather than a value.
+
     The declaration is the opcode's half of the operand contract.  It is what
-    the validator's type-evidence pass reads to decide which operand reads must
-    be justified by a preceding guard, so a missing entry is a silently
-    unverified operand.  For every opcode-backed builtin the declaration must
-    agree with the builtin's entry in the type-signature table, and a test
-    asserts that it does: the signature table remains the authority, and this
-    is its per-opcode projection into the VM.
+    a MENAI_DEBUG_TYPES build checks each operand read against, so an opcode
+    that declares nothing has no check, and the build that emits the tables
+    refuses to compile while one exists.  For every opcode-backed builtin the
+    declaration must agree with the builtin's entry in the type-signature
+    table, and a test asserts that it does: the signature table remains the
+    authority, and this is its per-opcode projection into the VM.
     """
     return (n, arg_count, const_mask, types)
 

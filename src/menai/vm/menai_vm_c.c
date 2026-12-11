@@ -493,6 +493,49 @@ operand(MenaiValue **constants_items, MenaiValue **frame_regs, int field, int is
     return frame_regs[field];
 }
 
+#ifdef MENAI_DEBUG_TYPES
+/*
+ * debug_operand_matches — does a resolved operand have the declared type?
+ *
+ * `declared` is one of the MENAI_OPT_* identifiers the generated operand-type
+ * table uses, which number the types `menai_type_codes.py` lists.  It is never
+ * MENAI_OPT_UNRESTRICTED, because the caller skips those positions.
+ *
+ * A mismatch means the compiler's type analysis and the opcode's declaration
+ * disagree, so the opcode is about to read a value of a type it does not
+ * expect: the build that can report that raises, and the release build would
+ * reinterpret the payload instead.  See ADR-0084.
+ *
+ * An identifier this function does not recognise is a failure rather than a
+ * pass: a type added to the numbering must be given a check here, and doing so
+ * silently by defaulting to "matches" would leave that position unchecked.
+ */
+static int
+debug_operand_matches(MenaiValue *value, int declared)
+{
+    switch (declared) {
+    case MENAI_OPT_UNRESTRICTED: return 1;
+    case MENAI_OPT_BOOLEAN: return IS_MENAI_BOOLEAN(value);
+    case MENAI_OPT_BYTES: return IS_MENAI_BYTES(value);
+    case MENAI_OPT_DICT: return IS_MENAI_DICT(value);
+    case MENAI_OPT_ENUM: return IS_MENAI_ENUM(value);
+    case MENAI_OPT_ENUMTYPE: return IS_MENAI_ENUMTYPE(value);
+    case MENAI_OPT_FLOAT: return IS_MENAI_FLOAT(value);
+    case MENAI_OPT_FUNCTION: return IS_MENAI_FUNCTION(value);
+    case MENAI_OPT_INTEGER: return IS_MENAI_INTEGER(value);
+    case MENAI_OPT_LIST: return IS_MENAI_LIST(value);
+    case MENAI_OPT_NONE: return IS_MENAI_NONE(value);
+    case MENAI_OPT_SET: return IS_MENAI_SET(value);
+    case MENAI_OPT_STRING: return IS_MENAI_STRING(value);
+    case MENAI_OPT_STRUCT: return IS_MENAI_STRUCT(value);
+    case MENAI_OPT_STRUCTTYPE: return IS_MENAI_STRUCTTYPE(value);
+    case MENAI_OPT_SYMBOL: return IS_MENAI_SYMBOL(value);
+    case MENAI_OPT_VECTOR: return IS_MENAI_VECTOR(value);
+    default: return 0;
+    }
+}
+#endif
+
 /*
  * return_operand — resolve a return value and take an owned reference to it.
  *
@@ -756,6 +799,56 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
              */
             vs->_trace.instr_counts[frame->instr_base + cur_ip]++;
         }
+
+#ifdef MENAI_DEBUG_TYPES
+        /*
+         * The debug build's oracle over the type analysis.
+         *
+         * Operand types are declared once, per opcode, in the Opcode enum, and
+         * projected into the generated tables by tools/gen_opcode_defs.py.  This
+         * checks every position a declaration names against the value the
+         * opcode is about to read, so an opcode that assumes a type the
+         * analysis did not establish is reported here rather than reinterpreting
+         * the payload.  A mismatch is a compiler bug, not a program error, and
+         * it can only be seen in this build.  See ADR-0084.
+         *
+         * A position the opcode does not encode, or one whose contract is
+         * unrestricted, is skipped.  A position the tag marks as a
+         * constant-pool index is resolved through the pool, so a folded
+         * operand is checked as well as a register one.
+         *
+         * The tables are indexed by opcode, so an opcode outside the table is
+         * reported the way the switch's default arm would report it, before
+         * the index is used.
+         */
+        if (MENAI_UNLIKELY(opcode < 0 || opcode >= MENAI_OPCODE_COUNT)) {
+            vm_err = MENAI_ERR_UNIMPLEMENTED_OPCODE;
+            goto error;
+        }
+
+        {
+            const int debug_src[3] = {
+                src0,
+                (int)((word >> SRC1_SHIFT) & FIELD_MASK),
+                (int)(word & FIELD_MASK),
+            };
+            const int debug_nargs = (int)MENAI_OPCODE_ARG_COUNT[opcode];
+
+            for (int pos = 0; pos < 3 && pos < debug_nargs; pos++) {
+                const int declared = (int)MENAI_OPCODE_OPERAND_TYPES[opcode][pos];
+                if (declared == MENAI_OPT_UNRESTRICTED) {
+                    continue;
+                }
+
+                MenaiValue *checked = operand(
+                    constants_items, frame_regs, debug_src[pos], tag & (1 << pos));
+                if (MENAI_UNLIKELY(!debug_operand_matches(checked, declared))) {
+                    vm_err = MENAI_ERR_TYPE_MISMATCH;
+                    goto error;
+                }
+            }
+        }
+#endif
 
         switch (opcode) {
         case OP_LOAD_NONE: {

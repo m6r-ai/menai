@@ -35,6 +35,36 @@ SO_FILES := \
 	$(patsubst src/menai/vm/%.c, src/menai/vm/%$(EXT_SUFFIX), $(SO_CORE_SOURCES))
 
 #
+# The compiled extension is a product of the sources *and* of the MENAI_DEBUG_*
+# configuration, but distutils tracks only the sources.  Left to itself,
+# `make build` after `make build-types` therefore does nothing: the debug-built
+# extension still looks up to date, the release recipe never runs, and the tree
+# stays in a configuration AGENTS.md forbids benchmarking, so a later
+# measurement silently describes the wrong build.
+#
+# A build writes a stamp named for the configuration it produced and deletes
+# the stamps of the others, so the stamp present says which configuration the
+# extension is, and its timestamp says when that configuration was built.  A
+# target therefore depends on its own stamp and is out of date exactly when a
+# different configuration was built, or when the sources changed since.
+#
+# Comparing the configuration in the build recipe instead would need either a
+# prerequisite that always runs — which makes the extension itself always out
+# of date — or a comparison outside the recipe, which make cannot express
+# without also always running it.
+#
+CONFIG_STAMP_DIR := build
+CONFIG_PREFIX := $(CONFIG_STAMP_DIR)/menai-config-
+CONFIG_STAMP := $(CONFIG_PREFIX)release
+DEBUG_CONFIG_STAMPS := \
+	$(CONFIG_PREFIX)types \
+	$(CONFIG_PREFIX)leaks \
+	$(CONFIG_PREFIX)magic \
+	$(CONFIG_PREFIX)debug \
+	$(CONFIG_PREFIX)gc
+ALL_CONFIG_STAMPS := $(CONFIG_STAMP) $(DEBUG_CONFIG_STAMPS)
+
+#
 # Build all extensions in-place.
 #
 .PHONY: build
@@ -44,11 +74,22 @@ build: $(SO_FILES)
 $(GEN_OPCODE_HEADER): src/menai/bytecode/menai_bytecode.py tools/gen_opcode_defs.py
 	$(PYTHON) -m tools.gen_opcode_defs
 
-$(SO_FILES): $(C_SOURCES) $(GEN_OPCODE_HEADER)
+$(SO_FILES): $(C_SOURCES) $(GEN_OPCODE_HEADER) $(CONFIG_STAMP)
 	@rm -f $(SO_FILES)
 	@rm -rf build/temp.* build/lib.*
 	$(PYTHON) setup.py build_ext --inplace
-	@mkdir -p build && touch $@
+	@mkdir -p $(CONFIG_STAMP_DIR) && touch $(SO_FILES)
+
+#
+# Each build records the configuration it produced by stamping its own file and
+# retiring the others.  `filter-out` keeps a stamp's own recipe from deleting
+# the stamp it is about to write, which would make it look out of date again on
+# the next invocation.
+#
+$(CONFIG_STAMP): $(C_SOURCES) $(GEN_OPCODE_HEADER)
+	@mkdir -p $(CONFIG_STAMP_DIR)
+	@rm -f $(filter-out $@,$(ALL_CONFIG_STAMPS))
+	@touch $@
 
 #
 # Build with the leak detector enabled (MENAI_DEBUG_LEAKS).
@@ -59,7 +100,9 @@ build-leaks: $(GEN_OPCODE_HEADER)
 	@rm -f $(SO_FILES)
 	@rm -rf build/temp.* build/lib.*
 	MENAI_DEBUG_LEAKS=1 $(PYTHON) setup.py build_ext --inplace
-	@mkdir -p build && touch $(SO_FILES)
+	@mkdir -p $(CONFIG_STAMP_DIR) && touch $(SO_FILES)
+	@rm -f $(filter-out $(CONFIG_PREFIX)leaks,$(ALL_CONFIG_STAMPS))
+	@touch $(CONFIG_PREFIX)leaks
 
 #
 # Build with use-after-free magic detection enabled (MENAI_DEBUG_MAGIC).
@@ -70,7 +113,9 @@ build-magic: $(GEN_OPCODE_HEADER)
 	@rm -f $(SO_FILES)
 	@rm -rf build/temp.* build/lib.*
 	MENAI_DEBUG_MAGIC=1 $(PYTHON) setup.py build_ext --inplace
-	@mkdir -p build && touch $(SO_FILES)
+	@mkdir -p $(CONFIG_STAMP_DIR) && touch $(SO_FILES)
+	@rm -f $(filter-out $(CONFIG_PREFIX)magic,$(ALL_CONFIG_STAMPS))
+	@touch $(CONFIG_PREFIX)magic
 
 #
 # Build with both leak detector and magic detection enabled.
@@ -81,7 +126,23 @@ build-debug: $(GEN_OPCODE_HEADER)
 	@rm -f $(SO_FILES)
 	@rm -rf build/temp.* build/lib.*
 	MENAI_DEBUG_LEAKS=1 MENAI_DEBUG_MAGIC=1 $(PYTHON) setup.py build_ext --inplace
-	@mkdir -p build && touch $(SO_FILES)
+	@mkdir -p $(CONFIG_STAMP_DIR) && touch $(SO_FILES)
+	@rm -f $(filter-out $(CONFIG_PREFIX)debug,$(ALL_CONFIG_STAMPS))
+	@touch $(CONFIG_PREFIX)debug
+
+#
+# Build with the per-instruction operand-type checks enabled
+# (MENAI_DEBUG_TYPES).
+#
+.PHONY: build-types
+
+build-types: $(GEN_OPCODE_HEADER)
+	@rm -f $(SO_FILES)
+	@rm -rf build/temp.* build/lib.*
+	MENAI_DEBUG_TYPES=1 $(PYTHON) setup.py build_ext --inplace
+	@mkdir -p $(CONFIG_STAMP_DIR) && touch $(SO_FILES)
+	@rm -f $(filter-out $(CONFIG_PREFIX)types,$(ALL_CONFIG_STAMPS))
+	@touch $(CONFIG_PREFIX)types
 
 #
 # Build with magic detection and closure-collector / teardown tracing
@@ -94,7 +155,9 @@ build-gc: $(GEN_OPCODE_HEADER)
 	@rm -f $(SO_FILES)
 	@rm -rf build/temp.* build/lib.*
 	MENAI_DEBUG_MAGIC=1 MENAI_DEBUG_GC=1 $(PYTHON) setup.py build_ext --inplace
-	@mkdir -p build && touch $(SO_FILES)
+	@mkdir -p $(CONFIG_STAMP_DIR) && touch $(SO_FILES)
+	@rm -f $(filter-out $(CONFIG_PREFIX)gc,$(ALL_CONFIG_STAMPS))
+	@touch $(CONFIG_PREFIX)gc
 
 #
 # Run the full test suite.
@@ -115,6 +178,30 @@ test-fast:
 	$(PYTHON) -m pytest tests/ --ignore=tests/src/menai/stdlib
 
 #
+# Run the full test suite against the operand-type checks.  ADR-0084 makes this
+# configuration mandatory in CI rather than a convenience: it is the oracle that
+# makes the compiler's type analysis trustworthy, and the release build omits
+# every one of those checks.  A failure here is a compiler bug or a wrong
+# declaration, not a failing test.
+#
+# `build` runs afterwards, so the tree is left in the configuration benchmarks
+# are allowed to run against, and the stamps are what make that restore a real
+# rebuild rather than a silent no-op.  If the suite fails the recipe stops
+# before it, which leaves the debug build in place for diagnosis; `make build`
+# then restores the release build.
+#
+# `build` is invoked as a sub-make so that it re-reads the Makefile, and so that
+# the stamps it finds are the ones `build-types` left.  The environment prefix
+# on the `setup.py` line is scoped to that line, so nothing leaks into it.
+#
+.PHONY: test-types
+
+test-types:
+	$(MAKE) build-types
+	$(PYTHON) -m pytest tests/ -x -q
+	$(MAKE) build
+
+#
 # Remove the compiled .so files, generated opcode header, and cached
 # build artifacts (object files and staged .so in build/temp.* and build/lib.*).
 # Without removing the build dirs, setuptools will skip recompilation
@@ -126,6 +213,7 @@ clean:
 	rm -f $(SO_FILES)
 	rm -f $(GEN_OPCODE_HEADER)
 	rm -rf build/temp.* build/lib.*
+	rm -f $(ALL_CONFIG_STAMPS)
 
 #
 # Remove all build artefacts.

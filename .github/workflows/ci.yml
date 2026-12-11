@@ -121,3 +121,42 @@ jobs:
 
       - name: Run tests
         run: python -m pytest tests/ -x -q
+
+  operand-type-checks:
+    name: Operand-type checks (MENAI_DEBUG_TYPES)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Install build dependencies
+        run: python -m pip install "setuptools>=77.0.0" pytest pytest-cov pylint
+
+      #
+      # The operand-type checks are the oracle that makes the compiler's type
+      # analysis trustworthy, and the release build omits all of them, so this
+      # configuration is mandatory rather than a convenience (ADR-0084).
+      #
+      # One platform is enough: the check is a function of the generated table
+      # and the instruction word, with no platform or ABI input.  The build
+      # directory is removed first because distutils does not track -D flags,
+      # so a stale build would quietly produce a release extension and report
+      # green.
+      #
+      - name: Build C extension with the operand-type checks
+        run: |
+          rm -rf build
+          MENAI_DEBUG_TYPES=1 python setup.py build_ext --inplace
+
+      #
+      # The full suite, including the standard library module tests: the
+      # decoders exercise every opcode, so they are where a wrong declaration
+      # shows up first.  Benchmarks are deliberately absent — a debug build is
+      # slower by design and must never be measured.
+      #
+      - name: Run tests
+        run: python -m pytest tests/ -x -q

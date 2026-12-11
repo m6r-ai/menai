@@ -373,6 +373,21 @@ The C VM supports compile-time debug features via preprocessor defines:
   register-release/collection ordering in the per-execution teardown, and three pool
   invariants (a block returned to a free-list twice, a free-list whose links form a cycle, and
   a closure freed while still in the registry or on a free-list). Build with `make build-gc`.
+- `MENAI_DEBUG_TYPES` — checks every operand an opcode reads against the type its contract
+  declares, for every declared position of every instruction, before the opcode body runs.
+  Both the contract and the check are projected from `Opcode.operand_types()` into the
+  generated `MENAI_OPCODE_OPERAND_TYPES`, so the table and the checks cannot drift and no
+  position is left unchecked; an opcode that takes operands without declaring its contract
+  fails the build outright. A mismatch means the compiler's type analysis and the opcode
+  disagree, and it is reported as a type mismatch where a release build would reinterpret the
+  payload. Build with `make build-types`.
+
+  A check runs ahead of the instruction rather than inside it, on the same path, which is
+  sound only because a declaration means "this opcode reads this position on every path it
+  executes". An operand a builtin reads conditionally must be declared `any`, so that no
+  position is checked whose read a path can skip. That is the one place the debug checks
+  differ from ADR-0083's placement rule for a release build's checks, and the difference is
+  invisible: neither a result nor an error a correct program produces depends on it.
 
 The `MENAI_DEBUG_GC` signals are what distinguish a lifetime bug from a functional one when a
 `MenaiVMState` is reused across many `execute()` calls — the configuration that exposes

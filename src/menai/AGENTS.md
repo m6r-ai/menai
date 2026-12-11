@@ -251,10 +251,11 @@ guard onto the first value, which that block may already guard. `substitute_valu
 re-establishes the invariant as it substitutes for exactly this reason, so a pass that
 rewrites operands by hand rather than through that helper must do the same.
 
-Dropping a guard is sound only when an identical guard already precedes it in the same
-block — never across a branch, and never on the strength of a type fact alone.
-See [ADR-0049](../../docs/adr/0049-hoisting-must-not-introduce-a-raise.md) for why a guard
-may not simply be moved.
+Deleting a guard and moving one are not symmetric.  A check proven redundant — a second guard
+on the same value in the same block, or one whose operand's type the analysis proves — can
+never fire, so deleting it changes neither the result nor the error, and that is unrestricted.
+Moving one is the constrained operation: it may go only where its read goes.
+See [ADR-0083](../../docs/adr/0083-a-type-check-executes-where-its-read-does.md).
 
 ### Function provenance must follow containers
 
@@ -303,7 +304,14 @@ becomes the call's proven fact, which predicate folding and guard insertion both
 Declaring `any` is safe and forfeits optimisation; declaring a specific type that is wrong is a
 miscompile. Every declared result type is checked against the type the builtin actually
 produces, so drift fails a test.
-See [ADR-0061](../../docs/adr/0061-type-signature-table-is-the-builtin-contract.md).
+
+The same declarations also specify the VM's debug-mode checks: the per-opcode operand types are
+their projection, generated mechanically so no position the table declares can be left
+unchecked, and an undeclared contract is a build failure rather than a silent pass. Release
+builds omit those checks because the sealed source bundle makes the compiler the only producer
+of code, so a check at every read would only guard against a bug in the code that chose the
+opcode.
+See [ADR-0084](../../docs/adr/0084-the-signature-table-describes-what-the-vm-checks.md).
 
 ### Menai is pure — dead code elimination is always safe
 

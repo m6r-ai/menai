@@ -7,14 +7,35 @@ it states what each opcode assumes about each of its operands, and
 are generated from.  The signature table remains the authority, so a contract that
 disagrees with it is a bug in the projection rather than in the contract.
 
-An undeclared contract is not a safe default.  The generated "declared" flag exists
-so that a position nothing describes is a build failure, and the assertion below is
-what keeps that true as opcodes are added.
+An undeclared contract is not a safe default: a position nothing describes has no
+check, so the build that emits the tables refuses to compile while one exists.  The
+assertion below is what keeps that true as opcodes are added.
+
+A MENAI_DEBUG_TYPES build checks every position a contract declares against the
+value the opcode receives, so a type in the numbering with no check in the VM, or a
+declaration on a position the opcode cannot encode, would leave part of the
+contract unenforced.  Both are asserted here.
 """
 
+import re
+from pathlib import Path
+
 from menai.bytecode.menai_bytecode import Opcode
+from menai.bytecode.menai_type_codes import TYPE_NAMES
 from menai.bytecode.menai_type_signatures import BUILTIN_TYPE_SIGNATURES
 from menai.menai_builtin_registry import BUILTINS
+
+
+def _vm_source() -> str:
+    """
+    Return the source of the VM file that holds the debug operand checks.
+
+    The path is derived from this file rather than from the working directory, so
+    the test reads the tree it belongs to however pytest was invoked.
+    """
+    base = Path(__file__).resolve().parents[4]
+
+    return (base / "src" / "menai" / "vm" / "menai_vm_c.c").read_text(encoding="utf-8")
 
 
 class TestOperandContracts:
@@ -54,3 +75,39 @@ class TestOperandContracts:
         assert Opcode.STRING_LENGTH.operand_types() == ('string',)
         assert Opcode.STRING_NTH.operand_types() == ('string', 'integer')
         assert Opcode.BYTES_NTH.operand_types() == ('bytes', 'integer')
+
+    def test_every_numbered_type_has_a_debug_check(self):
+        """Each type the tables number has a case in the VM's debug checker.
+
+        This reads the checker's source rather than exercising it, so it proves that
+        a case is written, not that it is reachable: a case that is commented out or
+        behind a condition still matches.  It is a guard against adding a type to the
+        numbering and forgetting the check, and the debug build is what proves the
+        rest.
+        """
+        source = _vm_source()
+        unchecked = [
+            name for name in TYPE_NAMES
+            if not re.search(rf"\bcase MENAI_OPT_{name.upper()}\s*:", source)
+        ]
+
+        assert unchecked == []
+
+    def test_declarations_fit_the_operands_they_describe(self):
+        """No contract declares a type for a position the opcode does not encode.
+
+        A declaration on a position beyond the opcode's operand count is neither a
+        source operand nor an immediate the instruction encodes, so it describes
+        nothing the debug build can check: it is a typo rather than a contract.
+
+        Whether a declared position holds a value rather than an immediate is not
+        stated anywhere in Python, so it cannot be checked here; it is an authoring
+        rule, stated on `_op`.
+        """
+        overlong = [
+            (opcode.name, opcode.arg_count(), opcode.operand_types())
+            for opcode in Opcode
+            if len(opcode.operand_types()) > opcode.arg_count()
+        ]
+
+        assert overlong == []

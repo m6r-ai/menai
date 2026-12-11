@@ -38,9 +38,8 @@ contract the type analysis reads and the specification the VM's checks implement
   result type is checked against the type the builtin produces by a test, so an entry that
   drifts fails that test rather than silently miscompiling.
 - **The per-opcode declarations are the projection of that table into the VM.** The generated
-  `MENAI_OPCODE_OPERAND_TYPES` table, the per-opcode argument count and the "contract was
-  declared" flag are derived from the same source and cannot drift from it; a test asserts
-  the agreement.
+  `MENAI_OPCODE_OPERAND_TYPES` table and the per-opcode argument count are derived from the
+  same source and cannot drift from it; a test asserts the agreement.
 - **Release builds omit the per-instruction checks; debug builds implement them from the
   table.** In release, the compiler is the only producer of code (D5), so a check at each
   read would guard against a bug in code the language already trusts to choose the opcode.
@@ -92,8 +91,8 @@ generated table is a projection, not a second source.
 - Two behaviours of the same program are possible across build configurations when the
   analysis is wrong, which makes the debug build mandatory in CI rather than a convenience.
 - A debug build is meaningfully slower, so benchmarks must not be run against it.
-- The table's "declared" flag now has a second meaning: an undeclared contract is a position
-  no check covers, which in a debug build is a build failure rather than a missing guard.
+- Totality is enforced where the tables are generated, so an undeclared contract fails every
+  build rather than only the one configuration that would have checked it.
 
 ## Related
 
