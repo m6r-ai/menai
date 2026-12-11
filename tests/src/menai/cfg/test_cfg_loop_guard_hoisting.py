@@ -413,3 +413,57 @@ class TestGuardHoistingFromNonEntryBlocks:
           (count-chars 0))
         """)
         assert result == 11
+
+
+class TestGuardOnReassignedParameterStaysInLoop:
+    """
+    A guard on a value a back edge rebinds is re-executed on every iteration.
+
+    The peeled block runs on the first iteration only, so a check moved there
+    would speak for the value the first iteration saw and leave every later
+    iteration's value unchecked — the failure ADR-0083 forbids.  A parameter is
+    the case that hides, because when the loop is not the whole function its
+    parameter definition sits outside the loop region and looks invariant.
+    """
+
+    def test_reassigned_parameter_guard_not_peeled(self):
+        """
+        'mask' and 'table' are both parameters of a loop that is not the
+        function's entry block, and the back edge rebinds both.  Their
+        ASSERT_INTEGER guard must stay inside the loop.
+
+        (let ((build (lambda (mask table)
+                       (if (integer>=? mask 4)
+                           table
+                           (build (integer+ mask 1)
+                                  (vector-with table mask (integer-bit-and mask 1))))))
+              (flip (lambda (n) (if (integer<=? n 0) 0 (flop (integer- n 1)))))
+              (flop (lambda (n) (if (integer<=? n 0) (vector 0) (flip (integer- n 1))))))
+          (build (flip 2) (flop 2)))
+
+        'table' is fed by 'flop', whose return type is ambiguous, so the
+        guard on it cannot be deleted.
+        """
+        src = """
+        (let ((build
+                  (lambda (mask table)
+                    (if (integer>=? mask 4)
+                        table
+                        (build
+                          (integer+ mask 1)
+                          (vector-with table mask (integer-bit-and mask 1))))))
+                 (flip (lambda (n) (if (integer<=? n 0) 0 (flop (integer- n 1)))))
+                 (flop (lambda (n) (if (integer<=? n 0) (vector 0) (flip (integer- n 1))))))
+          (build (flip 2) (flop 2)))
+        """
+        code = _compile(src)
+        build = _loop_function(code, "build")
+        target = _self_loop_target(build)
+        assert target is not None
+        guard_indices = _find_all_asserts(build, Opcode.ASSERT_VECTOR)
+        assert guard_indices, "the guard on the reassigned parameter is present"
+        assert any(gi >= target for gi in guard_indices), (
+            "a guard on a value the back edge rebinds must be re-executed "
+            "inside the loop, because the peeled block speaks only for the "
+            "first iteration's value"
+        )

@@ -387,11 +387,23 @@ The check on a loop-invariant value read only in the body is therefore paid once
 iteration unless something puts it on a path that runs exactly when the body's reads run.
 Loop rotation creates such a path: its header test executes on the first iteration only, so
 a block inserted between the header and the body runs exactly when the first body read runs.
-That is where `MenaiCFGLoopRotation` peels the body's movable guards.  It is the recovery
+That is where `MenaiCFGLoopRotation` peels the body's movable head.  It is the recovery
 ADR-0083 leaves available, because deleting the check needs a type the analysis can prove and
 an element read out of an untyped container has none.
+
+A guard whose operand is the *result* of a loop-invariant read cannot move without the read,
+and the read cannot move without the guard: moving the read alone leaves the later reader
+unchecked.  The peel therefore moves the two together, which is why a peeled read's result is
+live across every later iteration and the VCode builder must treat it as hoisted.  Two
+constraints bound what may move.  A value a back edge rebinds is not invariant however it was
+defined — when a loop is not the whole function its parameters are defined outside the loop
+region and look invariant, and a check moved for them would speak only for the first
+iteration's value.  And a read that a phi in the same block carries must not move, because phi
+elimination writes the phi's incoming values as copies at the end of the predecessor, ahead of
+that block's own instructions.
 See [ADR-0083](../../docs/adr/0083-a-type-check-executes-where-its-read-does.md).
 See [ADR-0085](../../docs/adr/0085-an-inlined-argument-is-evaluated-where-the-call-evaluated-it.md).
+See [ADR-0086](../../docs/adr/0086-a-loop-invariant-read-moves-with-the-guard-on-its-result.md).
 
 ### Reordering a block must respect guards and closure patches
 

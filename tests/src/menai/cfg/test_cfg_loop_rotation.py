@@ -14,6 +14,9 @@ verify that:
   - The peeled entry test is retained so an empty input skips the loop, and
     folds away entirely when its operands are constants (so the loop is
     skipped without a runtime comparison).
+  - A read out of a loop-invariant container is peeled with the guard on its
+    result, so it is evaluated once per loop entry rather than once per
+    iteration, and its guard moves with it.
   - The compiled code produces correct results.
   - Functions without a self-loop are unaffected.
 """
@@ -107,6 +110,35 @@ def _count_op(code, opcode) -> int:
         n += _count_op(nested, opcode)
 
     return n
+
+
+def _find_all_ops(code, opcode) -> list[int]:
+    """Return the instruction indices of every occurrence of `opcode`."""
+    return [
+        i for i, instr in enumerate(code.instructions)
+        if unpack_instruction(instr).opcode == int(opcode)
+    ]
+
+
+def _self_loop_target(code) -> int | None:
+    """
+    Return the instruction index of the loop's body entry, or None.
+
+    A rotated loop ends with a conditional backward jump (the rotated test) and
+    an unrotated one with an unconditional backward jump; either way the jump's
+    target is the first instruction of the body.
+    """
+    for i, instr in enumerate(code.instructions):
+        op = unpack_instruction(instr)
+        if op.opcode == int(Opcode.JUMP) and op.src0 < i:
+            return op.src0
+
+        if op.opcode in (
+            int(Opcode.JUMP_IF_FALSE), int(Opcode.JUMP_IF_TRUE),
+        ) and op.src1 < i:
+            return op.src1
+
+    return None
 
 
 class TestLoopRotation:
@@ -851,3 +883,127 @@ class TestBackEdgeRotationIsPerEdge:
         menai = Menai()
 
         assert menai.evaluate(self.FLAT_NESTED_LOOP) == 64
+
+
+class TestFirstIterationPeelOfInvariantReads:
+    """
+    A read out of a loop-invariant container moves into the peeled block.
+
+    The guard on the read's result cannot move on its own, because its operand
+    does not exist at loop entry, and it cannot stay behind once the read has
+    moved, because the later reader would then be unchecked (ADR-0083).  The
+    two therefore move together, into the block that runs exactly when the
+    body's first read runs.
+    """
+
+    SOURCE = """
+    (let ((scan
+              (lambda (board row c acc)
+                (if (integer>=? c 9)
+                    acc
+                    (let ((v (vector-nth (vector-nth board row) c)))
+                      (scan board
+                            row
+                            (integer+ c 1)
+                            (if (integer=? v 0) acc (list-prepend acc v))))))))
+      (scan (vector (vector 1 2 3)) 0 0 (list)))
+    """
+
+    def test_invariant_read_peeled_before_the_back_edge(self):
+        """
+        `board` and `row` are passed through unchanged by the back edge, so
+        `(vector-nth board row)` is the same value on every iteration.  It is
+        peeled past the entry test and before the body, where it executes once
+        per loop entry rather than once per iteration.
+
+        `c` is reassigned, so the read that indexes by it stays in the body.
+        """
+        scan = _loop_function(_compile(self.SOURCE), "scan")
+        target = _self_loop_target(scan)
+        assert target is not None
+        reads = _find_all_ops(scan, Opcode.VECTOR_NTH)
+        assert len(reads) == 2, (
+            "there are two reads: one out of the outer vector, one out of the row"
+        )
+
+        # The body starts at the back-edge target, so a read before it runs on
+        # the first iteration only.  The read that indexes by the reassigned
+        # counter must stay at or after it.
+        assert reads[0] < target, (
+            "the loop-invariant read is peeled past the entry test and before "
+            "the loop body, so it runs once per entry rather than once per "
+            "iteration"
+        )
+        assert reads[1] >= target, (
+            "a read that indexes by the reassigned counter stays in the body"
+        )
+
+    def test_guard_on_peeled_read_precedes_it(self):
+        """
+        The guard on the peeled read's result executes in the same block, after
+        the read and before every other reader of the value it guards.
+        """
+        scan = _loop_function(_compile(self.SOURCE), "scan")
+        target = _self_loop_target(scan)
+        assert target is not None
+        read_index = _find_all_ops(scan, Opcode.VECTOR_NTH)[0]
+        guards = _find_all_ops(scan, Opcode.ASSERT_VECTOR)
+        assert guards, "the peeled read keeps its guard"
+        assert guards[0] > read_index, (
+            "the guard on the read's result follows the read it checks"
+        )
+        assert guards[0] < target, (
+            "the guard is peeled with the read, not left in the body to be "
+            "re-executed on every iteration"
+        )
+
+    def test_invariant_read_produces_correct_results(self):
+        """
+        End-to-end: the peeled read keeps its value across the back edge, so
+        every iteration reads the row the first iteration read.
+        """
+        from menai import Menai
+        menai = Menai()
+
+        result = menai.evaluate("""
+        (let ((collect
+                  (lambda (rows r c acc)
+                    (if (integer>=? r 3)
+                        acc
+                        (if (integer>=? c 4)
+                            (collect rows (integer+ r 1) 0 acc)
+                            (let ((row (vector-nth rows r)))
+                              (collect rows
+                                       r
+                                       (integer+ c 1)
+                                       (list-append acc (vector-nth row c)))))))))
+          (collect (vector (vector 1 2 3 4)
+                           (vector 5 6 7 8)
+                           (vector 9 10 11 12))
+                   0
+                   0
+                   (list)))
+        """)
+        assert result == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+
+    def test_reassigned_parameter_read_not_peeled(self):
+        """
+        A read whose operand a back edge rebinds is a different value on the
+        next iteration, so it stays in the body and is re-executed.
+        """
+        src = """
+        (let ((scan
+                  (lambda (rows i acc)
+                    (if (integer>=? i 3)
+                        acc
+                        (scan rows (integer+ i 1) (integer+ acc (vector-nth rows i)))))))
+          (scan (vector 1 2 3) 0 0))
+        """
+        scan = _loop_function(_compile(src), "scan")
+        target = _self_loop_target(scan)
+        assert target is not None
+        reads = _find_all_ops(scan, Opcode.VECTOR_NTH)
+        assert reads and all(read >= target for read in reads), (
+            "a read that indexes by the reassigned counter must not move out "
+            "of the loop"
+        )

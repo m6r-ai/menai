@@ -65,6 +65,10 @@ also executing on the zero-trip path that ADR-0083 protects.  That block is
 created here whenever the body computes something invariant across iterations.
 The back edge then enters the body past it, so later iterations neither
 re-check a value that has not changed nor recompute a value they already hold.
+A read out of a loop-invariant container moves with the guard on its result:
+that is the case ADR-0083 leaves open, because the check cannot be deleted
+(nothing proves the element's type) and cannot be hoisted on its own (its
+operand only exists once the read has run).
 See `_peel_first_iteration`.
 
 A decided back-edge usually needs no continue block at all: it jumps at the
@@ -163,6 +167,22 @@ from menai.cfg.menai_cfg_optimization_pass import (
     compute_dominators,
 )
 from menai.menai_error import MenaiInternalError
+
+
+# Instructions the first-iteration peel may move on their own: a read of an
+# existing container whose operands are all available at loop entry.  The
+# make-* constructors and `MenaiCFGMakeClosureInstr` are deliberately absent.
+# They manufacture a fresh value, and a value the peel block computes is live
+# across the back edge, so nothing downstream can own it uniquely; hoisting an
+# allocation therefore trades an amortised in-place build for a copy
+# (ADR-0063), which on a large input is a slowdown big enough to be mistaken
+# for a hang.  A read of an existing container returns a value the loop already
+# shares, so moving it has no such effect.  `MenaiCFGConstInstr` is excluded
+# too: a constant is available at loop entry by construction.
+INVARIANT_READ_INSTR_TYPES = (  # pylint: disable=invalid-name
+    MenaiCFGBuiltinInstr,
+    MenaiCFGStructGetIndexedInstr,
+)
 
 
 class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
@@ -635,9 +655,9 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         next_block_id: int,
     ) -> tuple[int, list[MenaiCFGBlock], dict[int, int]] | None:
         """
-        Peel the body's loop-invariant guards into a first-iteration block.
+        Peel the body's loop-invariant head into a first-iteration block.
 
-        Returns None when the body holds no guard that can move, and otherwise
+        Returns None when nothing in the body can move, and otherwise
         (the id a back edge should enter, the function's replacement block list,
         the self-loop blocks that moved).  The last is keyed by the old block id,
         because a self-loop terminator that was in the body is now in the rest
@@ -650,12 +670,38 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         the paths that reach the body's reads — not on the zero-trip path, which
         is what forbids hoisting these guards into the preamble.
 
-        Only a guard whose operand already exists at loop entry moves: one on a
-        value defined outside the loop, or on a parameter or phi no back edge
-        rebinds.  Such a value is the same on every iteration, so a check that
-        passed on the first iteration can never fire on a later one, and
-        re-running it is pure cost.  A guard on a value the loop reassigns stays:
-        its first-iteration value says nothing about the rest.
+        Two kinds of instruction move.  A guard whose operand already exists at
+        loop entry moves: one on a value defined outside the loop, or on a
+        parameter or phi no back edge rebinds.  Such a value is the same on every
+        iteration, so a check that passed on the first iteration can never fire
+        on a later one, and re-running it is pure cost.  A guard on a value the
+        loop reassigns stays: its first-iteration value says nothing about the
+        rest.
+
+        A read moves when all of its operands qualify the same way, and its guard
+        moves with it.  The pairing is what ADR-0083 requires and what a
+        guard-only peel cannot reach: the guard at issue checks the result of the
+        read, so its operand does not exist at loop entry and it cannot move on
+        its own, while leaving it behind once the read has moved would leave the
+        later reader unchecked \u2014 the operand would be reinterpreted as the
+        guarded type instead of raising.  Adding each moved read's result to
+        `available` as the walk proceeds is what keeps the two together: the guard
+        that follows the read in the body finds its operand available, and lands
+        in the same block, after it.
+
+        A read that a phi in the body carries is not moved.  Phi elimination
+        writes a phi's incoming values as copies at the end of the predecessor,
+        ahead of that block's own instructions, so a read moved out of the block
+        would be written after the copy and the first iteration would carry
+        whatever the slot held before \u2014 a wrong program rather than a slow one.
+
+        The instructions that move keep their relative order, and a read may not
+        pass an instruction that stays behind and can raise: whether a program
+        raises, and which error it raises, is part of its meaning (ADR-0082), so
+        the peel must not reorder two raising instructions.  A guard is exempt
+        from that test, because guard insertion places it immediately before the
+        read it protects and there is therefore no raising instruction between it
+        and the head of the block for it to cross.
         """
         if body.patch_instrs:
             return None
@@ -669,16 +715,32 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         available = self._values_available_at_loop_entry(
             func, header.id, loop_ids, rebound,
         )
+        referenced = self._referenced_value_ids(func)
+        carried = self._phi_carried_value_ids(body)
 
         peeled: list[MenaiCFGInstr] = []
         remaining: list[MenaiCFGInstr] = []
+        blocked = False
         for instr in body.instrs:
             if isinstance(instr, MenaiCFGGuardInstr):
                 if instr.value.id in available:
                     peeled.append(instr)
                     continue
 
+            result = getattr(instr, 'result', None)
+            if (
+                not blocked
+                and result is not None
+                and result.id not in carried
+                and self._is_movable_read(instr, available, referenced)
+            ):
+                peeled.append(instr)
+                available.add(result.id)
+                continue
+
             remaining.append(instr)
+            if not isinstance(instr, (MenaiCFGConstInstr, MenaiCFGPhiInstr)):
+                blocked = True
 
         if not peeled or not remaining:
             return None
@@ -733,6 +795,69 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
 
         return rest_id, new_blocks, {body.id: rest_id}
 
+    def _is_movable_read(
+        self,
+        instr: MenaiCFGInstr,
+        available: set[int],
+        referenced: set[int],
+    ) -> bool:
+        """
+        Return True if `instr` is a read the peeled block may compute.
+
+        A read moves when it takes an existing container apart rather than
+        building a value, every operand already exists at loop entry, and
+        something consumes the result.  A definition nothing reads is left where
+        it is: there is nothing to gain from moving it once per entry.
+        """
+        if not isinstance(instr, INVARIANT_READ_INSTR_TYPES):
+            return False
+
+        result = getattr(instr, 'result', None)
+        if result is None or result.id not in referenced:
+            return False
+
+        return all(
+            operand_id in available for operand_id in value_ids_in_instr(instr)
+        )
+
+    def _phi_carried_value_ids(self, block: MenaiCFGBlock) -> set[int]:
+        """
+        Return the ids of the values a phi in `block` takes as an incoming value.
+
+        Phi elimination writes those values as copies at the end of the incoming
+        predecessor, ahead of that block's own instructions, so the copy of a
+        value defined in the block runs before every instruction of the block
+        that defines it.  Such a value cannot be moved out of the block.
+        """
+        return {
+            value.id
+            for instr in block.instrs
+            if isinstance(instr, MenaiCFGPhiInstr)
+            for value, _ in instr.incoming
+        }
+
+    def _referenced_value_ids(self, func: MenaiCFGFunction) -> set[int]:
+        """
+        Return every value id that an instruction, patch or terminator reads.
+
+        A definition is not a reference to itself, so a value absent from the
+        result is one nothing consumes, and moving it into the peel block would
+        buy nothing.
+        """
+        referenced: set[int] = set()
+        for block in func.blocks:
+            for instr in block.instrs:
+                referenced.update(value_ids_in_instr(instr))
+
+            for patch in block.patch_instrs:
+                referenced.add(patch.closure.id)
+                referenced.add(patch.value.id)
+
+            if block.terminator is not None:
+                referenced.update(value_ids_in_term(block.terminator))
+
+        return referenced
+
     def _values_available_at_loop_entry(
         self,
         func: MenaiCFGFunction,
@@ -748,11 +873,11 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         value's first-iteration value is whatever the caller passed, and the back
         edge supplies a different one afterwards.
 
-        A guard moved out of the body may only check one of these values, since
-        the peeled block runs before the body has computed anything.  Nothing the
-        body defines qualifies, including a phi the body holds: its incoming
-        copies are emitted at the end of the body's predecessors, so on the first
-        iteration it is written after the peeled block has run.
+        A guard or read moved out of the body may only use one of these values,
+        since the peeled block runs before the body has computed anything.
+        Nothing the body defines qualifies, including a phi the body holds: its
+        incoming copies are emitted at the end of the body's predecessors, so on
+        the first iteration it is written after the peeled block has run.
         """
         available: set[int] = set()
         for block in func.blocks:
@@ -763,6 +888,15 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
 
                 result = getattr(instr, 'result', None)
                 if result is None:
+                    continue
+
+                # A value a back edge rebinds is a different value on the next
+                # iteration, so it is not available however it was defined.  A
+                # function-level self-loop's parameters are defined in the entry
+                # block, which is outside the loop region whenever the loop is
+                # not the whole function, so this test cannot be left to the
+                # header branch below.
+                if result.id in rebound:
                     continue
 
                 if outside:
@@ -778,10 +912,7 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
                 ):
                     available.add(result.id)
 
-                elif (
-                    isinstance(instr, (MenaiCFGParamInstr, MenaiCFGPhiInstr))
-                    and result.id not in rebound
-                ):
+                elif isinstance(instr, (MenaiCFGParamInstr, MenaiCFGPhiInstr)):
                     available.add(result.id)
 
         return available
