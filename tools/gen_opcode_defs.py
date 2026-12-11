@@ -160,20 +160,25 @@ def _builtin_opcodes(base: Path) -> dict[str, str]:
     return result
 
 
-def _result_types(
+def _check_result_types(
     opcode_names: list[str],
     signatures: dict[str, tuple[tuple[object, ...], object]],
     builtin_opcodes: dict[str, str],
     internal: dict[str, str | None],
-) -> dict[str, str | None]:
+) -> None:
     """
-    Return the type each opcode establishes for its destination, by member name.
+    Fail the generator unless every opcode's result type is accounted for.
 
-    Every opcode must be accounted for: either a builtin is backed by it, in
-    which case the signature table says what it produces, or it is an internal
-    opcode declared in `_INTERNAL_RESULT_TYPES`.  An opcode in neither table
-    would silently establish nothing, so that is a build failure rather than a
-    default.
+    Either a builtin is backed by the opcode, in which case the signature table
+    says what it produces, or it is an internal opcode declared in
+    `INTERNAL_RESULT_TYPES`.  An opcode in neither table would silently
+    establish nothing for its destination, so that is a build failure rather
+    than a default.
+
+    The facts are not emitted: nothing reads a result type at run time, so the
+    table this used to produce had no consumer.  What is retained is the
+    agreement it enforced, which is what catches an opcode added without
+    deciding what it produces.
     """
     result: dict[str, str | None] = {}
     conflicts: list[str] = []
@@ -210,8 +215,6 @@ def _result_types(
               + " (add them to _INTERNAL_RESULT_TYPES or back them with a builtin)",
               file=sys.stderr)
         sys.exit(1)
-
-    return result
 
 
 def _parse_types(token: str) -> tuple[str, ...]:
@@ -286,7 +289,7 @@ def main() -> None:
 
     type_names = _type_names(base)
     type_numbers = {name: index + 1 for index, name in enumerate(type_names)}
-    results = _result_types(
+    _check_result_types(
         loose,
         _builtin_signatures(base),
         _builtin_opcodes(base),
@@ -395,27 +398,6 @@ def main() -> None:
         lines.append("/* Every opcode with operands declares its contract. */")
     lines.append("")
 
-    # Result types: what each opcode establishes for the slot its destination
-    # names.  The projection exists so that the facts about a type are derived
-    # from one source; nothing at run time consumes it today.
-    lines.append("/*")
-    lines.append(" * Per-opcode result type: the type an instruction establishes for the slot")
-    lines.append(" * its destination names.  MENAI_OPT_UNRESTRICTED means the opcode")
-    lines.append(" * establishes nothing.  LOAD_CONST, COPY and MOVE establish nothing here:")
-    lines.append(" * the first takes the type of the constant it loads, and the other two")
-    lines.append(" * take the type their source proves.")
-    lines.append(" */")
-    lines.append(
-        "static const unsigned char MENAI_OPCODE_RESULT_TYPES"
-        "[MENAI_OPCODE_COUNT] = {"
-    )
-    for name, value, _arg_count, _const_mask, _types in matches:
-        kind = results[name]
-        number = 0 if kind is None else type_numbers[str(kind)]
-        lines.append(f"    [{value}] = {number},  /* {name} */")
-
-    lines.append("};")
-    lines.append("")
     lines.append("#endif /* MENAI_VM_OPCODES_H */")
     lines.append("")
 

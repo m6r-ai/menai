@@ -31,9 +31,12 @@ TYPE_NAMES = (
 
 # What each opcode that no builtin is backed by establishes for its destination,
 # keyed by Opcode member name.  An entry of None means the opcode either writes
-# no destination or establishes nothing.  This is the single statement of those
-# facts: the generator projects it into the C table so that a reader sees one
-# description rather than two that can drift.
+# no destination or establishes nothing.
+#
+# Nothing reads this at run time.  The generator checks that every opcode is
+# accounted for by either this table or a builtin's signature, so that an opcode
+# added without deciding what it produces fails the build rather than silently
+# establishing nothing.
 #
 # LOAD_CONST, COPY and MOVE are absent: the first takes the type of the constant
 # it loads, and the other two take the type their source proves.
