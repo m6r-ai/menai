@@ -71,14 +71,22 @@ the region boundaries an inner loop's analysis depends on, so inner-first
 ordering avoids having to re-derive every loop's structure after each
 rotation.
 
-The rotated test is a full copy of the header block's test instructions
-(everything except the param and free-var definitions), not just the branch
-condition.  The header block also holds the guards and intermediate
+The rotated test is a copy of the header block's test instructions
+(everything except the param, free-var and phi definitions), not just the
+branch condition.  The header block also holds the guards and intermediate
 computations the test depends on, and those must be re-executed on every
-iteration just as the condition must.  Copying the whole test and remapping
-its result SSA values to fresh ids keeps the copy self-contained while its
+iteration just as the condition must.  Copying the test and remapping its
+result SSA values to fresh ids keeps the copy self-contained while its
 operands continue to reference the parameter and free-var values, which the
 back-edge moves update in place.
+
+A guard is the one instruction the copy drops.  When its operand is not
+rebound by the back-edge, the value the copy would check is the one the header
+already checked, so the repeated check can never fire; deleting a check that
+cannot fire changes neither a result nor an error, and it keeps the loop from
+paying a compare per iteration for a proof it already holds (ADR-0083).  A
+guard on a rebound value stays, because a loop-carried value is a different
+value on the next iteration.
 
 Applicability
 -------------
@@ -290,15 +298,17 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
                 retarget[self_loop_block.id] = next_block_id - 1
                 continue
 
+            copy_instrs = self._rotated_test_instrs(func, header, test_instrs, self_loop)
+
             remap: dict[int, MenaiCFGValue] = {}
-            for instr in test_instrs:
+            for instr in copy_instrs:
                 result = getattr(instr, 'result', None)
                 if result is not None:
                     remap[result.id] = MenaiCFGValue(id=next_id, hint=result.hint)
                     next_id += 1
 
             new_instrs = tuple(
-                self._clone_with_remap(instr, remap) for instr in test_instrs
+                self._clone_with_remap(instr, remap) for instr in copy_instrs
             )
             new_cond = remap.get(branch.cond.id, branch.cond)
 
@@ -519,23 +529,73 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         untouched.  A `MenaiIRLoop` back-edge binds `param_vals` instead, so
         the slot for an arg is the loop-carried phi at that position.
         """
+        rebound = self._rebound_value_ids(func, self_loop)
+        return not any(
+            operand_id in rebound
+            for instr in test_instrs
+            for operand_id in value_ids_in_instr(instr)
+        )
+
+    def _rotated_test_instrs(
+        self,
+        func: MenaiCFGFunction,
+        header: MenaiCFGBlock,
+        test_instrs: list[MenaiCFGInstr],
+        self_loop: MenaiCFGSelfLoopTerm,
+    ) -> list[MenaiCFGInstr]:
+        """
+        Return the header test instructions the rotated test should re-execute.
+
+        A guard the header already performs is dropped when its operand is not
+        rebound by this back-edge.  The operand then holds, at the rotated test,
+        the value it held when the header guard ran, so the repeated check can
+        never fire.  A check that cannot fire may be deleted, and this is the one
+        form of guard elimination that is free: it changes neither a result nor an
+        error (ADR-0083).  Keeping it would have the loop pay a compare per
+        iteration for a proof it already holds.
+
+        A guard on a rebound value stays: a loop-carried value is a different
+        value on the next iteration, so the header's check says nothing about it.
+        """
+        rebound = self._rebound_value_ids(func, self_loop)
+        checked = {
+            (instr.value.id, instr.expected_type)
+            for instr in header.instrs
+            if isinstance(instr, MenaiCFGGuardInstr)
+        }
+
+        return [
+            instr for instr in test_instrs
+            if not (
+                isinstance(instr, MenaiCFGGuardInstr)
+                and instr.value.id not in rebound
+                and (instr.value.id, instr.expected_type) in checked
+            )
+        ]
+
+    def _rebound_value_ids(
+        self, func: MenaiCFGFunction, self_loop: MenaiCFGSelfLoopTerm,
+    ) -> set[int]:
+        """
+        Return the ids of the values this back-edge rebinds.
+
+        A function-level self-loop binds its args positionally onto the loop's
+        params, so the value rebound at a position is the param there.  A
+        `MenaiIRLoop` back-edge binds `param_vals`, so the value rebound is the
+        loop-carried phi at that position.  A position whose arg is the value
+        itself rebinds nothing.
+        """
         if self_loop.param_vals is not None:
             slots = list(self_loop.param_vals)
 
         else:
             slots = self._param_slots(func)[:len(self_loop.args)]
 
-        rebound = {
+        return {
             slot.id
             for slot, arg in zip(slots, self_loop.args)
             if arg.id != slot.id
         }
-
-        return not any(
-            operand_id in rebound
-            for instr in test_instrs
-            for operand_id in value_ids_in_instr(instr)
-        )
 
     def _param_slots(self, func: MenaiCFGFunction) -> list[MenaiCFGValue]:
         """
