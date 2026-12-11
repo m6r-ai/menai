@@ -26,6 +26,15 @@ from menai.bytecode.menai_type_signatures import BUILTIN_TYPE_SIGNATURES
 from menai.menai_builtin_registry import BUILTINS
 
 
+#
+# The number of source operands a packed instruction can carry: `pack_instruction`
+# encodes src0, src1 and src2, and the debug build's check iterates the same three
+# positions.  A contract may not declare a position beyond this, because no check
+# would run for it.
+#
+ENCODED_OPERAND_COUNT = 3
+
+
 def _vm_source() -> str:
     """
     Return the source of the VM file that holds the debug operand checks.
@@ -108,6 +117,23 @@ class TestOperandContracts:
             (opcode.name, opcode.arg_count(), opcode.operand_types())
             for opcode in Opcode
             if len(opcode.operand_types()) > opcode.arg_count()
+        ]
+
+        assert overlong == []
+
+    def test_every_declared_position_is_within_the_encoded_fields(self):
+        """No opcode declares more operands than an instruction can encode.
+
+        The debug build checks positions 0 to 2, because that is all an
+        instruction word carries: `pack_instruction` has src0, src1 and src2
+        and nothing beyond them.  A contract declaring a fourth operand would
+        be silently unchecked there, so the limit is asserted rather than
+        assumed.
+        """
+        overlong = [
+            (opcode.name, opcode.arg_count())
+            for opcode in Opcode
+            if opcode.arg_count() > ENCODED_OPERAND_COUNT
         ]
 
         assert overlong == []
