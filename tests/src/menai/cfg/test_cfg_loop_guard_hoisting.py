@@ -1,17 +1,24 @@
 """
 Tests for loop-invariant guard hoisting via the LICM pass.
 
-When a function contains a self-loop, loop-invariant guards (redundant on all
-iterations after the first) are hoisted into a preamble block by the LICM
-pass.  Guards are hoisted from blocks that dominate the back-edge (the block
-containing the SelfLoopTerm).  The self-loop's jump target is set to the
-loop-entry block (skipping the preamble), so the hoisted guards execute once
-on function entry rather than on every iteration.
+When a function contains a self-loop, a loop-invariant guard is hoisted into a
+preamble block by the LICM pass only when the block holding it dominates the
+hoist target, so that the guard executes on every path that runs the preamble
+and on no path that does not.  The self-loop's jump target is set to the
+loop-entry block (skipping the preamble), so a hoisted guard executes once on
+function entry rather than on every iteration.
+
+A guard in a loop-body block that does not dominate the hoist target stays
+where its reader is.  The zero-trip path runs the preamble and no iteration at
+all, so a guard hoisted out of the body would fire on a path that never reads
+the value it checks (ADR-0083).
 
 These tests compile Menai source and inspect the resulting bytecode to verify
 that:
-  - Loop-invariant guards are hoisted (the self-loop jump skips them).
-  - Non-loop-invariant guards are kept in the loop body.
+  - Loop-invariant guards whose block dominates the hoist target are hoisted
+    (the self-loop jump skips them).
+  - Non-loop-invariant guards, and guards whose block does not dominate the
+    hoist target, are kept in the loop body.
   - Functions without self-loops are unaffected.
   - The compiled code produces correct results.
 """
@@ -302,14 +309,25 @@ class TestLoopInvariantGuardHoisting:
 
 
 class TestGuardHoistingFromNonEntryBlocks:
-    """Loop-invariant guards in dominating non-entry blocks should be hoisted."""
+    """
+    A guard is hoisted only when its block dominates the hoist target.
 
-    def test_free_var_guard_in_loop_body_hoisted(self):
+    A block that dominates every back edge still leaves the zero-trip path
+    uncovered: that path runs the preamble, so a guard the preamble holds fires
+    there, while the read it protects does not (ADR-0083).
+    """
+
+    def test_free_var_guard_in_loop_body_kept_with_its_reader(self):
         """
         A self-recursive function where a free var is first used inside a
-        conditional branch (not the entry block).  The guard on that free var
-        is loop-invariant and should be hoisted to the preamble even though it
-        is not in the entry block, because the block dominates the back-edge.
+        conditional branch (not the entry block).
+
+        The guard on that free var is loop-invariant, but its block does not
+        dominate the hoist target: the exit test is tested before the branch is
+        entered, so an iteration that exits immediately reaches the preamble
+        without passing through the block.  Hoisting the guard would make it
+        fire on that path, where the value it checks is never read (ADR-0083).
+        The guard therefore stays in the body, immediately before its reader.
 
         (let ((scan
                   (lambda (i)
@@ -326,9 +344,7 @@ class TestGuardHoistingFromNonEntryBlocks:
 
         's' is a free var (captured), never reassigned.  Its ASSERT_STRING
         guard is inserted in the loop body (after the branch), not in the
-        entry block.  The block containing the guard dominates the back-edge
-        (both self-loop blocks are reached through it), so it should be
-        hoisted.
+        entry block.
 
         's' is fed by 'flip', whose return type is ambiguous, so the free
         var's type is not provable and the guard is inserted.
@@ -352,14 +368,21 @@ class TestGuardHoistingFromNonEntryBlocks:
         assert _count_op(scan, Opcode.ASSERT_STRING) == 1
         target = _self_loop_target(scan)
         assert target is not None
-        # The ASSERT_STRING guard should be before the self-loop target,
-        # meaning it has been hoisted to the preamble.
         # The guard's slot depends on slot allocation, so locate it by opcode
-        # rather than by a hard-coded slot number.
+        # rather than by a hard-coded slot number.  It executes inside the loop,
+        # immediately before the string-nth that reads 's'.
         guard_idx = _find_assert_opcode(scan, Opcode.ASSERT_STRING)
         assert guard_idx is not None
-        assert target > guard_idx, (
-            "self-loop must skip the hoisted ASSERT_STRING guard on free var 's'"
+        assert guard_idx >= target, (
+            "an ASSERT_STRING guard in a block that does not dominate the "
+            "hoist target must stay in the loop body"
+        )
+        nth_idx = next(
+            i for i, instr in enumerate(scan.instructions)
+            if unpack_instruction(instr).opcode == int(Opcode.STRING_NTH)
+        )
+        assert guard_idx < nth_idx, (
+            "the guard must precede the read it protects"
         )
 
     def test_correct_results_with_hoisted_body_guard(self):

@@ -355,18 +355,26 @@ runs.  That guard is the precondition for `clean_up_after_branch_rewrite` being 
 a pass at any position; a bypass that does not make the same check is not interchangeable
 with it.
 
-### Hoisting must not introduce a raise on a path that did not have one
+### A check executes where its read does
 
-Purity makes *elimination* safe, not *motion*: Menai expressions can raise, a raise is
-observable (there are no handlers, so it terminates the program), and moving an expression to
-a point that executes on more paths can make a program raise where it previously completed.
+Purity makes *elimination* safe, not *motion*: Menai expressions can raise or read an operand
+whose type the compiler had to check, a raise is observable (there are no handlers, so it
+terminates the program), and moving an expression to a point that executes on more paths can
+make a program raise where it previously completed.  It can also compute a value on a path
+whose reader never runs, or leave a check behind while the read it protects moves — and the
+unchecked opcode then reinterprets the payload, which corrupts memory rather than raising.
 
-A potentially-raising expression may move only to a point guaranteed to execute on every path
-that reached any of its original execution points; one that cannot raise may move freely.
-Which builtins can raise is recorded in the registry beside the opcode and arity so it cannot
-drift; a call, `apply` and `error` raise unconditionally. For loop-invariant code motion the
-condition is that the instruction's block dominates every back-edge block of the loop.
-See [ADR-0049](../../docs/adr/0049-hoisting-must-not-introduce-a-raise.md).
+Two conditions, both required, and the second is the one that is easy to lose.  Nothing may be
+left unchecked: a moving instruction must reach the point it moves to with its operand's guard
+still in front of it.  And nothing new may fire: every path that executes the moved check must
+reach a read of that value.  For loop-invariant code motion a single dominance condition
+satisfies both — the instruction's block must dominate the *hoist target*, not merely every
+back-edge block, because the zero-trip path executes the preamble and no iteration at all.
+
+A check proven redundant may be deleted: it never fires, so the error and the result are
+unchanged.  That is unrestricted, and it is how a guard that loop rotation duplicated is
+removed.  Only motion is constrained.
+See [ADR-0083](../../docs/adr/0083-a-type-check-executes-where-its-read-does.md).
 
 ### Reordering a block must respect guards and closure patches
 

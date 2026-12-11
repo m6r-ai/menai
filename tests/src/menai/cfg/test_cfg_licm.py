@@ -11,11 +11,11 @@ Two rules govern what may be hoisted:
   - An instruction is hoisted only if it is loop-invariant: all of its operands
     are invariant, where constants, free vars, and params the loop does not
     reassign are invariant.
-  - An instruction that can raise is hoisted only from a block that executes on
-    every iteration of the loop, i.e. one that dominates every back-edge block.
-    Hoisting a raising instruction from a block that does not execute on every
-    iteration would make it execute on iterations that previously skipped it,
-    which can make a program raise where it previously completed (ADR-0049).
+  - An instruction that can raise is hoisted only out of a block that dominates
+    the hoist target, or whose result is read by the loop's exit test.  Both
+    conditions make the instruction execute only on paths that read it, so
+    hoisting can neither raise where the program previously completed nor
+    compute a value that no path reads (ADR-0083).
 
 These tests verify that:
   - Loop-invariant computations (builtins, constants) used by the loop are hoisted.
@@ -24,8 +24,8 @@ These tests verify that:
   - Functions without self-loops are unaffected.
   - Guards on params whose type is preserved across the back-edge are hoisted.
   - Guards on params whose type is not preserved are kept in the loop body.
-  - Raising instructions in blocks that do not execute on every iteration are
-    NOT hoisted.
+  - Raising instructions in blocks that neither dominate the hoist target nor
+    feed the exit test are NOT hoisted.
 """
 
 from menai.bytecode.menai_bytecode import Opcode, unpack_instruction
@@ -243,7 +243,7 @@ class TestLoopInvariantComputationHoisting:
             "loop-variant INTEGER_ADD must remain in the loop body"
         )
 
-    def test_loop_invariant_builtin_on_outer_value_hoisted(self):
+    def test_loop_invariant_builtin_on_outer_value_hoisted_with_its_guard(self):
         """
         (lambda (b)
           (let ((loop (lambda (i acc)
@@ -253,12 +253,17 @@ class TestLoopInvariantComputationHoisting:
                                      (integer+ acc (bytes-nth b i)))))))
             (loop 0 0)))
 
-        The loop is lowered to a loop-entry block with a pre-header.  `b` is
-        a param the loop does not reassign, so `(bytes-length b)` is
-        loop-invariant and must be hoisted out of the loop header (only the
-        INTEGER_GTE_P test should remain in the loop).  In particular, loop
-        rotation must not duplicate the hoisted computation into the rotated
-        test.
+        The loop is lowered to a loop-entry block with a pre-header.  `b` is a
+        param the loop does not reassign, so `(bytes-length b)` is loop-invariant,
+        and its result is read by the exit test, which a loop that exits
+        immediately also evaluates.  The read is therefore hoisted above the loop
+        entry with the ASSERT_BYTES on `b` immediately ahead of it: a check must
+        execute where its read does, so the pair moves together and in that order.
+
+        Nothing re-executes it.  The back-edge passes both `i` and `b` through
+        unchanged on this path, so the header test cannot change value across it
+        and rotation retargets the back-edge at the arm the header took, rather
+        than copying the test into a rotated one.
         """
         src = """
         (lambda (b)
@@ -273,17 +278,27 @@ class TestLoopInvariantComputationHoisting:
         loop_fn = _loop_function(code, "loop")
         target = _self_loop_target(loop_fn)
         assert target is not None
-        # BYTES_LENGTH appears once, before the loop entry, and the loop does
-        # not re-execute it (the rotated test does not duplicate it).
         length_indices = [
             i for i, instr in enumerate(loop_fn.instructions)
             if unpack_instruction(instr).opcode == int(Opcode.BYTES_LENGTH)
         ]
-        assert len(length_indices) == 1, (
-            "loop-invariant BYTES_LENGTH must be hoisted exactly once"
-        )
+        assert length_indices, "the BYTES_LENGTH must be present"
         assert target > length_indices[0], (
-            "self-loop must skip the hoisted BYTES_LENGTH"
+            "the hoisted read must sit above the loop entry the back-edge targets"
+        )
+        assert len(length_indices) == 1, (
+            "a read whose test cannot change across the back-edge must not be "
+            "re-executed in a rotated test"
+        )
+        guard_indices = [
+            i for i, instr in enumerate(loop_fn.instructions)
+            if unpack_instruction(instr).opcode == int(Opcode.ASSERT_BYTES)
+        ]
+        assert len(guard_indices) == 1, (
+            "the guard must be emitted exactly once, with the read it protects"
+        )
+        assert guard_indices[0] < length_indices[0], (
+            "the guard must precede the read it protects, in that order"
         )
 
     def test_function_without_self_loop_unaffected(self):
@@ -728,15 +743,16 @@ class TestRaisingInstructionHoisting:
         """)
         assert result == 42
 
-    def test_raising_instruction_on_every_iteration_hoisted(self):
+    def test_raising_instruction_in_loop_body_kept_with_its_reader(self):
         """
-        A raising instruction whose block executes on every iteration may be
-        hoisted: it already ran on the first iteration, so hoisting it to the
-        preamble cannot introduce a raise on an iteration that did not
-        previously execute it.
+        A raising instruction in the loop body stays in the loop body.
 
         (integer/ 100 d) is an operand of the self-loop argument, so its block
-        is on the back-edge path and executes on every iteration.
+        is on the back-edge path and executes on every iteration.  It still does
+        not dominate the hoist target: the exit test runs before the body, so a
+        loop that exits immediately runs the preamble without ever evaluating the
+        division.  Hoisting it would make the division a read on that path, and
+        the program would raise where it previously returned (ADR-0083).
         """
         src = """
         (let ((d 1))
@@ -754,9 +770,10 @@ class TestRaisingInstructionHoisting:
             i for i, instr in enumerate(loop_fn.instructions)
             if unpack_instruction(instr).opcode == int(Opcode.INTEGER_DIV)
         ]
-        assert len(div_indices) == 1, "the INTEGER_DIV must be hoisted exactly once"
-        assert target > div_indices[0], (
-            "self-loop must skip the hoisted INTEGER_DIV"
+        assert len(div_indices) == 1, "the INTEGER_DIV must be present exactly once"
+        assert div_indices[0] >= target, (
+            "a raising instruction in a block that does not dominate the hoist "
+            "target must stay in the loop body"
         )
 
     def test_raising_instruction_on_every_iteration_correct_results(self):
@@ -777,6 +794,38 @@ class TestRaisingInstructionHoisting:
         """)
         assert result == 300
 
+
+class TestGuardPlacementDecidesWhetherAValueIsRead:
+    """
+    A hoisted guard must not fire on a path that never reads the value it checks.
+
+    The smallest case is a loop that exits on its first test, whose body reads a
+    value of the wrong type.  Nothing is wrong with the program: the read never
+    happens, so the result is the accumulator's initial value.  A guard hoisted
+    out of the body into the preamble executes before the exit test and turns
+    that result into a raised error (ADR-0083).
+    """
+
+    SRC = """
+    (let ((f (lambda (n s)
+               (let ((loop (lambda (pos acc)
+                             (if (integer>=? pos n)
+                                 acc
+                                 (loop (integer+ pos 1)
+                                       (integer+ acc (string-length s)))))))
+                 (loop 10 0)))))
+      (f 0 42))
+    """
+
+    def test_zero_trip_loop_returns_its_initial_accumulator(self):
+        """
+        (f 0 42) passes an integer where string-length wants a string, but the
+        loop's body never runs: pos starts at 10 and 10 >= 0, so the exit test
+        takes the accumulator's initial value.  The result is 0.
+        """
+        from menai import Menai
+
+        assert Menai().evaluate(self.SRC) == 0
 
 class TestLoopCarriedValueGuardHoisting:
     """
@@ -901,19 +950,19 @@ class TestInvarianceThroughIndexedStructGet:
 
     If it is missing from the hoistable set, invariance stops at it: the
     struct-get is treated as loop-variant, so every value computed from it is
-    loop-variant too, and a guard on such a value is left in the loop even
-    though the value it guards is loop-invariant.  The guard then re-executes
-    on every iteration.
+    loop-variant too, and a guard on a value computed from it can never be
+    deleted on the strength of the value's type.
     """
 
-    def test_guard_on_value_derived_from_indexed_struct_get_hoisted(self):
+    def test_guard_on_value_derived_from_indexed_struct_get_stays_with_its_reader(self):
         """
-        A guard on a value read out of a struct field is hoisted.
+        A guard on a value read out of a struct field stays in the loop body.
 
         The rubiks-cube benchmark reads a face out of the cube struct and then
-        reads the face's centre sticker.  Both reads are loop-invariant, so the
-        guard on the centre sticker belongs in the preamble, above the loop
-        entry, and must not re-execute on every iteration.
+        reads the face's centre sticker.  Both reads are loop-invariant, but they
+        sit in the loop body, after the exit test: a face check that exits
+        immediately reads no face, so a guard in the preamble would fire on a
+        path that reads nothing (ADR-0083).
 
         The benchmark module is used rather than a hand-written equivalent
         because the rewrite to an indexed read only fires when the analysis can
@@ -948,20 +997,19 @@ class TestInvarianceThroughIndexedStructGet:
             i for i, instr in enumerate(solved.instructions)
             if unpack_instruction(instr).opcode == int(Opcode.ASSERT_INTEGER)
         ]
-        # A guard on a loop-invariant struct field must not re-execute on every
-        # iteration, so the guard on a face's centre sticker must sit above the
-        # entry of the loop that reads that face.
-        #
+        assert guard_indices, "the guard must be retained, not dropped"
+
         # The face check is inlined once per face, so the function holds one loop
-        # per face.  Each loop's preamble is the region between the previous loop's
-        # back-edge and its own entry, and every one of them must carry the guard.
-        preambles = list(zip([0] + [back for _, back in spans], [entry for entry, _ in spans]))
-        assert all(
-            any(lo <= gi < hi for gi in guard_indices)
-            for lo, hi in preambles
-        ), (
-            "a guard on a value derived from a loop-invariant struct field "
-            "must be hoisted into the preamble, or not needed at all"
+        # per face.  The guard sits in the loop body, because the exit test
+        # precedes the struct read: a face check that exits immediately reads no
+        # face at all, so a guard in the preamble would fire on a path that reads
+        # nothing (ADR-0083).  It must therefore never be hoisted above the entry
+        # of the loop whose face it guards, and the body it stays in is
+        # re-executed per iteration.
+        first_entry = min(entry for entry, _ in spans)
+        assert not [gi for gi in guard_indices if gi < first_entry], (
+            "a guard on a value read only in the loop body must not be hoisted "
+            "above the loop entry"
         )
 
 
