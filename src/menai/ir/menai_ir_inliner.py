@@ -935,7 +935,7 @@ def _init_cannot_raise(init: MenaiIRExpr) -> bool:
 
     Only the forms that carry no computation qualify.  A raise is observable and there
     are no handlers, so an init plan that can raise must be evaluated even when the
-    param it seeds is never read; see ADR-0049.
+    param it seeds is never read; see ADR-0083.
     """
     return isinstance(init, (MenaiIRConstant, MenaiIRVariable, MenaiIRQuote, MenaiIREmptyList, MenaiIRLambda))
 

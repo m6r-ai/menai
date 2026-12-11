@@ -26,7 +26,7 @@ instruction is moved to a point where it did not execute before.  The
 dominator condition is what makes the merge sound, including for an expression
 that can raise: a raising expression is merged only where it already executed
 on every path to the merge point, so merging cannot introduce a raise on a path
-that did not have one (ADR-0049).
+that did not have one (ADR-0083).
 
 Mergeable instructions
 ----------------------

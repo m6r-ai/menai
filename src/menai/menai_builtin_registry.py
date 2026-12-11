@@ -32,7 +32,7 @@ class MenaiBuiltinInfo:
     raising, because the CFG's type facts and guard insertion establish
     argument types.  It is the classification an optimisation pass consults
     before moving an expression to a point where it executes on more paths
-    than before; see ADR-0049.  It is a required field so that a builtin
+    than before; see ADR-0083.  It is a required field so that a builtin
     cannot be declared without its raising behaviour being considered.
     """
 
@@ -417,7 +417,7 @@ class MenaiBuiltinRegistry:
 
         This is the classification an optimisation pass consults before moving
         an expression to a point where it executes on more paths than before;
-        see ADR-0049.
+        see ADR-0083.
         """
         info = BUILTINS.get(name)
         return info.may_raise if info is not None else False

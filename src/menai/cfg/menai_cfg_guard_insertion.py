@@ -53,7 +53,7 @@ header's guard is what the dominated blocks inherit.
 
 The anchor must be a use block itself.  A guard raises when the value's type is
 wrong, so moving it to a block that no use reaches would make a program raise
-on a path that previously completed (ADR-0049).  Requiring the anchor to hold
+on a path that previously completed (ADR-0083).  Requiring the anchor to hold
 one of the uses guarantees every path through it executes a guard that was
 already there.
 

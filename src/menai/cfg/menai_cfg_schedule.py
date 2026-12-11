@@ -42,7 +42,7 @@ Correctness
 -----------
 Reordering within a block never changes which paths reach the block, so an
 instruction executes on exactly the set of paths it executed on before.  The
-hoisting hazard of ADR-0049 -- introducing a raise on a path that did not have
+hoisting hazard of ADR-0083 -- introducing a raise on a path that did not have
 one -- cannot arise, and no `may_raise` lookup is needed.
 
 Within a block the dependency edges are the whole correctness condition: if

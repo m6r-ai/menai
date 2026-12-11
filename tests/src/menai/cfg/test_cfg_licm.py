@@ -614,7 +614,7 @@ class TestGuardHoisting:
 
         A guard can raise, so hoisting it would make it execute on iterations
         that previously skipped it, which can make a program raise where it
-        previously completed (ADR-0049).  The guard must therefore stay in the
+        previously completed (ADR-0083).  The guard must therefore stay in the
         loop body.
 
         The guard is on `acc`, which is fed by `flip`, whose return type is
@@ -685,7 +685,7 @@ class TestRaisingInstructionHoisting:
     A raising instruction is hoisted only from a block that executes on every
     iteration.  Hoisting one from a block that does not would make it execute
     on iterations that previously skipped it, which can make a program raise
-    where it previously completed (ADR-0049).
+    where it previously completed (ADR-0083).
     """
 
     def test_raising_instruction_in_non_dominating_block_not_hoisted(self):

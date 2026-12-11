@@ -11,7 +11,7 @@ These tests verify that:
   - A redundant computation is eliminated and its uses rewritten.
   - A computation on a path that does not dominate the other is NOT merged.
   - A raising computation is merged only where it is redundant on all paths,
-    so merging cannot introduce a raise (ADR-0049).
+    so merging cannot introduce a raise (ADR-0083).
   - A duplicate in a later block is shared only when the computation cannot
     raise, since a raising one cannot be hoisted out of the loop it sits in.
   - Eliminated computations produce correct results end to end.
