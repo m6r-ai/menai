@@ -191,7 +191,23 @@ Sub-passes
 
    Does not require a SlotMap — operates entirely on labels and registers.
 
-The seven post-allocation sub-passes are composed and iterated to a joint
+8. Unreachable-code removal
+   Drops the instructions no path from the function's entry can reach.
+
+   A fold that makes a branch unconditional disconnects the arm it no longer
+   takes, and that arm stays in the list: VCode has no blocks to remove, and every
+   instruction the CFG laid out is emitted in layout order.  After sub-pass 7
+   folds `LOAD_CONST #t` / `JUMP_IF_TRUE`, exactly that happens, and the dead arm
+   is emitted after the branch that now skips it.  It never executes, but it is
+   counted against the instruction budget and a reader of the disassembly has to
+   work out which instructions can run.
+
+   Reachability follows labels: a jump or switch edge makes its target reachable
+   and a non-terminator falls through.  A conditional jump has both edges, which
+   is the part that is easy to get wrong: modelled as a terminator, the arm it
+   reaches only by falling through looks unreachable and is deleted.
+
+The eight post-allocation sub-passes are composed and iterated to a joint
 fixed point.
 
 Pre-allocation passes
@@ -762,6 +778,8 @@ def peephole(func: MenaiVCodeFunction, slot_map: SlotMap) -> MenaiVCodeFunction:
         changed = changed or c
         instrs, c = _fold_branch_on_constant(instrs)
         changed = changed or c
+        instrs, c = _remove_unreachable(instrs)
+        changed = changed or c
 
     if instrs is func.instrs:
         return func
@@ -1151,6 +1169,90 @@ def _fold_branch_on_constant(
         changed = True
 
     return result, changed
+
+
+def _remove_unreachable(
+    instrs: list[MenaiVCodeInstr],
+) -> tuple[list[MenaiVCodeInstr], bool]:
+    """
+    Drop the instructions no path from the function's entry can reach.
+
+    A fold that makes a branch unconditional disconnects the arm it no longer
+    takes, and that arm stays in the list: VCode has no blocks to remove, and
+    every instruction the CFG laid out is emitted in layout order.  Those
+    instructions are then reachable only from an entry point nothing jumps to, so
+    they never execute — but they are emitted, they count against the instruction
+    budget, and a reader of the disassembly has to work out for itself which of
+    them can run.
+
+    Reachability follows the labels: a jump or a switch edge makes its target
+    reachable, and an instruction that is not a terminator falls through to the
+    next.  A label is kept exactly when control can arrive at it.
+
+    Nothing is removed unless every label a surviving instruction names is still
+    present.  A function whose jumps name labels that are not in the list is
+    already malformed, and deleting on incomplete reachability information would
+    turn that into silently missing code.
+    """
+    if not instrs:
+        return instrs, False
+
+    label_index: dict[str, int] = {}
+    for index, instr in enumerate(instrs):
+        if isinstance(instr, MenaiVCodeLabel):
+            label_index[instr.name] = index
+
+    reachable: set[int] = set()
+    pending = [0]
+    while pending:
+        index = pending.pop()
+        if index in reachable or index >= len(instrs) or index < 0:
+            continue
+
+        reachable.add(index)
+        targets, falls_through = _successors(instrs[index])
+        if falls_through:
+            pending.append(index + 1)
+
+        for name in targets:
+            target = label_index.get(name)
+            if target is None:
+                return instrs, False
+
+            pending.append(target)
+
+    if len(reachable) == len(instrs):
+        return instrs, False
+
+    kept = [instr for index, instr in enumerate(instrs) if index in reachable]
+    return kept, True
+
+
+def _successors(instr: MenaiVCodeInstr) -> tuple[tuple[str, ...], bool]:
+    """
+    Return the labels this instruction can jump to, and whether it falls through.
+
+    The fall-through flag is not optional bookkeeping: a conditional jump has
+    both edges, and a pass that models it as a terminal deletes the arm it
+    reaches by falling through.  Every instruction that is not a terminator
+    falls through to the next one.
+    """
+    if isinstance(instr, MenaiVCodeJump):
+        return (instr.label,), False
+
+    if isinstance(instr, (MenaiVCodeJumpIfTrue, MenaiVCodeJumpIfFalse)):
+        return (instr.label,), True
+
+    if isinstance(instr, (MenaiVCodeSwitchInteger, MenaiVCodeSwitchEnum)):
+        return switch_labels(instr), False
+
+    if isinstance(
+        instr,
+        (MenaiVCodeReturn, MenaiVCodeRaise, MenaiVCodeTailCall, MenaiVCodeTailApply),
+    ):
+        return (), False
+
+    return (), True
 
 
 def _fold_branch_on_loaded_constant(
