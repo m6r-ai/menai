@@ -158,6 +158,6 @@ What costs, risks, or constraints does this decision impose?
 | [0079](0079-n-ary-concatenation-folds-right-associated.md) | An n-ary concatenation folds right-associated | Accepted |
 | [0080](0080-cache-keys-derive-from-data.md) | A compiler cache key is derived from data, never from `id()` | Accepted |
 | [0081](0081-element-accessor-distributes-through-a-phi.md) | An element accessor distributes through a phi over container literals | Accepted |
-| [0082](0082-determinism-is-a-language-property.md) | A result is a function of the program and its version, not of the platform | Proposed |
+| [0082](0082-determinism-is-a-language-property.md) | A result is a function of the program and its version, not of the platform | Accepted |
 | [0083](0083-a-type-check-executes-where-its-read-does.md) | A type check executes exactly where its read does | Accepted |
 | [0084](0084-the-signature-table-describes-what-the-vm-checks.md) | The signature table describes what the VM checks | Accepted |

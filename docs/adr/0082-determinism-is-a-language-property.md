@@ -1,7 +1,7 @@
 # ADR-0082: A result is a function of the program and its version, not of the platform
 
 Date: 2026-12-09
-Status: Proposed
+Status: Accepted
 
 ## Context
 
