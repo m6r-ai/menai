@@ -76,16 +76,20 @@ tree is walked again.  Inlining can expose new inlineable call sites (e.g.
 inlining a wrapper reveals a call to another small function), so the pass
 keeps going until no more inlining occurs.
 
-When substituting, a parameter that occurs more than once in the callee body
-and is bound to a non-trivial argument is first bound to a fresh let variable,
-and the parameter references are substituted with that variable.  Without this,
-substituting the argument expression at every occurrence would duplicate the
-argument's computation once per occurrence (e.g. a callee that tests its
-parameter in several branches would recompute an expensive argument in every
-branch).  Binding the argument once and reusing the variable keeps the
-computation to a single evaluation.  A parameter bound to a variable or a
-constant is left alone: such an argument is already a single register read or
-constant load, so duplicating it costs nothing.
+When substituting, a non-trivial argument is first bound to a fresh let variable
+and the parameter references are substituted with that variable whenever
+substituting the expression itself would change how often it is evaluated.
+There are two ways that happens.  A parameter that occurs more than once in the
+callee body would duplicate the argument's computation once per occurrence (e.g.
+a callee that tests its parameter in several branches would recompute an
+expensive argument in every branch).  A parameter read between a loop's entry
+and its back edge would move the argument into the loop, so it would be computed
+once per iteration instead of once at the call site — and not at all when the
+loop body is skipped, which for an argument that can raise is a different
+program.  Binding the argument once and reusing the variable keeps the
+computation to a single evaluation, at the call site.  A parameter bound to a
+variable or a constant is left alone: such an argument is already a single
+register read or constant load, so duplicating or moving it costs nothing.
 """
 
 import sys
@@ -656,15 +660,25 @@ class MenaiIRInliner(MenaiIROptimizationPass):
         """
         Return the plan to substitute for *param*.
 
-        A non-trivial argument bound to a parameter that occurs more than once
-        in the callee body is hoisted into a fresh let binding, and the returned
-        plan is a reference to that binding.  Any other argument is returned
-        unchanged.
+        A non-trivial argument is hoisted into a fresh let binding, and the
+        returned plan is a reference to that binding, whenever substituting the
+        expression itself would evaluate it a different number of times than the
+        call site did: when the parameter occurs more than once in the callee
+        body, and when it is read between a loop's entry and its back edge.
+        Any other argument is returned unchanged.
+
+        A lambda is returned unchanged too, whatever the position: it is a
+        closure literal, so it cannot raise and costs a single allocation to
+        re-create.  Binding it would also move it out of the position the
+        inliner resolves a known lambda from.
         """
-        if isinstance(arg_plan, (MenaiIRVariable, MenaiIRConstant, MenaiIREmptyList)):
+        if isinstance(arg_plan, (MenaiIRVariable, MenaiIRConstant, MenaiIREmptyList, MenaiIRLambda)):
             return arg_plan
 
-        if _count_param_uses(body_plan, param, set()) <= 1:
+        if (
+            _count_param_uses(body_plan, param, set()) <= 1
+            and not _param_read_inside_loop(body_plan, param, set())
+        ):
             return arg_plan
 
         temp_name = self._gen_temp()
@@ -1437,6 +1451,121 @@ def _count_param_uses(ir: MenaiIRExpr, param: str, shadowed: set[str]) -> int:
         return sum(_count_param_uses(a, param, shadowed) for a in ir.arg_plans)
 
     raise TypeError(f"_count_param_uses: unhandled IR node type {type(ir).__name__}")
+
+
+def _param_read_inside_loop(
+    ir: MenaiIRExpr,
+    param: str,
+    shadowed: set[str],
+    inside_loop: bool = False,
+) -> bool:
+    """
+    Return True when *param* is read between a loop's entry and its back edge.
+
+    Such a read decides where an argument substituted for *param* is evaluated.
+    A loop's init plans are evaluated once, before the loop is entered, so a
+    read there is equivalent to a read at the call site.  Its body plan is
+    evaluated once per iteration, and its recur arguments on the way back to the
+    entry, so an argument placed in either is computed a different number of
+    times than the call site computed it — and not at all when the loop body is
+    skipped, which matters for an argument that can raise.
+
+    Shadowing follows _count_param_uses exactly, so this test agrees with the
+    occurrence count about which references substitution would replace.  A
+    nested lambda keeps the enclosing loop in effect: a closure built inside a
+    loop captures its argument there, so the capture is evaluated once per
+    iteration.
+    """
+    if isinstance(ir, MenaiIRVariable):
+        return inside_loop and ir.name == param and ir.name not in shadowed
+
+    if isinstance(ir, (MenaiIRConstant, MenaiIRQuote, MenaiIREmptyList)):
+        return False
+
+    if isinstance(ir, MenaiIRError):
+        return _param_read_inside_loop(ir.message, param, shadowed, inside_loop)
+
+    if isinstance(ir, MenaiIRIf):
+        return (
+            _param_read_inside_loop(ir.condition_plan, param, shadowed, inside_loop)
+            or _param_read_inside_loop(ir.then_plan, param, shadowed, inside_loop)
+            or _param_read_inside_loop(ir.else_plan, param, shadowed, inside_loop)
+        )
+
+    if isinstance(ir, MenaiIRLet):
+        binding_names = {name for name, _ in ir.bindings}
+        return (
+            any(
+                _param_read_inside_loop(v, param, shadowed, inside_loop)
+                for _, v in ir.bindings
+            )
+            or _param_read_inside_loop(
+                ir.body_plan, param, shadowed | binding_names, inside_loop,
+            )
+        )
+
+    if isinstance(ir, MenaiIRLetrec):
+        binding_names = {name for name, _ in ir.bindings}
+        inner = shadowed | binding_names
+        return (
+            any(_param_read_inside_loop(v, param, inner, inside_loop) for _, v in ir.bindings)
+            or _param_read_inside_loop(ir.body_plan, param, inner, inside_loop)
+        )
+
+    if isinstance(ir, MenaiIRLambda):
+        inner = shadowed | set(ir.params) | set(ir.sibling_free_vars) | set(ir.outer_free_vars)
+        return _param_read_inside_loop(ir.body_plan, param, inner, inside_loop)
+
+    if isinstance(ir, MenaiIRCall):
+        return (
+            _param_read_inside_loop(ir.func_plan, param, shadowed, inside_loop)
+            or any(
+                _param_read_inside_loop(a, param, shadowed, inside_loop)
+                for a in ir.arg_plans
+            )
+        )
+
+    if isinstance(ir, MenaiIRReturn):
+        return _param_read_inside_loop(ir.value_plan, param, shadowed, inside_loop)
+
+    if isinstance(ir, (MenaiIRBuildList, MenaiIRBuildSet, MenaiIRBuildVector)):
+        return any(
+            _param_read_inside_loop(e, param, shadowed, inside_loop)
+            for e in ir.element_plans
+        )
+
+    if isinstance(ir, MenaiIRBuildDict):
+        return any(
+            _param_read_inside_loop(k, param, shadowed, inside_loop)
+            or _param_read_inside_loop(v, param, shadowed, inside_loop)
+            for k, v in ir.pair_plans
+        )
+
+    if isinstance(ir, MenaiIRBuildStruct):
+        return any(
+            _param_read_inside_loop(f, param, shadowed, inside_loop)
+            for f in ir.field_plans
+        )
+
+    if isinstance(ir, MenaiIRBuildEnum):
+        return False
+
+    if isinstance(ir, MenaiIRLoop):
+        inner = shadowed | set(ir.params)
+        return (
+            any(_param_read_inside_loop(init, param, shadowed) for init in ir.init_plans)
+            or _param_read_inside_loop(ir.body_plan, param, inner, True)
+        )
+
+    if isinstance(ir, MenaiIRRecur):
+        return any(
+            _param_read_inside_loop(a, param, shadowed, inside_loop)
+            for a in ir.arg_plans
+        )
+
+    raise TypeError(
+        f"_param_read_inside_loop: unhandled IR node type {type(ir).__name__}"
+    )
 
 
 def _count_nodes(ir: MenaiIRExpr) -> int:

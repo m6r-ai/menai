@@ -1000,16 +1000,27 @@ class TestInvarianceThroughIndexedStructGet:
         assert guard_indices, "the guard must be retained, not dropped"
 
         # The face check is inlined once per face, so the function holds one loop
-        # per face.  The guard sits in the loop body, because the exit test
-        # precedes the struct read: a face check that exits immediately reads no
-        # face at all, so a guard in the preamble would fire on a path that reads
-        # nothing (ADR-0083).  It must therefore never be hoisted above the entry
-        # of the loop whose face it guards, and the body it stays in is
-        # re-executed per iteration.
+        # per face.  The guard cannot be hoisted into the preamble, because the
+        # exit test precedes the struct read: a face check that exits immediately
+        # reads no face at all, so a guard in the preamble would fire on a path
+        # that reads nothing (ADR-0083).  It is peeled onto the body edge of the
+        # entry test instead, so it runs once and the loop's later iterations
+        # read a face it has already checked.  What must never happen is a guard
+        # above the entry test, which is the zero-trip path.
         first_entry = min(entry for entry, _ in spans)
-        assert not [gi for gi in guard_indices if gi < first_entry], (
+        entry_test_end = max(
+            i for i, instr in enumerate(solved.instructions)
+            if i < first_entry
+            and unpack_instruction(instr).opcode in (
+                int(Opcode.JUMP_IF_FALSE),
+                int(Opcode.JUMP_IF_TRUE),
+                int(Opcode.RETURN_IF_TRUE),
+                int(Opcode.RETURN_IF_FALSE),
+            )
+        )
+        assert not [gi for gi in guard_indices if gi < entry_test_end], (
             "a guard on a value read only in the loop body must not be hoisted "
-            "above the loop entry"
+            "above the loop's entry test"
         )
 
 

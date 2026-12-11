@@ -151,7 +151,6 @@ from menai.cfg.menai_cfg import (
     MenaiCFGGuardInstr,
     MenaiCFGInstr,
     MenaiCFGJumpTerm,
-    MenaiCFGMakeClosureInstr,
     MenaiCFGMakeDictInstr,
     MenaiCFGMakeEnumInstr,
     MenaiCFGMakeListInstr,
@@ -162,7 +161,6 @@ from menai.cfg.menai_cfg import (
     MenaiCFGPhiInstr,
     MenaiCFGReturnTerm,
     MenaiCFGSelfLoopTerm,
-    MenaiCFGStructGetIndexedInstr,
     MenaiCFGStructWithIndexedInstr,
     MenaiCFGSwitchIntegerTerm,
     MenaiCFGSwitchEnumTerm,
@@ -172,6 +170,7 @@ from menai.cfg.menai_cfg import (
     value_ids_in_instr,
 )
 from menai.cfg.menai_cfg_optimization_pass import (
+    PURE_VALUE_INSTR_TYPES,
     MenaiCFGContext,
     MenaiCFGPerFunctionPass,
     bypass_empty_blocks,
@@ -192,34 +191,6 @@ from menai.menai_value import (
     MenaiStructType,
     MenaiSymbol,
     MenaiVector,
-)
-
-# Instruction types that can be hoisted (produce a result and are pure).
-# MenaiCFGPhiInstr is excluded — phi nodes are join points tied to their block.
-# MenaiCFGPatchClosureInstr is excluded — it has no result and is a side-effecting
-# mutation (closure initialisation), stored in patch_instrs not instrs.
-#
-# The indexed struct instructions and the enum constructor are emitted by the
-# interprocedural type analysis, not by the CFG builder, so a function compiled
-# with the analysis enabled contains instruction types that never appear in a
-# function compiled without it.  Every pure instruction that defines a result
-# must be listed here, or invariance stops propagating through it and every
-# value downstream of it is treated as loop-variant.
-_HOISTABLE_TYPES = (
-    MenaiCFGConstInstr,
-    MenaiCFGBuiltinInstr,
-    MenaiCFGCallInstr,
-    MenaiCFGApplyInstr,
-    MenaiCFGMakeClosureInstr,
-    MenaiCFGMakeListInstr,
-    MenaiCFGMakeVectorInstr,
-    MenaiCFGMakeSetInstr,
-    MenaiCFGMakeDictInstr,
-    MenaiCFGMakeStructInstr,
-    MenaiCFGMakeEnumInstr,
-    MenaiCFGStructGetIndexedInstr,
-    MenaiCFGStructWithIndexedInstr,
-    MenaiCFGGuardInstr,
 )
 
 _VALUE_TYPE_MAP = {
@@ -620,7 +591,7 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
             changed = False
             for block in func.blocks:
                 for instr in block.instrs:
-                    if not isinstance(instr, _HOISTABLE_TYPES):
+                    if not isinstance(instr, PURE_VALUE_INSTR_TYPES):
                         continue
 
                     if isinstance(instr, MenaiCFGGuardInstr):
@@ -700,7 +671,7 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         that executes the preamble and no iteration at all — uncovered
         (ADR-0083).
         """
-        if not isinstance(instr, _HOISTABLE_TYPES):
+        if not isinstance(instr, PURE_VALUE_INSTR_TYPES):
             return False
 
         if (
@@ -818,7 +789,7 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
                 if value_id not in reads or value_id in admitted_reads:
                     continue
 
-                if not isinstance(instr, _HOISTABLE_TYPES):
+                if not isinstance(instr, PURE_VALUE_INSTR_TYPES):
                     continue
 
                 if value_id not in invariant_ids:
@@ -931,7 +902,7 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
 
             result.add(value_id)
             instr = def_map.get(value_id)
-            if isinstance(instr, _HOISTABLE_TYPES):
+            if isinstance(instr, PURE_VALUE_INSTR_TYPES):
                 pending.extend(value_ids_in_instr(instr))
 
         return result

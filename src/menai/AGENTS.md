@@ -382,7 +382,16 @@ back-edge block, because the zero-trip path executes the preamble and no iterati
 A check proven redundant may be deleted: it never fires, so the error and the result are
 unchanged.  That is unrestricted, and it is how a guard that loop rotation duplicated is
 removed.  Only motion is constrained.
+
+The check on a loop-invariant value read only in the body is therefore paid once per
+iteration unless something puts it on a path that runs exactly when the body's reads run.
+Loop rotation creates such a path: its header test executes on the first iteration only, so
+a block inserted between the header and the body runs exactly when the first body read runs.
+That is where `MenaiCFGLoopRotation` peels the body's movable guards.  It is the recovery
+ADR-0083 leaves available, because deleting the check needs a type the analysis can prove and
+an element read out of an untyped container has none.
 See [ADR-0083](../../docs/adr/0083-a-type-check-executes-where-its-read-does.md).
+See [ADR-0085](../../docs/adr/0085-an-inlined-argument-is-evaluated-where-the-call-evaluated-it.md).
 
 ### Reordering a block must respect guards and closure patches
 

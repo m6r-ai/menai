@@ -37,6 +37,7 @@ from menai.cfg.menai_cfg import (
     MenaiCFGBranchTerm,
     MenaiCFGBuiltinInstr,
     MenaiCFGCallInstr,
+    MenaiCFGConstInstr,
     MenaiCFGFreeVarInstr,
     MenaiCFGFunction,
     MenaiCFGGuardInstr,
@@ -44,6 +45,7 @@ from menai.cfg.menai_cfg import (
     MenaiCFGJumpTerm,
     MenaiCFGMakeClosureInstr,
     MenaiCFGMakeDictInstr,
+    MenaiCFGMakeEnumInstr,
     MenaiCFGMakeListInstr,
     MenaiCFGMakeSetInstr,
     MenaiCFGMakeStructInstr,
@@ -72,6 +74,37 @@ from menai.cfg.menai_cfg import (
 )
 from menai.cfg.menai_cfg_type_fact import TypeFact
 from menai.menai_value import MenaiEnumType, MenaiStructType
+
+
+# Instruction types that produce a result and are pure, so their result may be
+# computed at a different point in the program.
+# MenaiCFGPhiInstr is excluded — a phi is a join point tied to its block.
+# MenaiCFGPatchClosureInstr is excluded — it has no result and is a
+# side-effecting mutation (closure initialisation), stored in patch_instrs
+# rather than instrs.
+#
+# The indexed struct instructions and the enum constructor are emitted by the
+# interprocedural type analysis, not by the CFG builder, so a function compiled
+# with the analysis enabled contains instruction types that never appear in a
+# function compiled without it.  Every pure instruction that defines a result
+# must be listed here, or an analysis that propagates a property through pure
+# instructions stops at it and treats every value downstream as varying.
+PURE_VALUE_INSTR_TYPES = (
+    MenaiCFGConstInstr,
+    MenaiCFGBuiltinInstr,
+    MenaiCFGCallInstr,
+    MenaiCFGApplyInstr,
+    MenaiCFGMakeClosureInstr,
+    MenaiCFGMakeListInstr,
+    MenaiCFGMakeVectorInstr,
+    MenaiCFGMakeSetInstr,
+    MenaiCFGMakeDictInstr,
+    MenaiCFGMakeStructInstr,
+    MenaiCFGMakeEnumInstr,
+    MenaiCFGStructGetIndexedInstr,
+    MenaiCFGStructWithIndexedInstr,
+    MenaiCFGGuardInstr,
+)
 
 
 @dataclass

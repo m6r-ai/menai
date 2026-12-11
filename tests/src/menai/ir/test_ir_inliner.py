@@ -23,7 +23,7 @@ from menai.ast.menai_ast_builder import MenaiASTBuilder
 from menai.ast.menai_ast_semantic_analyzer import MenaiASTSemanticAnalyzer
 from menai.ast.menai_lexer import MenaiLexer
 from menai.ast.menai_ast_prelude_injector import MenaiASTPreludeInjector
-from menai.ir.menai_ir_inliner import MenaiIRInliner
+from menai.ir.menai_ir_inliner import MenaiIRInliner, _param_read_inside_loop
 from menai.menai_compiler import MenaiCompiler
 from menai.menai_value import MenaiInteger
 
@@ -874,6 +874,39 @@ class TestArgumentLetBinding:
 
         assert changed
         assert _count_bindings_named(new_ir, '#:inline-tmp-') == 0
+
+    def test_read_inside_loop_requires_a_binding(self):
+        """
+        A parameter read inside a loop is detected however few times it occurs.
+
+        Substituting the expression at that read would move the argument into
+        the loop, so it would be evaluated once per iteration instead of once at
+        the call site — and not at all when the loop body is skipped, which for
+        an argument that can raise is a different program.
+
+        A loop's initial values are evaluated before it is entered, so a read
+        there is a read at the call site and needs no binding.
+        """
+        read_in_loop = MenaiIRLoop(
+            params=('i',),
+            init_plans=(MenaiIRConstant(value=MenaiInteger(value=0)),),
+            body_plan=MenaiIRReturn(
+                value_plan=MenaiIRVariable(name='s'),
+            ),
+            in_tail_position=True,
+        )
+        assert _param_read_inside_loop(read_in_loop, 's', set())
+
+        read_in_entry = MenaiIRLoop(
+            params=('i',),
+            init_plans=(MenaiIRVariable(name='s'),),
+            body_plan=MenaiIRReturn(value_plan=MenaiIRVariable(name='i')),
+            in_tail_position=True,
+        )
+        assert not _param_read_inside_loop(read_in_entry, 's', set())
+
+        read_outside_loop = MenaiIRReturn(value_plan=MenaiIRVariable(name='s'))
+        assert not _param_read_inside_loop(read_outside_loop, 's', set())
 
     def test_shadowed_parameter_uses_not_counted(self):
         """Uses of a parameter shadowed by an inner binding are not counted."""

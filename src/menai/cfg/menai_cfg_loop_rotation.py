@@ -57,6 +57,16 @@ the inner counter's edge jumps to the inner test, so control reaches a test
 that can take either arm and each iteration pays one instruction for the
 back-edge rather than two.
 
+Rotation also makes the body's loop-invariant head peelable.  Its test runs on
+the first iteration only, so a block inserted between the header and the body
+runs exactly when the loop body first runs — the one position from which a
+loop-invariant guard or computation can be executed once per loop entry without
+also executing on the zero-trip path that ADR-0083 protects.  That block is
+created here whenever the body computes something invariant across iterations.
+The back edge then enters the body past it, so later iterations neither
+re-check a value that has not changed nor recompute a value they already hold.
+See `_peel_first_iteration`.
+
 A decided back-edge usually needs no continue block at all: it jumps at the
 arm the header took.  One is still created when that arm holds phis, since a
 phi records one entry per predecessor and the arm would otherwise be short an
@@ -276,13 +286,32 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         next_block_id = self._next_block_id(func)
         new_blocks: list[MenaiCFGBlock] = list(func.blocks)
         retarget: dict[int, int] = {}
+
+        # Where a back edge enters the body.  A peeled first iteration inserts a
+        # block between the header and the body, so the back edge must enter the
+        # body past it; otherwise the peeled head runs on every iteration.
+        body_entry_id = body.id
+        self_loop_block_ids: dict[int, int] = {}
+        if any(not decided for _, _, decided in rotatable):
+            peeled = self._peel_first_iteration(
+                func, header, body, self_loops, next_block_id,
+            )
+
+            if peeled is not None:
+                rest_id, new_blocks, self_loop_block_ids = peeled
+                body_entry_id = rest_id
+                next_block_id += 1
+
         for self_loop, self_loop_block, decided in rotatable:
+            enter_id = self_loop_block_ids.get(self_loop_block.id, self_loop_block.id)
             if decided:
                 arm_id = self._decided_successor(func, header, self_loop_block)
                 if not any(
                     isinstance(instr, MenaiCFGPhiInstr) for instr in by_id[arm_id].instrs
                 ):
-                    retarget[self_loop_block.id] = arm_id
+                    retarget[enter_id] = (
+                        body_entry_id if arm_id == body.id else arm_id
+                    )
                     continue
 
                 new_blocks.append(
@@ -290,12 +319,12 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
                         id=next_block_id,
                         label="loop_continue",
                         terminator=MenaiCFGJumpTerm(
-                            target=arm_id,
+                            target=body_entry_id if arm_id == body.id else arm_id,
                         ),
                     ),
                 )
                 next_block_id += 1
-                retarget[self_loop_block.id] = next_block_id - 1
+                retarget[enter_id] = next_block_id - 1
                 continue
 
             copy_instrs = self._rotated_test_instrs(func, header, test_instrs, self_loop)
@@ -319,13 +348,13 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
                 terminator=MenaiCFGBranchTerm(
                     cond=new_cond,
                     true_block=branch.true_block,
-                    false_block=body.id,
+                    false_block=body_entry_id,
                 ),
             )
             next_block_id += 1
 
             new_blocks.append(continue_block)
-            retarget[self_loop_block.id] = continue_block.id
+            retarget[enter_id] = continue_block.id
 
         # Retarget each self-loop to its rotated test block.  Every retargeted
         # back-edge is marked rotated, so a later round of the fixed point skips
@@ -596,6 +625,166 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
             for slot, arg in zip(slots, self_loop.args)
             if arg.id != slot.id
         }
+
+    def _peel_first_iteration(
+        self,
+        func: MenaiCFGFunction,
+        header: MenaiCFGBlock,
+        body: MenaiCFGBlock,
+        self_loops: list[MenaiCFGSelfLoopTerm],
+        next_block_id: int,
+    ) -> tuple[int, list[MenaiCFGBlock], dict[int, int]] | None:
+        """
+        Peel the body's loop-invariant guards into a first-iteration block.
+
+        Returns None when the body holds no guard that can move, and otherwise
+        (the id a back edge should enter, the function's replacement block list,
+        the self-loop blocks that moved).  The last is keyed by the old block id,
+        because a self-loop terminator that was in the body is now in the rest
+        block and its retarget key has to follow it.
+
+        Rotation supplies the condition ADR-0083 states.  After it, the header's
+        test runs on the first iteration only, because every back edge lands on
+        a continue block that re-runs the test and branches straight into the
+        body.  So a block placed between the header and the body runs exactly on
+        the paths that reach the body's reads — not on the zero-trip path, which
+        is what forbids hoisting these guards into the preamble.
+
+        Only a guard whose operand already exists at loop entry moves: one on a
+        value defined outside the loop, or on a parameter or phi no back edge
+        rebinds.  Such a value is the same on every iteration, so a check that
+        passed on the first iteration can never fire on a later one, and
+        re-running it is pure cost.  A guard on a value the loop reassigns stays:
+        its first-iteration value says nothing about the rest.
+        """
+        if body.patch_instrs:
+            return None
+
+        by_id = blocks_by_id(func)
+        loop_ids = self._body_region(by_id, body, header) | {header.id}
+        rebound: set[int] = set()
+        for self_loop in self_loops:
+            rebound |= self._rebound_value_ids(func, self_loop)
+
+        available = self._values_available_at_loop_entry(
+            func, header.id, loop_ids, rebound,
+        )
+
+        peeled: list[MenaiCFGInstr] = []
+        remaining: list[MenaiCFGInstr] = []
+        for instr in body.instrs:
+            if isinstance(instr, MenaiCFGGuardInstr):
+                if instr.value.id in available:
+                    peeled.append(instr)
+                    continue
+
+            remaining.append(instr)
+
+        if not peeled or not remaining:
+            return None
+
+        # The split leaves two blocks in the body's place.  The peeled block keeps
+        # the body's id, so every edge that entered the body still enters it, and
+        # the rest block takes a fresh one.  Two sets of phi entries name an edge
+        # that this changes, and both must follow it:
+        #
+        #   - a phi that stays in the body is now reached from the peeled block,
+        #     so its entry for the header's edge names the body's id;
+        #   - a phi anywhere else that listed the body as a predecessor is now
+        #     reached from the rest block, so its entry names the rest id.
+        #
+        # The second is the one a split forgets.  A phi entry naming a block that
+        # no longer precedes it is silently dropped by the VCode builder, which
+        # leaves the phi's slot unassigned on the first iteration.
+        rest_id = next_block_id
+        rest = replace(body, id=rest_id, instrs=tuple(remaining))
+        rest = replace(rest, instrs=tuple(
+            replace(instr, incoming=tuple(
+                (value, body.id if pred == header.id else pred)
+                for value, pred in instr.incoming
+            ))
+            if isinstance(instr, MenaiCFGPhiInstr) else instr
+            for instr in remaining
+        ))
+
+        peeled_block = replace(
+            body,
+            instrs=tuple(peeled),
+            patch_instrs=(),
+            terminator=MenaiCFGJumpTerm(target=rest_id),
+        )
+
+        new_blocks: list[MenaiCFGBlock] = []
+        for block in func.blocks:
+            if block.id == body.id:
+                new_blocks.append(peeled_block)
+
+            else:
+                new_blocks.append(replace(block, instrs=tuple(
+                    replace(instr, incoming=tuple(
+                        (value, rest_id if pred == body.id else pred)
+                        for value, pred in instr.incoming
+                    ))
+                    if isinstance(instr, MenaiCFGPhiInstr) else instr
+                    for instr in block.instrs
+                )))
+
+        new_blocks.append(rest)
+
+        return rest_id, new_blocks, {body.id: rest_id}
+
+    def _values_available_at_loop_entry(
+        self,
+        func: MenaiCFGFunction,
+        header_id: int,
+        loop_ids: set[int],
+        rebound: set[int],
+    ) -> set[int]:
+        """
+        Return the ids of values that already exist when the loop body starts.
+
+        A value defined outside the loop is available.  So is a parameter, phi or
+        constant the header defines, unless a back edge rebinds it: a rebound
+        value's first-iteration value is whatever the caller passed, and the back
+        edge supplies a different one afterwards.
+
+        A guard moved out of the body may only check one of these values, since
+        the peeled block runs before the body has computed anything.  Nothing the
+        body defines qualifies, including a phi the body holds: its incoming
+        copies are emitted at the end of the body's predecessors, so on the first
+        iteration it is written after the peeled block has run.
+        """
+        available: set[int] = set()
+        for block in func.blocks:
+            outside = block.id not in loop_ids
+            for instr in block.instrs:
+                if isinstance(instr, MenaiCFGGuardInstr):
+                    continue
+
+                result = getattr(instr, 'result', None)
+                if result is None:
+                    continue
+
+                if outside:
+                    available.add(result.id)
+                    continue
+
+                if block.id != header_id:
+                    continue
+
+                if isinstance(
+                    instr,
+                    (MenaiCFGConstInstr, MenaiCFGFreeVarInstr),
+                ):
+                    available.add(result.id)
+
+                elif (
+                    isinstance(instr, (MenaiCFGParamInstr, MenaiCFGPhiInstr))
+                    and result.id not in rebound
+                ):
+                    available.add(result.id)
+
+        return available
 
     def _param_slots(self, func: MenaiCFGFunction) -> list[MenaiCFGValue]:
         """

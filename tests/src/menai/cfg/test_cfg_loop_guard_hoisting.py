@@ -317,7 +317,7 @@ class TestGuardHoistingFromNonEntryBlocks:
     there, while the read it protects does not (ADR-0083).
     """
 
-    def test_free_var_guard_in_loop_body_kept_with_its_reader(self):
+    def test_free_var_guard_in_loop_body_peeled_to_first_iteration(self):
         """
         A self-recursive function where a free var is first used inside a
         conditional branch (not the entry block).
@@ -327,7 +327,12 @@ class TestGuardHoistingFromNonEntryBlocks:
         entered, so an iteration that exits immediately reaches the preamble
         without passing through the block.  Hoisting the guard would make it
         fire on that path, where the value it checks is never read (ADR-0083).
-        The guard therefore stays in the body, immediately before its reader.
+
+        The guard therefore waits until the loop has entered and is peeled onto
+        the body edge of the entry test: it runs once, on the first iteration,
+        and every later iteration reads a value the first one already checked.
+        It must not run before the entry test, and must not be repeated by the
+        rotated test at the back edge.
 
         (let ((scan
                   (lambda (i)
@@ -369,14 +374,19 @@ class TestGuardHoistingFromNonEntryBlocks:
         target = _self_loop_target(scan)
         assert target is not None
         # The guard's slot depends on slot allocation, so locate it by opcode
-        # rather than by a hard-coded slot number.  It executes inside the loop,
-        # immediately before the string-nth that reads 's'.
+        # rather than by a hard-coded slot number.
         guard_idx = _find_assert_opcode(scan, Opcode.ASSERT_STRING)
         assert guard_idx is not None
-        assert guard_idx >= target, (
-            "an ASSERT_STRING guard in a block that does not dominate the "
-            "hoist target must stay in the loop body"
+
+        # The body starts at the back-edge target, so a guard before it runs on
+        # the first iteration only.  A guard at or after it would be inside the
+        # loop and re-checked on every iteration.
+        assert guard_idx < target, (
+            "a loop-invariant guard must be peeled past the entry test and "
+            "before the loop body, so it runs once per entry rather than once "
+            "per iteration"
         )
+
         nth_idx = next(
             i for i, instr in enumerate(scan.instructions)
             if unpack_instruction(instr).opcode == int(Opcode.STRING_NTH)
