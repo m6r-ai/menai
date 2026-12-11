@@ -1,7 +1,7 @@
 # ADR-0061: The type-signature table is the builtins' operand and result contract
 
 Date: 2026-11-13  
-Status: Accepted
+Status: Superseded by [ADR-0084](0084-the-signature-table-describes-what-the-vm-checks.md)
 
 ## Context
 

@@ -104,10 +104,14 @@ whose consumption is a deterministic function of the program and its inputs, and
 exhausting it is a defined outcome rather than a host event. A limit that can change
 what a program does is declared and versioned, not compiled in.
 
-**D5. Code identity is explicit and versioned.** A program's meaning is pinned to
-declared versions of the language, the prelude, the standard library and the bytecode
-format. Bytecode meaning may not drift across releases: an opcode keeps its number and
-its semantics, and a change to either is a new version rather than a new build.
+**D5. Code identity is the source, sealed and versioned.** A program's meaning is pinned
+to a declared language version and to a sealed bundle: the program text together with
+every module it resolves, vendored into the bundle and addressed by one hash, so that the
+artefact is self-contained and its identity is that hash. Compilation resolves nothing
+outside the bundle. Bytecode is an implementation detail of a compiler and a VM: its
+encoding, its opcode numbering and its guard placement may change between builds without
+changing what any program means. What may not drift is the mapping from source to
+behaviour, which is what the language version pins.
 
 **D6. A resource bound may only be expressed in a currency the compiler cannot change.**
 An optimisation may not change whether a program raises. A bound stated in a structural
@@ -115,6 +119,15 @@ quantity — call depth, block count, node count — is violated by any pass tha
 structure, so a bound that is part of the semantics must be stated in executed
 instructions, allocated bytes or a comparable currency that is invariant under
 translation.
+
+**D7. Compilation is a deployment-time activity.** A bundle is compiled when it is
+deployed, not when a call is evaluated, and no execution budget spans the compilation. A
+program cannot observe how long its own compilation took, so a compiler or a VM may be
+made faster or cleverer without a language change. The boundary is the request: a bound
+that expires during compilation would convert a deterministic outcome into a host event,
+and two nodes with compilers of different speeds would disagree about the same bundle.
+That is why the deployment cost is metered separately, and why the execution budget is
+stated over execution alone.
 
 ## Alternatives considered
 
@@ -190,6 +203,12 @@ reviewer or a test can catch.
   rather than a host policy the host may vary.
 - Pinning the compiler's output costs some freedom: a pass whose benefit depends on a
   quantity that is also a bound cannot be justified by "it is unobservable" alone.
+- **The compiler's correctness becomes the safety property.** With D5's sealed source as
+  the artefact, the compiler is the only producer of executable code, so a type analysis
+  that is unsound produces a program that reads a value as the wrong type. The alternative
+  is a checkable artefact: a verifier that re-derives every fact, which costs roughly 13%
+  more instructions on the standard library corpus. That price is not paid here, and the
+  obligation it would have discharged is stated instead as an implementation duty.
 
 ## Related
 
@@ -206,6 +225,12 @@ reviewer or a test can catch.
 - [ADR-0028](0028-instruction-tracing-by-ordinal.md) is the precedent for promoting a
   representation detail to a contract between implementations once two of them depend on
   it.
+- [ADR-0083](0083-a-type-check-executes-where-its-read-does.md) fixes where a type check
+  may fire, which is what makes guard placement an implementation detail under D5 rather
+  than part of a program's meaning.
+- [ADR-0084](0084-the-signature-table-describes-what-the-vm-checks.md) makes the type
+  signature table the specification the VM's debug-mode checks implement, which is how the
+  compiler's type analysis gets an oracle without a second source of truth.
 - [ADR-0004](0004-strict-numeric-typing.md) fixes the numeric types. This ADR fixes what
   their operations compute.
 

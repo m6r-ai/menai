@@ -1,7 +1,7 @@
 # ADR-0049: Hoisting must not introduce a raise on a path that did not have one
 
 Date: 2026-10-12  
-Status: Accepted
+Status: Superseded by [ADR-0083](0083-a-type-check-executes-where-its-read-does.md)
 
 ## Context
 

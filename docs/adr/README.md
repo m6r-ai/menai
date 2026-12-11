@@ -125,7 +125,7 @@ What costs, risks, or constraints does this decision impose?
 | [0046](0046-docx-codec-ooxml-capture-layer.md) | DOCX codec — the OOXML capture layer | Accepted |
 | [0047](0047-pptx-codec-ooxml-capture-layer.md) | PPTX codec — the OOXML capture layer | Accepted |
 | [0048](0048-vm-errors-carry-structured-diagnostic-context.md) | VM errors carry structured diagnostic context | Accepted |
-| [0049](0049-hoisting-must-not-introduce-a-raise.md) | Hoisting must not introduce a raise on a path that did not have one | Accepted |
+| [0049](0049-hoisting-must-not-introduce-a-raise.md) | Hoisting must not introduce a raise on a path that did not have one | Superseded by [0083](0083-a-type-check-executes-where-its-read-does.md) |
 | [0050](0050-xlsx-codec-ooxml-capture-layer.md) | XLSX codec — the OOXML capture layer | Accepted |
 | [0051](0051-menai-source-formatting-style.md) | Menai source formatting style | Accepted |
 | [0052](0052-regular-expression-captures.md) | Regular-expression captures | Accepted |
@@ -137,7 +137,7 @@ What costs, risks, or constraints does this decision impose?
 | [0058](0058-parameter-callee-sets.md) | Function-valued parameters resolve to their callee may-sets | Accepted |
 | [0059](0059-inliner-guards-are-intrinsic-to-the-lambda.md) | The inliner's guards are intrinsic to the lambda | Superseded by ADR-0078 |
 | [0060](0060-immediate-values-in-tagged-words.md) | Values that fit in a word are immediates, not heap objects | Accepted |
-| [0061](0061-type-signature-table-is-the-builtin-contract.md) | The type-signature table is the builtins' operand and result contract | Accepted |
+| [0061](0061-type-signature-table-is-the-builtin-contract.md) | The type-signature table is the builtins' operand and result contract | Superseded by [0084](0084-the-signature-table-describes-what-the-vm-checks.md) |
 | [0062](0062-name-resolution-respects-lexical-shadowing.md) | Name-based lowering and validation must respect lexical shadowing | Accepted |
 | [0063](0063-in-place-update-of-uniquely-owned-collections.md) | Uniquely-owned collection values are updated in place | Accepted |
 | [0064](0064-bytes-update-in-place.md) | Byte-string updates are done in place under ADR-0063's conditions | Accepted |
@@ -159,3 +159,5 @@ What costs, risks, or constraints does this decision impose?
 | [0080](0080-cache-keys-derive-from-data.md) | A compiler cache key is derived from data, never from `id()` | Accepted |
 | [0081](0081-element-accessor-distributes-through-a-phi.md) | An element accessor distributes through a phi over container literals | Accepted |
 | [0082](0082-determinism-is-a-language-property.md) | A result is a function of the program and its version, not of the platform | Proposed |
+| [0083](0083-a-type-check-executes-where-its-read-does.md) | A type check executes exactly where its read does | Accepted |
+| [0084](0084-the-signature-table-describes-what-the-vm-checks.md) | The signature table describes what the VM checks | Accepted |
