@@ -509,10 +509,20 @@ operand(MenaiValue **constants_items, MenaiValue **frame_regs, int field, int is
  * An identifier this function does not recognise is a failure rather than a
  * pass: a type added to the numbering must be given a check here, and doing so
  * silently by defaulting to "matches" would leave that position unchecked.
+ *
+ * A NULL slot is reported as a mismatch rather than passed to the type tests.
+ * It is what a read placed after a MOVE of that slot observes, since MOVE
+ * clears its source, so the opcode is about to read a slot nothing has
+ * written: the same class of defect as a wrong type, and the type tests would
+ * dereference it and turn the report into a segfault.
  */
 static int
 debug_operand_matches(MenaiValue *value, int declared)
 {
+    if (value == NULL) {
+        return 0;
+    }
+
     switch (declared) {
     case MENAI_OPT_UNRESTRICTED: return 1;
     case MENAI_OPT_BOOLEAN: return IS_MENAI_BOOLEAN(value);
@@ -788,18 +798,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         int src0 = (int)((word >> SRC0_SHIFT) & FIELD_MASK);
         int tag = (int)((word >> TAG_SHIFT) & TAG_MASK);
 
-        if (vs->_profile.enabled) {
-            vs->_profile.opcode_counts[opcode]++;
-            vs->_profile.total_instructions++;
-
-            /*
-             * cur_ip is the index of the instruction just fetched, so
-             * frame->instr_base + cur_ip is its global ordinal.  The trace
-             * arrays are sized to the code tree by menai_vm_prepare_trace.
-             */
-            vs->_trace.instr_counts[frame->instr_base + cur_ip]++;
-        }
-
 #ifdef MENAI_DEBUG_TYPES
         /*
          * The debug build's oracle over the type analysis.
@@ -818,8 +816,10 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
          * operand is checked as well as a register one.
          *
          * The tables are indexed by opcode, so an opcode outside the table is
-         * reported the way the switch's default arm would report it, before
-         * the index is used.
+         * reported the way the switch's default arm would report it.  This
+         * runs before the profile, which indexes its counters by opcode, so
+         * that the opcode has been checked before anything uses it as an
+         * index.
          */
         if (MENAI_UNLIKELY(opcode < 0 || opcode >= MENAI_OPCODE_COUNT)) {
             vm_err = MENAI_ERR_UNIMPLEMENTED_OPCODE;
@@ -849,6 +849,18 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
         }
 #endif
+
+        if (vs->_profile.enabled) {
+            vs->_profile.opcode_counts[opcode]++;
+            vs->_profile.total_instructions++;
+
+            /*
+             * cur_ip is the index of the instruction just fetched, so
+             * frame->instr_base + cur_ip is its global ordinal.  The trace
+             * arrays are sized to the code tree by menai_vm_prepare_trace.
+             */
+            vs->_trace.instr_counts[frame->instr_base + cur_ip]++;
+        }
 
         switch (opcode) {
         case OP_LOAD_NONE: {
