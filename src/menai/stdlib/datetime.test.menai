@@ -11,10 +11,8 @@
 ; the value is not a struct, or it is a struct of another type — and both are
 ; specified for every operation that takes one of the module's types; an offset is
 ; rejected for its type as well as its range; and both arguments of every
-; two-argument operation are checked.  That leaves 14 of the module's 2,232
-; instructions unexecuted: one register copy at each inlined guard site, three
-; instructions in `parse-date`, and one jump in the duration parser.  None of them
-; is a branch a caller can take.  No bytecode in the module is unreachable.
+; two-argument operation are checked.  That exercises every instruction the module
+; compiles, and nothing in the module is unreachable bytecode.
 
 (let ((dt (import "datetime"))
       (t (import "menai-test"))
@@ -400,8 +398,9 @@
          (assert-equal
            (list
              (datetime-compare (datetime 2026 1 1 0 0 0 0) (datetime 2026 1 1 0 0 0 1))
-             (datetime-compare noon noon))
-           (list -1 0))))
+             (datetime-compare noon noon)
+             (datetime-compare (datetime 2026 1 1 0 0 0 1) (datetime 2026 1 1 0 0 0 0)))
+           (list -1 0 1))))
 
       ; Two values at different offsets that denote the same instant compare
       ; equal, because the comparison is of the instances and not the readings.
@@ -549,7 +548,9 @@
 
       (test-date-from-string-rejects-components
        (lambda ()
-         (assert-equal (date-from-string "2026-02-30") #none)))
+         (assert-equal
+           (list (date-from-string "2026-02-30") (date-from-string "2026-13-01") (date-from-string "2026-01-00"))
+           (list #none #none #none))))
 
       (test-date-from-string-rejects-trailing
        (lambda ()
@@ -640,8 +641,15 @@
              (duration-from-string "PT1.5S")
              (duration-from-string "P1DT2H3M4S")
              (duration-from-string "-PT1S")
+             (duration-from-string "PT2H")
              (duration-from-string "P2D"))
-           (list (duration 0 0) (duration 1 500000000) (duration 93784 0) (duration -1 0) (duration 172800 0)))))
+           (list
+             (duration 0 0)
+             (duration 1 500000000)
+             (duration 93784 0)
+             (duration -1 0)
+             (duration 7200 0)
+             (duration 172800 0)))))
 
       (test-duration-from-string-rejects-calendar-units
        (lambda ()

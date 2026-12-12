@@ -50,7 +50,7 @@ _MODULE_SUFFIX = ".menai"
 # rather than a gap in these tests.
 _FULLY_COVERED = frozenset({
     "base64-decode", "base64-encode", "bmp-decode", "bmp-encode", "complex",
-    "csv-decode", "csv-encode", "deflate-decompress", "docx-decode", "docx-encode", "gif-decode",
+    "csv-decode", "csv-encode", "datetime", "deflate-decompress", "docx-decode", "docx-encode", "gif-decode",
     "gzip-compress", "gzip-decompress", "html-decode", "html-encode", "jpeg-encode",
     "json-decode", "json-encode", "png-encode", "pptx-encode", "stats",
     "tar-create", "tar-entries", "tar-extract", "xlsx-decode", "xlsx-encode",

@@ -90,19 +90,19 @@
        (lambda (v)
          (date (struct-get v 'year) (struct-get v 'month) (struct-get v 'day))))
 
-      ; datetime-of — the wall clock of a datetime or zoned value.  Internal.
+      ; datetime-of — the wall clock a zoned value reads as.  Internal: a zoned value
+      ; carries a datetime's seven fields and an offset, so this is the projection that
+      ; drops the offset, and it is private because the exports validate first.
       (datetime-of
        (lambda (v)
-         (if (datetime? v)
-             v
-             (datetime
-               (struct-get v 'year)
-               (struct-get v 'month)
-               (struct-get v 'day)
-               (struct-get v 'hour)
-               (struct-get v 'minute)
-               (struct-get v 'second)
-               (struct-get v 'nanosecond)))))
+         (datetime
+           (struct-get v 'year)
+           (struct-get v 'month)
+           (struct-get v 'day)
+           (struct-get v 'hour)
+           (struct-get v 'minute)
+           (struct-get v 'second)
+           (struct-get v 'nanosecond))))
 
       ; The private readers below are what the module computes with.  Validation
       ; belongs to the exported operations, which check their argument once and then
@@ -183,7 +183,7 @@
       (unix-nanoseconds-of
        (lambda (v)
          (integer-
-           (instant-nanoseconds (datetime-of v))
+           (instant-nanoseconds v)
            (integer* (integer* (offset-of v) seconds-per-minute) nanoseconds-per-second))))
 
       ; cmp — -1, 0 or 1 as a is less than, equal to or greater than b.
