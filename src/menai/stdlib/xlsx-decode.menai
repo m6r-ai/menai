@@ -93,12 +93,19 @@
            (dict)
            (dict-get ((:: zip-extract extract) b) "entries"))))
 
+      ; The decoded element for a part's content, which the caller must have
+      ; established is bytes.  Both wrappers below test it, because a caller may
+      ; name a part the package omits.
+      (decode-content
+       (lambda (content)
+         ((:: xml-decode decode) (bytes->string content))))
+
       ; The decoded element for a part, or #none when the part is absent.
       (decode-part
        (lambda (parts name)
          (let ((content (dict-get parts name)))
            (if (bytes? content)
-               ((:: xml-decode decode) (bytes->string content))
+               (decode-content content)
                #none))))
 
       ; The decoded element for a part that must be present.
@@ -106,7 +113,7 @@
        (lambda (parts name)
          (let ((content (dict-get parts name)))
            (if (bytes? content)
-               ((:: xml-decode decode) (bytes->string content))
+               (decode-content content)
                (error (string-concat "xlsx-decode: package has no " name))))))
 
       ; Add one <Relationship> element to the relationships dict.  A child that is
