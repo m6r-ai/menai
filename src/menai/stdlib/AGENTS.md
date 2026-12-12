@@ -119,9 +119,15 @@ program of your own: `menai-test <suite> --function-coverage` names the function
 and the instructions that never ran, and `menai-test <suite> --annotate <function>` prints
 that run's disassembly with a count against every instruction, so the unexecuted arm can be
 read in context. Not every reported gap is a missing test — an arm a module's own constants
-rule out, and the duplicated loop exit the compiler emits for a loop written as a
-self-recursive call, are unreachable by construction and are documented as such in the
-suite that owns them.
+rule out is unreachable by construction, and is documented as such in the suite that owns it.
+A gap can also be a copy of an arm rather than a path: inlining duplicates a helper's body per
+call site, so an arm one call site can take may sit in a copy whose call site cannot, and it is
+the copy, not the arm, that has to be exercised.
+
+Check a claimed unreachable instruction before documenting it as one. `frame-bytes` in
+`gif-encode` carried such a note for a loop exit nobody had exercised; it turned out to be
+reachable through the dictionary-restart arm and a fixture was added, which closed that module's
+coverage.
 
 `menai-format` is the canonical formatter for these files; formatting is a fixed style rather
 than a description of the existing corpus, so do not adjust the formatter to match a file.

@@ -29,14 +29,13 @@ _MODULE_SUFFIX = ".menai"
 # Modules whose own suite exercises every function in full.  A module leaves
 # this set only when a test is removed or a path stops being taken.
 #
-# Six modules are absent, each for an instruction no input can execute rather
+# Five modules are absent, each for an instruction no input can execute rather
 # than for a missing test.  The suite that owns each case states it in its own
 # header; in summary, naming the function the coverage report names:
 #
 #   deflate-compress  the byte-aligned arms of `align-writer` and `writer->bytes`
 #                     at call sites whose writer is aligned by construction, and
 #                     the floor of four in `code-length-count`
-#   gif-encode        a duplicated loop exit in `frame-bytes`
 #   jpeg-decode       `frame-type-name`'s match fall-through, which the caller's
 #                     gate leaves no marker for, and the zero-size arm of
 #                     `extend` in `decode-ac-value`
@@ -50,7 +49,8 @@ _MODULE_SUFFIX = ".menai"
 # rather than a gap in these tests.
 _FULLY_COVERED = frozenset({
     "base64-decode", "base64-encode", "bmp-decode", "bmp-encode", "complex",
-    "csv-decode", "csv-encode", "datetime", "deflate-decompress", "docx-decode", "docx-encode", "gif-decode",
+    "csv-decode", "csv-encode", "datetime", "deflate-decompress", "docx-decode", "docx-encode",
+    "gif-decode", "gif-encode",
     "gzip-compress", "gzip-decompress", "html-decode", "html-encode", "jpeg-encode",
     "json-decode", "json-encode", "png-encode", "pptx-encode", "stats",
     "tar-create", "tar-entries", "tar-extract", "xlsx-decode", "xlsx-encode",

@@ -1,9 +1,9 @@
 ; Tests for gif-encode.menai
 ;
-; Every instruction of the module is executed by this suite except one: a jump
-; the compiler emits as a duplicated loop exit for a loop written as a
-; self-recursive call, which tail merging leaves unreachable.  It is inside the
-; inlined `lzw-compress` loop and cannot be reached from any input.
+; Every instruction of the module is executed by this suite.  The LZW loop's head
+; test is emitted in two copies, one per back edge, so a stream that ends on the
+; ordinary back edge exercises one copy and a stream that ends on the dictionary
+; restart exercises the other; the two large-image tests supply both.
 
 (let ((gif-encode (import "gif-encode"))
       (gif-decode (import "gif-decode"))
@@ -362,6 +362,40 @@
                               "frames" (vector (dict "width" 120 "height" 120 "pixels" pixels)))))))
                (assert-equal (dict-get (vector-nth (dict-get decoded "frames") 0) "pixels") pixels))))))
 
+      ; An image whose dictionary fills on its last index fills it while reading the
+      ; final index, so the stream ends just after a restart.  The grid is 139x91
+      ; because that is 12,649 indices, one more than the 12,648th at which this
+      ; generator makes the dictionary full.
+      (test-dictionary-restart-at-end
+       (lambda ()
+         (let ((pixel-at
+                (lambda (n)
+                  (integer% (integer/ (integer* n 2654435761) 256) 256)))
+
+               (row
+                (lambda (y)
+                  (list->vector
+                    (map-list
+                      (lambda (x)
+                        (pixel-at (integer+ (integer* y 139) x)))
+                      (range 0 139)))))
+
+               (palette
+                (list->vector
+                  (map-list
+                    (lambda (i)
+                      (vector i i i))
+                    (range 0 256)))))
+
+           (let ((pixels (list->vector (map-list row (range 0 91)))))
+             (let ((decoded
+                    (decode
+                      (encode
+                        (dict "header" (dict "width" 139 "height" 91)
+                              "palette" palette
+                              "frames" (vector (dict "width" 139 "height" 91 "pixels" pixels)))))))
+               (assert-equal (dict-get (vector-nth (dict-get decoded "frames") 0) "pixels") pixels))))))
+
       (tests
        (list
          (list
@@ -397,7 +431,8 @@
            "large image"
            (list
              (expect-pass "a payload filling whole bytes leaves nothing to flush" test-whole-byte-payload)
-             (expect-pass "an image that fills the dictionary round-trips" test-dictionary-restart)))
+             (expect-pass "an image that fills the dictionary round-trips" test-dictionary-restart)
+             (expect-pass "an image whose dictionary fills last round-trips" test-dictionary-restart-at-end)))
 
          (list
            "errors"
