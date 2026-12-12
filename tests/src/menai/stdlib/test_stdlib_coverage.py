@@ -29,7 +29,7 @@ _MODULE_SUFFIX = ".menai"
 # Modules whose own suite exercises every function in full.  A module leaves
 # this set only when a test is removed or a path stops being taken.
 #
-# Five modules are absent, each for an instruction no input can execute rather
+# Four modules are absent, each for an instruction no input can execute rather
 # than for a missing test.  The suite that owns each case states it in its own
 # header; in summary, naming the function the coverage report names:
 #
@@ -41,8 +41,6 @@ _MODULE_SUFFIX = ".menai"
 #                     `extend` in `decode-ac-value`
 #   png-decode        the false arm of `(integer? colour-type)` in the per-row
 #                     lambda
-#   pptx-decode       `decode-parts-under`'s arm for a part whose content is not
-#                     bytes, which `parts-under` has already excluded
 #   regexp            `scan`'s `pos > length` exit on its back edge
 #
 # Each is a property of the compiled form or of the module's own invariants
@@ -52,7 +50,7 @@ _FULLY_COVERED = frozenset({
     "csv-decode", "csv-encode", "datetime", "deflate-decompress", "docx-decode", "docx-encode",
     "gif-decode", "gif-encode",
     "gzip-compress", "gzip-decompress", "html-decode", "html-encode", "jpeg-encode",
-    "json-decode", "json-encode", "png-encode", "pptx-encode", "stats",
+    "json-decode", "json-encode", "png-encode", "pptx-decode", "pptx-encode", "stats",
     "tar-create", "tar-entries", "tar-extract", "xlsx-decode", "xlsx-encode",
     "xml-decode", "xml-encode", "zip-create", "zip-entries", "zip-extract",
     "zlib-compress", "zlib-decompress",

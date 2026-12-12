@@ -85,12 +85,20 @@
            (dict)
            (dict-get ((:: zip-extract extract) b) "entries"))))
 
+      ; The decoded element for a part's content.  `content` must be bytes: the two
+      ; wrappers below test it for the callers that cannot know, and
+      ; `decode-parts-under` takes its names from `parts-under`, which selects on
+      ; exactly that.
+      (decode-content
+       (lambda (content)
+         ((:: xml-decode decode) (bytes->string content))))
+
       ; The decoded element for a part, or #none when the part is absent.
       (decode-part
        (lambda (parts name)
          (let ((content (dict-get parts name)))
            (if (bytes? content)
-               ((:: xml-decode decode) (bytes->string content))
+               (decode-content content)
                #none))))
 
       ; The decoded element for a part that must be present.
@@ -98,7 +106,7 @@
        (lambda (parts name)
          (let ((content (dict-get parts name)))
            (if (bytes? content)
-               ((:: xml-decode decode) (bytes->string content))
+               (decode-content content)
                (error (string-concat "pptx-decode: package has no " name))))))
 
       ; Add one <Relationship> element to the relationships dict.  A child that is
@@ -161,7 +169,7 @@
        (lambda (parts prefix)
          (map-list
            (lambda (name)
-             (decode-part parts name))
+             (decode-content (dict-get parts name)))
            (parts-under parts prefix))))
 
       ; The <p:sldId> children of the presentation's <p:sldIdLst>, in order.  The

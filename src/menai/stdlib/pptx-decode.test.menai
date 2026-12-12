@@ -1,10 +1,9 @@
 ; Tests for pptx-decode.menai
 ;
-; One arm of the module cannot be executed: the one that answers #none for a part
-; whose content is not bytes, as `decode-part` is inlined into
-; `decode-parts-under`.  `parts-under` selects only parts whose content is bytes,
-; so that copy never rejects one.  The same arm is live in `relationships-of-part`,
-; which a package may genuinely omit a part for.
+; Every instruction of the module is executed by this suite.  `decode-parts-under`
+; decodes the parts `parts-under` selected, so it takes that selection's guarantee
+; that a part's content is bytes instead of re-testing it; the test survives in the
+; two wrappers, whose callers may name a part the package omits.
 
 (let ((pptx-decode (import "pptx-decode"))
       (zip-create (import "zip-create"))
