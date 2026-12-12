@@ -10,6 +10,22 @@
 ;     instead.  The same guard is live in `loop`, whose candidate position can
 ;     advance one character at a time past the end.
 ;
+; The furthest a hit can carry the resume position is pinned by
+; `test-literal-prefix-at-the-end`: a one-character prefix starting on the
+; subject's last character leaves the next position level with the end, not past
+; it, and the loop head then finds no occurrence of the prefix and returns.  A
+; match that ends the subject resumes at the same position, which
+; `test-search-all-resumes-at-the-end` pins.  Both were checked against the
+; report: the back-edge guard stays at zero while they run.
+;
+; The furthest a hit can carry the resume position is pinned by
+; `test-literal-prefix-at-the-end`: a one-character prefix starting on the
+; subject's last character leaves the next position level with the end, not past
+; it, and the loop head then finds no occurrence of the prefix and returns.  A
+; match that ends the subject resumes at the same position, which
+; `test-search-all-resumes-at-the-end` pins.  Both were checked against the
+; report: the back-edge guard stays at zero while they run.
+;
 ; `regexp-m`'s `malformed compiled value` arm is *not* in that class: the module
 ; exports its compiled-regexp type, so a caller can construct a value whose node
 ; the parser would never build, and the arm reports it.  One leaf covers that.
@@ -431,6 +447,24 @@
        (lambda ()
          (assert-equal (search? (compile "[0-9]+") "abcdef") #f)))
 
+      ; A literal prefix that occurs at positions whose tail cannot match is searched
+      ; from position to position: "ab" starts at 0 and at 3, and both attempts fail.
+      (test-literal-prefix-tail-fails-each-time
+       (lambda ()
+         (assert-equal (search? (compile "ab[cd]") "abxabx") #f)))
+
+      ; A literal prefix occurring at the last position the prefix can occupy leaves
+      ; the search position level with the end of the subject rather than past it.
+      (test-literal-prefix-at-the-end
+       (lambda ()
+         (assert-equal (search? (compile "a[bc]") "xxa") #f)))
+
+      ; A match that ends the subject resumes the search level with the end, which
+      ; looks for the next start and finds the subject has no characters left.
+      (test-search-all-resumes-at-the-end
+       (lambda ()
+         (assert-equal (search-all (compile "a[bc]") "ab") (list (list 0 2)))))
+
       ; search? requires a string.
       (test-search-predicate-non-string
        (lambda ()
@@ -780,6 +814,9 @@
            (list
              (expect-pass "match returns true" test-search-predicate-match)
              (expect-pass "no match returns false" test-search-predicate-no-match)
+             (expect-pass "a failing tail is retried at each prefix position" test-literal-prefix-tail-fails-each-time)
+             (expect-pass "a prefix at the last position does not overrun" test-literal-prefix-at-the-end)
+             (expect-pass "a search resumes level with the end" test-search-all-resumes-at-the-end)
              (expect-fail "requires a string" test-search-predicate-non-string "must be a string")))
 
          (list
