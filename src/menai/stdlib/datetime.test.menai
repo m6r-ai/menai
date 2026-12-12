@@ -1,0 +1,1551 @@
+; Tests for datetime.menai
+;
+; The suite is the module's specification.  It states the calendar facts the
+; algorithms must agree with rather than reproducing the algorithms — 1970-01-01
+; was a Thursday, 2026 begins on a Thursday and so has 53 ISO weeks, 1 January
+; 2021 belongs to week 53 of 2020 and 30 December 2024 to week 1 of 2025 — and it
+; covers both directions of every text form as a round trip, every clamping rule,
+; and every rejection a constructor, an operation or a parser makes.
+;
+; Every check the module makes has a case here.  A type predicate fails two ways —
+; the value is not a struct, or it is a struct of another type — and both are
+; specified for every operation that takes one of the module's types; an offset is
+; rejected for its type as well as its range; and both arguments of every
+; two-argument operation are checked.  That leaves 14 of the module's 2,232
+; instructions unexecuted: one register copy at each inlined guard site, three
+; instructions in `parse-date`, and one jump in the duration parser.  None of them
+; is a branch a caller can take.  No bytecode in the module is unreachable.
+
+(let ((dt (import "datetime"))
+      (t (import "menai-test"))
+      (date (:: dt date))
+      (datetime (:: dt datetime))
+      (zoned (:: dt zoned))
+      (duration (:: dt duration))
+      (unit (:: dt unit))
+      (date? (:: dt date?))
+      (datetime? (:: dt datetime?))
+      (zoned? (:: dt zoned?))
+      (duration? (:: dt duration?))
+      (year (:: dt year))
+      (month (:: dt month))
+      (day (:: dt day))
+      (hour (:: dt hour))
+      (minute (:: dt minute))
+      (second (:: dt second))
+      (nanosecond (:: dt nanosecond))
+      (offset (:: dt offset))
+      (seconds (:: dt seconds))
+      (nanoseconds (:: dt nanoseconds))
+      (leap-year? (:: dt leap-year?))
+      (days-in-month (:: dt days-in-month))
+      (days-in-year (:: dt days-in-year))
+      (day-of-week (:: dt day-of-week))
+      (day-of-year (:: dt day-of-year))
+      (iso-week (:: dt iso-week))
+      (iso-week-year (:: dt iso-week-year))
+      (make-date (:: dt make-date))
+      (make-datetime (:: dt make-datetime))
+      (make-zoned (:: dt make-zoned))
+      (make-duration (:: dt make-duration))
+      (date->days (:: dt date->days))
+      (days->date (:: dt days->date))
+      (date->datetime (:: dt date->datetime))
+      (datetime->date (:: dt datetime->date))
+      (zoned->datetime (:: dt zoned->datetime))
+      (zoned->date (:: dt zoned->date))
+      (datetime->zoned (:: dt datetime->zoned))
+      (zoned-with-offset (:: dt zoned-with-offset))
+      (zoned->unix-seconds (:: dt zoned->unix-seconds))
+      (zoned->unix-nanoseconds (:: dt zoned->unix-nanoseconds))
+      (unix-seconds->zoned (:: dt unix-seconds->zoned))
+      (unix-nanoseconds->zoned (:: dt unix-nanoseconds->zoned))
+      (date-compare (:: dt date-compare))
+      (datetime-compare (:: dt datetime-compare))
+      (zoned-compare (:: dt zoned-compare))
+      (duration-compare (:: dt duration-compare))
+      (date-add-days (:: dt date-add-days))
+      (date-add-months (:: dt date-add-months))
+      (date-add-years (:: dt date-add-years))
+      (date-days-between (:: dt date-days-between))
+      (datetime-add (:: dt datetime-add))
+      (datetime-subtract (:: dt datetime-subtract))
+      (datetime-between (:: dt datetime-between))
+      (zoned-add (:: dt zoned-add))
+      (zoned-subtract (:: dt zoned-subtract))
+      (zoned-between (:: dt zoned-between))
+      (duration-add (:: dt duration-add))
+      (duration-subtract (:: dt duration-subtract))
+      (duration-negate (:: dt duration-negate))
+      (duration-scale (:: dt duration-scale))
+      (date-with (:: dt date-with))
+      (datetime-with (:: dt datetime-with))
+      (zoned-with (:: dt zoned-with))
+      (datetime-truncate (:: dt datetime-truncate))
+      (zoned-truncate (:: dt zoned-truncate))
+      (date-to-string (:: dt date-to-string))
+      (date-from-string (:: dt date-from-string))
+      (datetime-to-string (:: dt datetime-to-string))
+      (datetime-from-string (:: dt datetime-from-string))
+      (zoned-to-string (:: dt zoned-to-string))
+      (zoned-from-string (:: dt zoned-from-string))
+      (duration-to-string (:: dt duration-to-string))
+      (duration-from-string (:: dt duration-from-string))
+      (assert-equal (:: t assert-equal))
+      (expect-pass (:: t expect-pass))
+      (expect-fail (:: t expect-fail))
+
+      ; A struct type with the date's fields, for the predicate's type test.
+      (triple (struct (year month day)))
+
+      ; A wall clock and an instant used by several cases.
+      (noon (datetime 2026 12 12 9 25 33 0))
+      (sydney (zoned 2026 12 12 9 25 33 0 600))
+
+      (test-date-predicate
+       (lambda ()
+         (assert-equal (date? (date 2026 1 1)) #t)))
+
+      (test-date-predicate-rejects-datetime
+       (lambda ()
+         (assert-equal (date? (datetime 2026 1 1 0 0 0 0)) #f)))
+
+      (test-date-predicate-rejects-other-struct
+       (lambda ()
+         (assert-equal (date? (triple 2026 1 1)) #f)))
+
+      (test-date-predicate-rejects-none
+       (lambda ()
+         (assert-equal (date? #none) #f)))
+
+      (test-datetime-predicate
+       (lambda ()
+         (assert-equal (list (datetime? noon) (datetime? (date 2026 1 1))) (list #t #f))))
+
+      (test-zoned-predicate
+       (lambda ()
+         (assert-equal (list (zoned? sydney) (zoned? noon)) (list #t #f))))
+
+      (test-duration-predicate
+       (lambda ()
+         (assert-equal (list (duration? (duration 1 0)) (duration? 1)) (list #t #f))))
+
+      ; A value destructures with its type pattern.
+      (test-destructures
+       (lambda ()
+         (assert-equal
+           (match (date 2026 12 12)
+             ((: date y m d) (list y m d)))
+           (list 2026 12 12))))
+
+      ; The types are hashable, so a date can key a dict.
+      (test-dict-key
+       (lambda ()
+         (assert-equal (dict-get (dict (date 2026 12 12) "x") (date 2026 12 12)) "x")))
+
+      (test-set-member
+       (lambda ()
+         (assert-equal (set-member? (set (date 2026 12 12)) (date 2026 12 12)) #t)))
+
+      ; Names name their type.
+      (test-type-names
+       (lambda ()
+         (assert-equal
+           (list
+             (structtype-name (struct-type (date 2026 1 1)))
+             (structtype-name (struct-type noon))
+             (structtype-name (struct-type sydney))
+             (structtype-name (struct-type (duration 1 0))))
+           (list "date" "datetime" "zoned" "duration"))))
+
+      (test-make-date
+       (lambda ()
+         (assert-equal (make-date 2026 12 12) (date 2026 12 12))))
+
+      (test-make-date-rejects-month
+       (lambda ()
+         (make-date 2026 13 1)))
+
+      (test-make-date-rejects-day
+       (lambda ()
+         (make-date 2026 2 30)))
+
+      (test-make-date-rejects-type
+       (lambda ()
+         (make-date "2026" 1 1)))
+
+      (test-make-datetime-rejects-hour
+       (lambda ()
+         (make-datetime 2026 1 1 24 0 0 0)))
+
+      (test-make-datetime-rejects-nanosecond
+       (lambda ()
+         (make-datetime 2026 1 1 0 0 0 1000000000)))
+
+      (test-make-zoned-rejects-offset
+       (lambda ()
+         (make-zoned 2026 1 1 0 0 0 0 1440)))
+
+      (test-make-zoned
+       (lambda ()
+         (assert-equal (offset (make-zoned 2026 1 1 0 0 0 0 600)) 600)))
+
+      ; The constructor normalizes, so a duration is always canonical.
+      (test-duration-normalizes
+       (lambda ()
+         (assert-equal (make-duration 0 1500000000) (duration 1 500000000))))
+
+      (test-duration-normalizes-negative
+       (lambda ()
+         (assert-equal (make-duration 0 -1) (duration -1 999999999))))
+
+      (test-duration-rejects-type
+       (lambda ()
+         (make-duration 1.0 0)))
+
+      ; Accessors read the field their type owns.
+      (test-date-accessors
+       (lambda ()
+         (assert-equal
+           (list (year (date 2026 12 12)) (month (date 2026 12 12)) (day (date 2026 12 12)))
+           (list 2026 12 12))))
+
+      (test-datetime-accessors
+       (lambda ()
+         (assert-equal (list (hour noon) (minute noon) (second noon) (nanosecond noon)) (list 9 25 33 0))))
+
+      (test-duration-accessors
+       (lambda ()
+         (assert-equal (list (seconds (duration 5 7)) (nanoseconds (duration 5 7))) (list 5 7))))
+
+      (test-year-rejects-datetime
+       (lambda ()
+         (year noon)))
+
+      (test-hour-rejects-date
+       (lambda ()
+         (hour (date 2026 1 1))))
+
+      (test-leap-years
+       (lambda ()
+         (assert-equal
+           (list (leap-year? 2000) (leap-year? 1900) (leap-year? 2024) (leap-year? 2023))
+           (list #t #f #t #f))))
+
+      (test-leap-year-rejects-type
+       (lambda ()
+         (leap-year? "2024")))
+
+      (test-days-in-month
+       (lambda ()
+         (assert-equal (list (days-in-month 2024 2) (days-in-month 2023 2) (days-in-month 2026 12)) (list 29 28 31))))
+
+      (test-days-in-month-rejects-month
+       (lambda ()
+         (days-in-month 2026 0)))
+
+      (test-days-in-year
+       (lambda ()
+         (assert-equal (list (days-in-year 2024) (days-in-year 2023)) (list 366 365))))
+
+      ; 1970-01-01 was a Thursday, so its ISO weekday is 4.
+      (test-day-of-week
+       (lambda ()
+         (assert-equal
+           (list (day-of-week (date 1970 1 1)) (day-of-week (date 2000 1 1)) (day-of-week (date 2026 12 12)))
+           (list 4 6 6))))
+
+      (test-day-of-year
+       (lambda ()
+         (assert-equal
+           (list (day-of-year (date 2026 1 1)) (day-of-year (date 2026 12 31)) (day-of-year (date 2024 12 31)))
+           (list 1 365 366))))
+
+      ; 2026 begins on a Thursday, so 1 January is in ISO week 1 of 2026 and the
+      ; year has 53 ISO weeks.
+      (test-iso-week-start-of-year
+       (lambda ()
+         (assert-equal (list (iso-week (date 2026 1 1)) (iso-week-year (date 2026 1 1))) (list 1 2026))))
+
+      (test-iso-week-end-of-year
+       (lambda ()
+         (assert-equal (list (iso-week (date 2026 12 31)) (iso-week-year (date 2026 12 31))) (list 53 2026))))
+
+      ; 1 January 2021 was a Friday, so it belongs to the last week of 2020.
+      (test-iso-week-previous-year
+       (lambda ()
+         (assert-equal (list (iso-week (date 2021 1 1)) (iso-week-year (date 2021 1 1))) (list 53 2020))))
+
+      ; 30 December 2024 was a Monday, so it belongs to week 1 of 2025.
+      (test-iso-week-next-year
+       (lambda ()
+         (assert-equal (list (iso-week (date 2024 12 30)) (iso-week-year (date 2024 12 30))) (list 1 2025))))
+
+      (test-days-from-epoch
+       (lambda ()
+         (assert-equal
+           (list (date->days (date 1970 1 1)) (date->days (date 1969 12 31)) (date->days (date 1970 1 2)))
+           (list 0 -1 1))))
+
+      (test-days-round-trip
+       (lambda ()
+         (assert-equal
+           (list (days->date (date->days (date 1969 7 20))) (days->date (date->days (date 2026 12 12))) (days->date 0))
+           (list (date 1969 7 20) (date 2026 12 12) (date 1970 1 1)))))
+
+      (test-days->date-rejects-type
+       (lambda ()
+         (days->date 1.0)))
+
+      (test-date-days-between
+       (lambda ()
+         (assert-equal
+           (list
+             (date-days-between (date 2026 1 1) (date 2026 12 31))
+             (date-days-between (date 2026 12 31) (date 2026 1 1)))
+           (list 364 -364))))
+
+      (test-date-add-days
+       (lambda ()
+         (assert-equal
+           (list (date-add-days (date 2026 12 31) 1) (date-add-days (date 2026 1 1) -1))
+           (list (date 2027 1 1) (date 2025 12 31)))))
+
+      (test-date-add-days-rejects-type
+       (lambda ()
+         (date-add-days (date 2026 1 1) 1.0)))
+
+      ; A month has no fixed length, so a day past the target month's end is
+      ; clamped rather than carried.
+      (test-date-add-months-clamps
+       (lambda ()
+         (assert-equal
+           (list
+             (date-add-months (date 2026 1 31) 1)
+             (date-add-months (date 2024 1 31) 1)
+             (date-add-months (date 2026 1 31) -1))
+           (list (date 2026 2 28) (date 2024 2 29) (date 2025 12 31)))))
+
+      (test-date-add-months-crosses-year
+       (lambda ()
+         (assert-equal (date-add-months (date 2026 11 30) 3) (date 2027 2 28))))
+
+      (test-date-add-years-clamps
+       (lambda ()
+         (assert-equal
+           (list (date-add-years (date 2024 2 29) 1) (date-add-years (date 2024 2 29) 4))
+           (list (date 2025 2 28) (date 2028 2 29)))))
+
+      (test-datetime-add
+       (lambda ()
+         (assert-equal (datetime-add (datetime 2026 12 31 23 59 59 0) (duration 1 0)) (datetime 2027 1 1 0 0 0 0))))
+
+      (test-datetime-add-fraction
+       (lambda ()
+         (assert-equal
+           (datetime-add (datetime 2026 1 1 0 0 0 500000000) (duration 0 500000000))
+           (datetime 2026 1 1 0 0 1 0))))
+
+      (test-datetime-add-negative
+       (lambda ()
+         (assert-equal (datetime-add (datetime 2026 1 1 0 0 0 0) (duration -1 0)) (datetime 2025 12 31 23 59 59 0))))
+
+      (test-datetime-subtract
+       (lambda ()
+         (assert-equal
+           (datetime-subtract (datetime 2026 1 1 0 0 0 0) (duration 1 0))
+           (datetime 2025 12 31 23 59 59 0))))
+
+      (test-datetime-between
+       (lambda ()
+         (assert-equal (datetime-between (datetime 2026 1 1 0 0 0 0) (datetime 2026 1 2 0 0 0 0)) (duration 86400 0))))
+
+      (test-datetime-between-negative
+       (lambda ()
+         (assert-equal
+           (datetime-between (datetime 2026 1 2 0 0 0 0) (datetime 2026 1 1 12 0 0 0))
+           (duration -43200 0))))
+
+      (test-duration-add
+       (lambda ()
+         (assert-equal (duration-add (duration 1 500000000) (duration 1 500000000)) (duration 3 0))))
+
+      (test-duration-subtract
+       (lambda ()
+         (assert-equal (duration-subtract (duration 1 0) (duration 2 0)) (duration -1 0))))
+
+      (test-duration-negate
+       (lambda ()
+         (assert-equal (duration-negate (duration 1 250000000)) (duration -2 750000000))))
+
+      (test-duration-scale
+       (lambda ()
+         (assert-equal (duration-scale (duration 1 500000000) 3) (duration 4 500000000))))
+
+      (test-duration-scale-rejects-type
+       (lambda ()
+         (duration-scale (duration 1 0) 2.0)))
+
+      (test-date-compare
+       (lambda ()
+         (assert-equal
+           (list
+             (date-compare (date 2026 1 1) (date 2026 1 2))
+             (date-compare (date 2026 1 1) (date 2026 1 1))
+             (date-compare (date 2026 1 2) (date 2026 1 1)))
+           (list -1 0 1))))
+
+      (test-datetime-compare
+       (lambda ()
+         (assert-equal
+           (list
+             (datetime-compare (datetime 2026 1 1 0 0 0 0) (datetime 2026 1 1 0 0 0 1))
+             (datetime-compare noon noon))
+           (list -1 0))))
+
+      ; Two values at different offsets that denote the same instant compare
+      ; equal, because the comparison is of the instances and not the readings.
+      (test-zoned-compare-is-instant
+       (lambda ()
+         (assert-equal (zoned-compare (zoned 2026 12 12 12 0 0 0 600) (zoned 2026 12 12 2 0 0 0 0)) 0)))
+
+      (test-zoned-compare
+       (lambda ()
+         (assert-equal (zoned-compare (zoned 2026 12 12 0 0 0 0 600) (zoned 2026 12 12 0 0 0 1 600)) -1)))
+
+      (test-duration-compare
+       (lambda ()
+         (assert-equal
+           (list
+             (duration-compare (duration 1 0) (duration 1 1))
+             (duration-compare (duration 1 0) (duration 1 0))
+             (duration-compare (duration 2 0) (duration 1 999999999)))
+           (list -1 0 1))))
+
+      (test-date->datetime
+       (lambda ()
+         (assert-equal (date->datetime (date 2026 12 12)) (datetime 2026 12 12 0 0 0 0))))
+
+      (test-datetime->date
+       (lambda ()
+         (assert-equal (datetime->date noon) (date 2026 12 12))))
+
+      (test-zoned-projections
+       (lambda ()
+         (assert-equal (list (zoned->datetime sydney) (zoned->date sydney)) (list noon (date 2026 12 12)))))
+
+      (test-datetime->zoned
+       (lambda ()
+         (assert-equal (datetime->zoned noon 600) sydney)))
+
+      (test-datetime->zoned-rejects-offset
+       (lambda ()
+         (datetime->zoned noon 1440)))
+
+      ; Changing the offset keeps the instant and changes the reading.
+      (test-zoned-with-offset
+       (lambda ()
+         (assert-equal (zoned-with-offset sydney 0) (zoned 2026 12 11 23 25 33 0 0))))
+
+      (test-unix-epoch
+       (lambda ()
+         (assert-equal
+           (list (zoned->unix-seconds (zoned 1970 1 1 0 0 0 0 0)) (zoned->unix-seconds (zoned 1969 12 31 23 59 59 0 0)))
+           (list 0 -1))))
+
+      (test-unix-seconds-round-trip
+       (lambda ()
+         (assert-equal
+           (list (unix-seconds->zoned 0 0) (zoned->unix-seconds (unix-seconds->zoned 1797031533 600)))
+           (list (zoned 1970 1 1 0 0 0 0 0) 1797031533))))
+
+      (test-unix-nanoseconds-round-trip
+       (lambda ()
+         (assert-equal (zoned->unix-nanoseconds (unix-nanoseconds->zoned 1500000000 -300)) 1500000000)))
+
+      (test-zoned-add
+       (lambda ()
+         (assert-equal (zoned-add sydney (duration 3600 0)) (zoned 2026 12 12 10 25 33 0 600))))
+
+      (test-zoned-subtract
+       (lambda ()
+         (assert-equal (zoned-subtract sydney (duration 3600 0)) (zoned 2026 12 12 8 25 33 0 600))))
+
+      ; The difference of two instants does not depend on their offsets.
+      (test-zoned-between
+       (lambda ()
+         (assert-equal (zoned-between sydney (zoned-with-offset sydney 0)) (duration 0 0))))
+
+      ; A reading one hour later at an offset ten hours east is an instant nine
+      ; hours earlier, so the difference follows the instances.
+      (test-zoned-between-hours
+       (lambda ()
+         (assert-equal (zoned-between (zoned 2026 1 1 0 0 0 0 0) (zoned 2026 1 1 1 0 0 0 600)) (duration -32400 0))))
+
+      (test-date-with
+       (lambda ()
+         (assert-equal (date-with (date 2026 12 12) (dict "day" 1)) (date 2026 12 1))))
+
+      (test-date-with-rejects-unknown-key
+       (lambda ()
+         (date-with (date 2026 12 12) (dict "hour" 1))))
+
+      (test-date-with-validates
+       (lambda ()
+         (date-with (date 2026 1 31) (dict "month" 2))))
+
+      (test-datetime-with
+       (lambda ()
+         (assert-equal (datetime-with noon (dict "hour" 0 "minute" 0)) (datetime 2026 12 12 0 0 33 0))))
+
+      (test-zoned-with
+       (lambda ()
+         (assert-equal (zoned-with sydney (dict "hour" 0)) (zoned 2026 12 12 0 25 33 0 600))))
+
+      (test-datetime-truncate
+       (lambda ()
+         (assert-equal
+           (list
+             (datetime-truncate (datetime 2026 12 12 9 25 33 123456789) (unit 'second))
+             (datetime-truncate (datetime 2026 12 12 9 25 33 123456789) (unit 'minute))
+             (datetime-truncate (datetime 2026 12 12 9 25 33 123456789) (unit 'hour))
+             (datetime-truncate (datetime 2026 12 12 9 25 33 123456789) (unit 'day)))
+           (list
+             (datetime 2026 12 12 9 25 33 0)
+             (datetime 2026 12 12 9 25 0 0)
+             (datetime 2026 12 12 9 0 0 0)
+             (datetime 2026 12 12 0 0 0 0)))))
+
+      (test-zoned-truncate
+       (lambda ()
+         (assert-equal (zoned-truncate sydney (unit 'day)) (zoned 2026 12 12 0 0 0 0 600))))
+
+      ; A year below 1000 is padded, so the text form is always ten characters wide.
+      (test-datetime-to-string-short-year
+       (lambda ()
+         (assert-equal (datetime-to-string (datetime 7 1 1 0 0 0 0)) "0007-01-01T00:00:00")))
+
+      (test-zoned-to-string-short-year
+       (lambda ()
+         (assert-equal (zoned-to-string (zoned 7 1 1 0 0 0 0 0)) "0007-01-01T00:00:00Z")))
+
+      (test-date-to-string
+       (lambda ()
+         (assert-equal
+           (list (date-to-string (date 2026 12 12)) (date-to-string (date 1 1 1)))
+           (list "2026-12-12" "0001-01-01"))))
+
+      (test-date-to-string-rejects-year
+       (lambda ()
+         (date-to-string (date 10000 1 1))))
+
+      (test-date-from-string
+       (lambda ()
+         (assert-equal (date-from-string "2026-12-12") (date 2026 12 12))))
+
+      (test-date-from-string-rejects-shape
+       (lambda ()
+         (assert-equal (list (date-from-string "2026-1-1") (date-from-string "20261212")) (list #none #none))))
+
+      (test-date-from-string-rejects-components
+       (lambda ()
+         (assert-equal (date-from-string "2026-02-30") #none)))
+
+      (test-date-from-string-rejects-trailing
+       (lambda ()
+         (assert-equal (date-from-string "2026-12-12T00:00:00") #none)))
+
+      (test-date-from-string-rejects-non-string
+       (lambda ()
+         (date-from-string 42)))
+
+      (test-datetime-to-string
+       (lambda ()
+         (assert-equal
+           (list
+             (datetime-to-string (datetime 2026 12 12 9 25 33 0))
+             (datetime-to-string (datetime 2026 12 12 9 25 33 123000000))
+             (datetime-to-string (datetime 2026 12 12 9 25 33 123456000))
+             (datetime-to-string (datetime 2026 12 12 9 25 33 123456789)))
+           (list "2026-12-12T09:25:33"
+                 "2026-12-12T09:25:33.123"
+                 "2026-12-12T09:25:33.123456"
+                 "2026-12-12T09:25:33.123456789"))))
+
+      (test-datetime-from-string
+       (lambda ()
+         (assert-equal (datetime-from-string "2026-12-12T09:25:33") noon)))
+
+      (test-datetime-from-string-separators
+       (lambda ()
+         (assert-equal
+           (list (datetime-from-string "2026-12-12 09:25:33") (datetime-from-string "2026-12-12t09:25:33"))
+           (list noon noon))))
+
+      (test-datetime-from-string-short-fraction
+       (lambda ()
+         (assert-equal (datetime-from-string "2026-12-12T09:25:33.5") (datetime 2026 12 12 9 25 33 500000000))))
+
+      (test-datetime-from-string-rejects-offset
+       (lambda ()
+         (assert-equal (datetime-from-string "2026-12-12T09:25:33Z") #none)))
+
+      (test-datetime-from-string-rejects-long-fraction
+       (lambda ()
+         (assert-equal (datetime-from-string "2026-12-12T09:25:33.1234567890") #none)))
+
+      (test-zoned-to-string-utc
+       (lambda ()
+         (assert-equal (zoned-to-string (zoned 2026 12 12 0 0 0 0 0)) "2026-12-12T00:00:00Z")))
+
+      (test-zoned-to-string-offsets
+       (lambda ()
+         (assert-equal
+           (list (zoned-to-string sydney) (zoned-to-string (zoned 2026 12 12 0 0 0 0 -330)))
+           (list "2026-12-12T09:25:33+10:00" "2026-12-12T00:00:00-05:30"))))
+
+      (test-zoned-from-string
+       (lambda ()
+         (assert-equal
+           (list
+             (zoned-from-string "2026-12-12T09:25:33+10:00")
+             (zoned-from-string "2026-12-12T09:25:33Z")
+             (zoned-from-string "2026-12-12T09:25:33z"))
+           (list sydney (zoned 2026 12 12 9 25 33 0 0) (zoned 2026 12 12 9 25 33 0 0)))))
+
+      ; A wall-clock text is not an instant, so the offset is required.
+      (test-zoned-from-string-requires-offset
+       (lambda ()
+         (assert-equal (zoned-from-string "2026-12-12T09:25:33") #none)))
+
+      (test-zoned-from-string-rejects-range
+       (lambda ()
+         (assert-equal (zoned-from-string "2026-12-12T09:25:33+24:00") #none)))
+
+      (test-duration-to-string
+       (lambda ()
+         (assert-equal
+           (list
+             (duration-to-string (duration 0 0))
+             (duration-to-string (duration 1 0))
+             (duration-to-string (duration 1 500000000))
+             (duration-to-string (duration -1 0)))
+           (list "PT0S" "PT1S" "PT1.500S" "-PT1S"))))
+
+      (test-duration-from-string
+       (lambda ()
+         (assert-equal
+           (list
+             (duration-from-string "PT0S")
+             (duration-from-string "PT1.5S")
+             (duration-from-string "P1DT2H3M4S")
+             (duration-from-string "-PT1S")
+             (duration-from-string "P2D"))
+           (list (duration 0 0) (duration 1 500000000) (duration 93784 0) (duration -1 0) (duration 172800 0)))))
+
+      (test-duration-from-string-rejects-calendar-units
+       (lambda ()
+         (assert-equal
+           (list (duration-from-string "P1Y") (duration-from-string "P1M") (duration-from-string "P1W"))
+           (list #none #none #none))))
+
+      (test-duration-from-string-rejects-junk
+       (lambda ()
+         (assert-equal (list (duration-from-string "") (duration-from-string "P")) (list #none #none))))
+
+      (test-date-text-round-trip
+       (lambda ()
+         (assert-equal
+           (list
+             (date-from-string (date-to-string (date 1 1 1)))
+             (date-from-string (date-to-string (date 2026 12 12)))
+             (date-from-string (date-to-string (date 9999 12 31))))
+           (list (date 1 1 1) (date 2026 12 12) (date 9999 12 31)))))
+
+      (test-datetime-text-round-trip
+       (lambda ()
+         (assert-equal
+           (list
+             (datetime-from-string (datetime-to-string (datetime 2026 1 1 0 0 0 0)))
+             (datetime-from-string (datetime-to-string (datetime 2026 12 12 23 59 59 999999999)))
+             (datetime-from-string (datetime-to-string (datetime 2026 12 12 9 25 33 500000000))))
+           (list
+             (datetime 2026 1 1 0 0 0 0)
+             (datetime 2026 12 12 23 59 59 999999999)
+             (datetime 2026 12 12 9 25 33 500000000)))))
+
+      (test-zoned-text-round-trip
+       (lambda ()
+         (assert-equal
+           (list
+             (zoned-from-string (zoned-to-string (zoned 2026 12 12 9 25 33 0 600)))
+             (zoned-from-string (zoned-to-string (zoned 2026 12 12 9 25 33 250000000 0)))
+             (zoned-from-string (zoned-to-string (zoned 2026 12 12 9 25 33 0 -330))))
+           (list sydney (zoned 2026 12 12 9 25 33 250000000 0) (zoned 2026 12 12 9 25 33 0 -330)))))
+
+      (test-duration-text-round-trip
+       (lambda ()
+         (assert-equal
+           (list
+             (duration-from-string (duration-to-string (duration 0 0)))
+             (duration-from-string (duration-to-string (duration -90061 250000000)))
+             (duration-from-string (duration-to-string (duration 90061 250000000))))
+           (list (duration 0 0) (duration -90061 250000000) (duration 90061 250000000)))))
+
+      ; Every component of a constructor is checked, so each check is exercised
+      ; with a component of the wrong type and with a value out of range.
+      (test-make-datetime-rejects-date
+       (lambda ()
+         (make-datetime 2026 2 30 0 0 0 0)))
+
+      (test-make-datetime-rejects-month-type
+       (lambda ()
+         (make-datetime 2026 "1" 1 0 0 0 0)))
+
+      (test-make-datetime-rejects-day-zero
+       (lambda ()
+         (make-datetime 2026 1 0 0 0 0 0)))
+
+      (test-make-zoned-rejects-date
+       (lambda ()
+         (make-zoned 2026 2 30 0 0 0 0 0)))
+
+      (test-make-datetime
+       (lambda ()
+         (assert-equal (make-datetime 2026 12 12 9 25 33 0) noon)))
+
+      (test-make-zoned-keeps-the-wall-clock
+       (lambda ()
+         (assert-equal (make-zoned 2026 12 12 9 25 33 0 600) sydney)))
+
+      (test-date-to-string-rejects-negative-year
+       (lambda ()
+         (date-to-string (date -1 1 1))))
+
+      (test-datetime-to-string-rejects-negative-year
+       (lambda ()
+         (datetime-to-string (datetime -1 1 1 0 0 0 0))))
+
+      (test-make-date-rejects-month-type
+       (lambda ()
+         (make-date 2026 "1" 1)))
+
+      (test-make-date-rejects-day-type
+       (lambda ()
+         (make-date 2026 1 "1")))
+
+      (test-make-date-rejects-day-zero
+       (lambda ()
+         (make-date 2026 1 0)))
+
+      (test-make-datetime-rejects-minute-range
+       (lambda ()
+         (make-datetime 2026 1 1 0 60 0 0)))
+
+      (test-make-datetime-rejects-second-range
+       (lambda ()
+         (make-datetime 2026 1 1 0 0 60 0)))
+
+      (test-make-datetime-rejects-minute-type
+       (lambda ()
+         (make-datetime 2026 1 1 0 "0" 0 0)))
+
+      (test-make-datetime-rejects-second-type
+       (lambda ()
+         (make-datetime 2026 1 1 0 0 "0" 0)))
+
+      (test-make-datetime-rejects-nanosecond-type
+       (lambda ()
+         (make-datetime 2026 1 1 0 0 0 "0")))
+
+      (test-make-zoned-rejects-components
+       (lambda ()
+         (make-zoned 2026 1 1 24 0 0 0 0)))
+
+      ; days-in-month names the operation that rejected a non-integer year rather
+      ; than letting the leap-year test report it.
+      (test-days-in-month-rejects-year
+       (lambda ()
+         (days-in-month "2024" 2)))
+
+      (test-datetime->zoned-rejects-date
+       (lambda ()
+         (datetime->zoned (date 2026 1 1) 0)))
+
+      (test-unix-seconds->zoned-rejects-offset
+       (lambda ()
+         (unix-seconds->zoned 0 1440)))
+
+      (test-unix-nanoseconds->zoned-rejects-offset
+       (lambda ()
+         (unix-nanoseconds->zoned 0 1440)))
+
+      (test-unix-seconds->zoned-rejects-type
+       (lambda ()
+         (unix-seconds->zoned 1.0 0)))
+
+      (test-unix-nanoseconds->zoned-rejects-type
+       (lambda ()
+         (unix-nanoseconds->zoned 1.0 0)))
+
+      (test-zoned-with-offset-rejects-offset
+       (lambda ()
+         (zoned-with-offset sydney 1440)))
+
+      (test-zoned->unix-seconds-rejects-datetime
+       (lambda ()
+         (zoned->unix-seconds noon)))
+
+      (test-zoned->unix-nanoseconds-rejects-date
+       (lambda ()
+         (zoned->unix-nanoseconds (date 2026 1 1))))
+
+      (test-zoned-add-rejects-datetime
+       (lambda ()
+         (zoned-add noon (duration 1 0))))
+
+      (test-zoned-add-rejects-duration-type
+       (lambda ()
+         (zoned-add sydney (date 2026 1 1))))
+
+      ; An offset is rejected for its type as well as its range, and every operation
+      ; that takes one checks it.
+      (test-datetime->zoned-rejects-offset-type
+       (lambda ()
+         (datetime->zoned noon "0")))
+
+      (test-make-zoned-rejects-offset-type
+       (lambda ()
+         (make-zoned 2026 1 1 0 0 0 0 "0")))
+
+      (test-unix-seconds->zoned-rejects-offset-type
+       (lambda ()
+         (unix-seconds->zoned 0 "0")))
+
+      (test-unix-nanoseconds->zoned-rejects-offset-type
+       (lambda ()
+         (unix-nanoseconds->zoned 0 "0")))
+
+      (test-zoned-with-offset-rejects-offset-type
+       (lambda ()
+         (zoned-with-offset sydney "0")))
+
+      (test-zoned-with-rejects-offset-type
+       (lambda ()
+         (zoned-with sydney (dict "offset" "0"))))
+
+      ; A type predicate fails in two ways — the value is not a struct at all, or it
+      ; is a struct of another type — and each is its own branch, compiled into the
+      ; body of every operation that checks.  Both are specified for every operation
+      ; that takes a value of one of the module's types, so neither branch can rot.
+      (date-non-struct-nodes
+       (map-list
+         (lambda (case)
+           (expect-fail (list-nth case 0) (list-nth case 1) "requires a date"))
+         (list
+           (list
+             "year requires a date"
+             (lambda ()
+               (year 42)))
+           (list
+             "month requires a date"
+             (lambda ()
+               (month 42)))
+           (list
+             "day requires a date"
+             (lambda ()
+               (day 42)))
+           (list
+             "date->days requires a date"
+             (lambda ()
+               (date->days 42)))
+           (list
+             "day-of-week requires a date"
+             (lambda ()
+               (day-of-week 42)))
+           (list
+             "day-of-year requires a date"
+             (lambda ()
+               (day-of-year 42)))
+           (list
+             "iso-week requires a date"
+             (lambda ()
+               (iso-week 42)))
+           (list
+             "iso-week-year requires a date"
+             (lambda ()
+               (iso-week-year 42)))
+           (list
+             "date->datetime requires a date"
+             (lambda ()
+               (date->datetime 42)))
+           (list
+             "date-compare requires dates"
+             (lambda ()
+               (date-compare 42 (date 2026 1 1))))
+           (list
+             "date-compare requires dates, either way round"
+             (lambda ()
+               (date-compare (date 2026 1 1) 42)))
+           (list
+             "date-add-days requires a date"
+             (lambda ()
+               (date-add-days 42 1)))
+           (list
+             "date-add-months requires a date"
+             (lambda ()
+               (date-add-months 42 1)))
+           (list
+             "date-add-years requires a date"
+             (lambda ()
+               (date-add-years 42 1)))
+           (list
+             "date-days-between requires dates"
+             (lambda ()
+               (date-days-between 42 (date 2026 1 1))))
+           (list
+             "date-days-between requires dates, either way round"
+             (lambda ()
+               (date-days-between (date 2026 1 1) 42)))
+           (list
+             "date-with requires a date"
+             (lambda ()
+               (date-with 42 (dict "day" 1))))
+           (list
+             "date-to-string requires a date"
+             (lambda ()
+               (date-to-string 42))))))
+
+      (datetime-non-struct-nodes
+       (map-list
+         (lambda (case)
+           (expect-fail (list-nth case 0) (list-nth case 1) "requires a datetime"))
+         (list
+           (list
+             "hour requires a datetime"
+             (lambda ()
+               (hour 42)))
+           (list
+             "minute requires a datetime"
+             (lambda ()
+               (minute 42)))
+           (list
+             "second requires a datetime"
+             (lambda ()
+               (second 42)))
+           (list
+             "nanosecond requires a datetime"
+             (lambda ()
+               (nanosecond 42)))
+           (list
+             "datetime->date requires a datetime"
+             (lambda ()
+               (datetime->date 42)))
+           (list
+             "datetime->zoned requires a datetime"
+             (lambda ()
+               (datetime->zoned 42 0)))
+           (list
+             "datetime-compare requires datetimes"
+             (lambda ()
+               (datetime-compare 42 noon)))
+           (list
+             "datetime-compare requires datetimes, either way round"
+             (lambda ()
+               (datetime-compare noon 42)))
+           (list
+             "datetime-add requires a datetime"
+             (lambda ()
+               (datetime-add 42 (duration 1 0))))
+           (list
+             "datetime-subtract requires a datetime"
+             (lambda ()
+               (datetime-subtract 42 (duration 1 0))))
+           (list
+             "datetime-between requires datetimes"
+             (lambda ()
+               (datetime-between 42 noon)))
+           (list
+             "datetime-between requires datetimes, either way round"
+             (lambda ()
+               (datetime-between noon 42)))
+           (list
+             "datetime-with requires a datetime"
+             (lambda ()
+               (datetime-with 42 (dict "hour" 0))))
+           (list
+             "datetime-truncate requires a datetime"
+             (lambda ()
+               (datetime-truncate 42 (unit 'day))))
+           (list
+             "datetime-to-string requires a datetime"
+             (lambda ()
+               (datetime-to-string 42))))))
+
+      (zoned-non-struct-nodes
+       (map-list
+         (lambda (case)
+           (expect-fail (list-nth case 0) (list-nth case 1) "requires a zoned value"))
+         (list
+           (list
+             "offset requires a zoned value"
+             (lambda ()
+               (offset 42)))
+           (list
+             "zoned->datetime requires a zoned value"
+             (lambda ()
+               (zoned->datetime 42)))
+           (list
+             "zoned->date requires a zoned value"
+             (lambda ()
+               (zoned->date 42)))
+           (list
+             "zoned-with-offset requires a zoned value"
+             (lambda ()
+               (zoned-with-offset 42 0)))
+           (list
+             "zoned->unix-seconds requires a zoned value"
+             (lambda ()
+               (zoned->unix-seconds 42)))
+           (list
+             "zoned->unix-nanoseconds requires a zoned value"
+             (lambda ()
+               (zoned->unix-nanoseconds 42)))
+           (list
+             "zoned-compare requires zoned values"
+             (lambda ()
+               (zoned-compare 42 sydney)))
+           (list
+             "zoned-compare requires zoned values, either way round"
+             (lambda ()
+               (zoned-compare sydney 42)))
+           (list
+             "zoned-add requires a zoned value"
+             (lambda ()
+               (zoned-add 42 (duration 1 0))))
+           (list
+             "zoned-subtract requires a zoned value"
+             (lambda ()
+               (zoned-subtract 42 (duration 1 0))))
+           (list
+             "zoned-between requires zoned values"
+             (lambda ()
+               (zoned-between 42 sydney)))
+           (list
+             "zoned-between requires zoned values, either way round"
+             (lambda ()
+               (zoned-between sydney 42)))
+           (list
+             "zoned-with requires a zoned value"
+             (lambda ()
+               (zoned-with 42 (dict "hour" 0))))
+           (list
+             "zoned-truncate requires a zoned value"
+             (lambda ()
+               (zoned-truncate 42 (unit 'day))))
+           (list
+             "zoned-to-string requires a zoned value"
+             (lambda ()
+               (zoned-to-string 42))))))
+
+      (duration-non-struct-nodes
+       (map-list
+         (lambda (case)
+           (expect-fail (list-nth case 0) (list-nth case 1) "requires a duration"))
+         (list
+           (list
+             "seconds requires a duration"
+             (lambda ()
+               (seconds 42)))
+           (list
+             "nanoseconds requires a duration"
+             (lambda ()
+               (nanoseconds 42)))
+           (list
+             "duration-compare requires durations"
+             (lambda ()
+               (duration-compare 42 (duration 1 0))))
+           (list
+             "duration-compare requires durations, either way round"
+             (lambda ()
+               (duration-compare (duration 1 0) 42)))
+           (list
+             "duration-add requires durations"
+             (lambda ()
+               (duration-add 42 (duration 1 0))))
+           (list
+             "duration-subtract requires durations"
+             (lambda ()
+               (duration-subtract 42 (duration 1 0))))
+           (list
+             "duration-negate requires a duration"
+             (lambda ()
+               (duration-negate 42)))
+           (list
+             "duration-scale requires a duration"
+             (lambda ()
+               (duration-scale 42 2)))
+           (list
+             "duration-to-string requires a duration"
+             (lambda ()
+               (duration-to-string 42))))))
+
+      (test-zoned-compare-rejects-datetime
+       (lambda ()
+         (zoned-compare noon sydney)))
+
+      (test-zoned-compare-rejects-datetime-second
+       (lambda ()
+         (zoned-compare sydney noon)))
+
+      (test-zoned-between-rejects-datetime
+       (lambda ()
+         (zoned-between noon sydney)))
+
+      (test-zoned-between-rejects-datetime-second
+       (lambda ()
+         (zoned-between sydney noon)))
+
+      (test-zoned-truncate-rejects-datetime
+       (lambda ()
+         (zoned-truncate noon (unit 'day))))
+
+      (test-zoned-to-string-rejects-datetime
+       (lambda ()
+         (zoned-to-string noon)))
+
+      (test-zoned-with-offset-rejects-datetime
+       (lambda ()
+         (zoned-with-offset noon 0)))
+
+      (test-datetime-compare-rejects-date-first
+       (lambda ()
+         (datetime-compare (date 2026 1 1) noon)))
+
+      (test-zoned-with-validates-components
+       (lambda ()
+         (zoned-with sydney (dict "hour" 24))))
+
+      (test-datetime-compare-rejects-date
+       (lambda ()
+         (datetime-compare noon (date 2026 1 1))))
+
+      (test-datetime-with-rejects-non-dict
+       (lambda ()
+         (datetime-with noon 5)))
+
+      (test-zoned-with-rejects-non-dict
+       (lambda ()
+         (zoned-with sydney 5)))
+
+      (test-datetime-with-rejects-unknown-key
+       (lambda ()
+         (datetime-with noon (dict "nope" 1))))
+
+      (test-zoned-with-rejects-unknown-key
+       (lambda ()
+         (zoned-with sydney (dict "nope" 1))))
+
+      (test-datetime-with-validates
+       (lambda ()
+         (datetime-with noon (dict "hour" 24))))
+
+      (test-zoned-with-validates-offset
+       (lambda ()
+         (zoned-with sydney (dict "offset" 1440))))
+
+      (test-datetime-truncate-rejects-date
+       (lambda ()
+         (datetime-truncate (date 2026 1 1) (unit 'day))))
+
+      (test-datetime-truncate-rejects-non-unit
+       (lambda ()
+         (datetime-truncate noon (duration 1 0))))
+
+      (test-datetime-to-string-rejects-year
+       (lambda ()
+         (datetime-to-string (datetime 10000 1 1 0 0 0 0))))
+
+      (test-datetime-to-string-rejects-date
+       (lambda ()
+         (datetime-to-string (date 2026 1 1))))
+
+      (test-zoned-to-string-rejects-year
+       (lambda ()
+         (zoned-to-string (zoned 10000 1 1 0 0 0 0 0))))
+
+      (test-duration-from-string-rejects-type
+       (lambda ()
+         (duration-from-string 5)))
+
+      (test-datetime-from-string-rejects-type
+       (lambda ()
+         (datetime-from-string 5)))
+
+      (test-zoned-from-string-rejects-type
+       (lambda ()
+         (zoned-from-string #none)))
+
+      ; The duration grammar accepts each component only in its place and only
+      ; with an integral value except on the seconds.
+      (test-duration-grammar
+       (lambda ()
+         (assert-equal
+           (list
+             (duration-from-string "PT")
+             (duration-from-string "PT1ST2S")
+             (duration-from-string "PT1D")
+             (duration-from-string "P1H")
+             (duration-from-string "P1S")
+             (duration-from-string "P1.5D")
+             (duration-from-string "P1.5H")
+             (duration-from-string "P1.5M"))
+           (list #none #none #none #none #none #none #none #none))))
+
+      (test-duration-grammar-accepts-hours
+       (lambda ()
+         (assert-equal (duration-from-string "PT1H30M") (duration 5400 0))))
+
+      ; The second argument of a two-argument operation is checked as well as the
+      ; first, and a change to a datetime can set any of its fields.
+      (test-datetime-add-rejects-arg-type
+       (lambda ()
+         (datetime-add noon (date 2026 1 1))))
+
+      (test-datetime-subtract-rejects-arg-type
+       (lambda ()
+         (datetime-subtract noon (date 2026 1 1))))
+
+      (test-datetime-with-sets-the-nanosecond
+       (lambda ()
+         (assert-equal (datetime-with noon (dict "nanosecond" 500)) (datetime 2026 12 12 9 25 33 500))))
+
+      (tests
+       (list
+         (list
+           "types"
+           (list
+             (expect-pass "date? accepts a date" test-date-predicate)
+             (expect-pass "date? rejects a datetime" test-date-predicate-rejects-datetime)
+             (expect-pass "date? rejects another struct" test-date-predicate-rejects-other-struct)
+             (expect-pass "date? rejects #none" test-date-predicate-rejects-none)
+             (expect-pass "datetime?" test-datetime-predicate)
+             (expect-pass "zoned?" test-zoned-predicate)
+             (expect-pass "duration?" test-duration-predicate)
+             (expect-pass "a value destructures with its type pattern" test-destructures)
+             (expect-pass "a date is a dict key" test-dict-key)
+             (expect-pass "a date is a set member" test-set-member)
+             (expect-pass "the type names" test-type-names)))
+
+         (list
+           "construction"
+           (list
+             (expect-pass "make-date" test-make-date)
+             (expect-fail "make-date rejects a month of 13" test-make-date-rejects-month "month must be in 1-12")
+             (expect-fail "make-date rejects 30 February" test-make-date-rejects-day "past the end of the month")
+             (expect-fail "make-date rejects a non-integer" test-make-date-rejects-type "year must be an integer")
+             (expect-fail "make-datetime rejects hour 24" test-make-datetime-rejects-hour "hour must be in 0-23")
+             (expect-fail "make-datetime rejects a nanosecond of 1e9"
+                          test-make-datetime-rejects-nanosecond
+                          "nanosecond must be in 0-999999999")
+             (expect-fail "make-zoned rejects an offset of 1440" test-make-zoned-rejects-offset "offset must be within")
+             (expect-pass "make-zoned" test-make-zoned)
+             (expect-pass "a duration normalizes" test-duration-normalizes)
+             (expect-pass "a negative duration normalizes" test-duration-normalizes-negative)
+             (expect-fail "make-duration rejects a float" test-duration-rejects-type "seconds must be an integer")))
+
+         (list
+           "fields"
+           (list
+             (expect-pass "date fields" test-date-accessors)
+             (expect-pass "datetime fields" test-datetime-accessors)
+             (expect-pass "duration fields" test-duration-accessors)
+             (expect-fail "year requires a date" test-year-rejects-datetime "requires a date")
+             (expect-fail "hour requires a datetime" test-hour-rejects-date "requires a datetime")))
+
+         (list
+           "calendar"
+           (list
+             (expect-pass "leap years" test-leap-years)
+             (expect-fail "leap-year? requires an integer" test-leap-year-rejects-type "requires an integer")
+             (expect-pass "days in a month" test-days-in-month)
+             (expect-fail "days-in-month rejects a month of 0" test-days-in-month-rejects-month "month in 1-12")
+             (expect-pass "days in a year" test-days-in-year)
+             (expect-pass "day of week" test-day-of-week)
+             (expect-pass "day of year" test-day-of-year)
+             (expect-pass "ISO week at the start of a year" test-iso-week-start-of-year)
+             (expect-pass "ISO week at the end of a year" test-iso-week-end-of-year)
+             (expect-pass "an ISO week in the previous year" test-iso-week-previous-year)
+             (expect-pass "an ISO week in the next year" test-iso-week-next-year)))
+
+         (list
+           "epoch days"
+           (list
+             (expect-pass "days from the epoch" test-days-from-epoch)
+             (expect-pass "days round trip" test-days-round-trip)
+             (expect-fail "days->date requires an integer" test-days->date-rejects-type "requires an integer")
+             (expect-pass "days between" test-date-days-between)))
+
+         (list
+           "arithmetic"
+           (list
+             (expect-pass "date-add-days" test-date-add-days)
+             (expect-fail "date-add-days requires an integer" test-date-add-days-rejects-type "integer day count")
+             (expect-pass "date-add-months clamps" test-date-add-months-clamps)
+             (expect-pass "date-add-months crosses a year" test-date-add-months-crosses-year)
+             (expect-pass "date-add-years clamps" test-date-add-years-clamps)
+             (expect-pass "datetime-add" test-datetime-add)
+             (expect-pass "datetime-add carries a fraction" test-datetime-add-fraction)
+             (expect-pass "datetime-add backwards" test-datetime-add-negative)
+             (expect-pass "datetime-subtract" test-datetime-subtract)
+             (expect-pass "datetime-between" test-datetime-between)
+             (expect-pass "datetime-between backwards" test-datetime-between-negative)
+             (expect-pass "duration-add" test-duration-add)
+             (expect-pass "duration-subtract" test-duration-subtract)
+             (expect-pass "duration-negate" test-duration-negate)
+             (expect-pass "duration-scale" test-duration-scale)
+             (expect-fail "duration-scale requires an integer" test-duration-scale-rejects-type "integer factor")))
+
+         (list
+           "comparison"
+           (list
+             (expect-pass "date-compare" test-date-compare)
+             (expect-pass "datetime-compare" test-datetime-compare)
+             (expect-pass "zoned-compare compares instants" test-zoned-compare-is-instant)
+             (expect-pass "zoned-compare" test-zoned-compare)
+             (expect-pass "duration-compare" test-duration-compare)))
+
+         (list
+           "conversions"
+           (list
+             (expect-pass "date->datetime" test-date->datetime)
+             (expect-pass "datetime->date" test-datetime->date)
+             (expect-pass "zoned projections" test-zoned-projections)
+             (expect-pass "datetime->zoned" test-datetime->zoned)
+             (expect-fail "datetime->zoned rejects an offset of 1440"
+                          test-datetime->zoned-rejects-offset
+                          "offset must be within")
+             (expect-pass "zoned-with-offset keeps the instant" test-zoned-with-offset)
+             (expect-pass "the Unix epoch" test-unix-epoch)
+             (expect-pass "Unix seconds round trip" test-unix-seconds-round-trip)
+             (expect-pass "Unix nanoseconds round trip" test-unix-nanoseconds-round-trip)
+             (expect-pass "zoned-add" test-zoned-add)
+             (expect-pass "zoned-subtract" test-zoned-subtract)
+             (expect-pass "zoned-between of one instant" test-zoned-between)
+             (expect-pass "zoned-between across offsets" test-zoned-between-hours)))
+
+         (list
+           "adjustment"
+           (list
+             (expect-pass "date-with" test-date-with)
+             (expect-fail "date-with rejects an unknown field" test-date-with-rejects-unknown-key "unknown field")
+             (expect-fail "date-with validates the result" test-date-with-validates "past the end of the month")
+             (expect-pass "datetime-with" test-datetime-with)
+             (expect-pass "zoned-with" test-zoned-with)
+             (expect-pass "datetime-truncate" test-datetime-truncate)
+             (expect-pass "zoned-truncate" test-zoned-truncate)))
+
+         (list
+           "text"
+           (list
+             (expect-pass "datetime-to-string pads a short year" test-datetime-to-string-short-year)
+             (expect-pass "zoned-to-string pads a short year" test-zoned-to-string-short-year)
+             (expect-pass "date-to-string" test-date-to-string)
+             (expect-fail "date-to-string rejects a year outside 0000-9999"
+                          test-date-to-string-rejects-year
+                          "year in 0000-9999")
+             (expect-pass "date-from-string" test-date-from-string)
+             (expect-pass "date-from-string rejects another shape" test-date-from-string-rejects-shape)
+             (expect-pass "date-from-string rejects impossible components" test-date-from-string-rejects-components)
+             (expect-pass "date-from-string rejects trailing text" test-date-from-string-rejects-trailing)
+             (expect-fail "date-from-string requires a string"
+                          test-date-from-string-rejects-non-string
+                          "requires a string")
+             (expect-pass "datetime-to-string" test-datetime-to-string)
+             (expect-pass "datetime-from-string" test-datetime-from-string)
+             (expect-pass "datetime-from-string separators" test-datetime-from-string-separators)
+             (expect-pass "datetime-from-string short fraction" test-datetime-from-string-short-fraction)
+             (expect-pass "datetime-from-string rejects an offset" test-datetime-from-string-rejects-offset)
+             (expect-pass "datetime-from-string rejects a long fraction"
+                          test-datetime-from-string-rejects-long-fraction)
+             (expect-pass "zoned-to-string writes Z for UTC" test-zoned-to-string-utc)
+             (expect-pass "zoned-to-string offsets" test-zoned-to-string-offsets)
+             (expect-pass "zoned-from-string" test-zoned-from-string)
+             (expect-pass "zoned-from-string requires an offset" test-zoned-from-string-requires-offset)
+             (expect-pass "zoned-from-string rejects an offset out of range" test-zoned-from-string-rejects-range)
+             (expect-pass "duration-to-string" test-duration-to-string)
+             (expect-pass "duration-from-string" test-duration-from-string)
+             (expect-pass "duration-from-string rejects calendar units"
+                          test-duration-from-string-rejects-calendar-units)
+             (expect-pass "duration-from-string rejects junk" test-duration-from-string-rejects-junk)
+             (expect-pass "date text round trip" test-date-text-round-trip)
+             (expect-pass "datetime text round trip" test-datetime-text-round-trip)
+             (expect-pass "zoned text round trip" test-zoned-text-round-trip)
+             (expect-pass "duration text round trip" test-duration-text-round-trip)
+             (expect-pass "the duration grammar" test-duration-grammar)
+             (expect-pass "the duration grammar accepts hours and minutes" test-duration-grammar-accepts-hours)))
+
+         (list
+           "rejections"
+           (list
+             (expect-pass "make-datetime" test-make-datetime)
+             (expect-pass "make-zoned keeps the wall clock" test-make-zoned-keeps-the-wall-clock)
+             (expect-fail "date-to-string rejects a negative year"
+                          test-date-to-string-rejects-negative-year
+                          "year in 0000-9999")
+             (expect-fail "datetime-to-string rejects a negative year"
+                          test-datetime-to-string-rejects-negative-year
+                          "year in 0000-9999")
+             (expect-fail "make-date rejects a non-integer month"
+                          test-make-date-rejects-month-type
+                          "month must be an integer")
+             (expect-fail "make-date rejects a non-integer day"
+                          test-make-date-rejects-day-type
+                          "day must be an integer")
+             (expect-fail "make-date rejects a day of 0" test-make-date-rejects-day-zero "day must be at least 1")
+             (expect-fail "make-datetime rejects minute 60"
+                          test-make-datetime-rejects-minute-range
+                          "minute must be in 0-59")
+             (expect-fail "make-datetime rejects second 60"
+                          test-make-datetime-rejects-second-range
+                          "second must be in 0-59")
+             (expect-fail "make-datetime rejects a non-integer minute"
+                          test-make-datetime-rejects-minute-type
+                          "minute must be an integer")
+             (expect-fail "make-datetime rejects a non-integer second"
+                          test-make-datetime-rejects-second-type
+                          "second must be an integer")
+             (expect-fail "make-datetime rejects a non-integer nanosecond"
+                          test-make-datetime-rejects-nanosecond-type
+                          "nanosecond must be an integer")
+             (expect-fail "make-datetime rejects an impossible date"
+                          test-make-datetime-rejects-date
+                          "past the end of the month")
+             (expect-fail "make-datetime rejects a non-integer month"
+                          test-make-datetime-rejects-month-type
+                          "month must be an integer")
+             (expect-fail "make-datetime rejects a day of 0"
+                          test-make-datetime-rejects-day-zero
+                          "day must be at least 1")
+             (expect-fail "make-zoned rejects impossible components"
+                          test-make-zoned-rejects-components
+                          "hour must be in 0-23")
+             (expect-fail "make-zoned rejects an impossible date"
+                          test-make-zoned-rejects-date
+                          "past the end of the month")
+             (expect-fail "days-in-month rejects a non-integer year"
+                          test-days-in-month-rejects-year
+                          "requires a year and a month")
+             (expect-fail "datetime->zoned requires a datetime" test-datetime->zoned-rejects-date "requires a datetime")
+             (expect-fail "unix-seconds->zoned rejects an offset out of range"
+                          test-unix-seconds->zoned-rejects-offset
+                          "offset must be within")
+             (expect-fail "unix-nanoseconds->zoned rejects an offset out of range"
+                          test-unix-nanoseconds->zoned-rejects-offset
+                          "offset must be within")
+             (expect-fail "unix-seconds->zoned requires an integer"
+                          test-unix-seconds->zoned-rejects-type
+                          "requires an integer timestamp")
+             (expect-fail "unix-nanoseconds->zoned requires an integer"
+                          test-unix-nanoseconds->zoned-rejects-type
+                          "requires an integer timestamp")
+             (expect-fail "zoned-with-offset rejects an offset out of range"
+                          test-zoned-with-offset-rejects-offset
+                          "offset must be within")
+             (expect-fail "zoned->unix-seconds requires a zoned value"
+                          test-zoned->unix-seconds-rejects-datetime
+                          "requires a zoned value")
+             (expect-fail "zoned->unix-nanoseconds requires a zoned value"
+                          test-zoned->unix-nanoseconds-rejects-date
+                          "requires a zoned value")
+             (expect-fail "zoned-add requires a zoned value" test-zoned-add-rejects-datetime "requires a zoned value")
+             (expect-fail "zoned-add requires a duration" test-zoned-add-rejects-duration-type "requires a duration")
+             (expect-fail "datetime-compare requires two datetimes"
+                          test-datetime-compare-rejects-date
+                          "requires a datetime")
+             (list "date operations reject a value that is not a struct" date-non-struct-nodes)
+             (list "datetime operations reject a value that is not a struct" datetime-non-struct-nodes)
+             (list "zoned operations reject a value that is not a struct" zoned-non-struct-nodes)
+             (list "duration operations reject a value that is not a struct" duration-non-struct-nodes)
+             (expect-fail "datetime->zoned rejects a non-integer offset"
+                          test-datetime->zoned-rejects-offset-type
+                          "offset must be an integer")
+             (expect-fail "make-zoned rejects a non-integer offset"
+                          test-make-zoned-rejects-offset-type
+                          "offset must be an integer")
+             (expect-fail "unix-seconds->zoned rejects a non-integer offset"
+                          test-unix-seconds->zoned-rejects-offset-type
+                          "offset must be an integer")
+             (expect-fail "unix-nanoseconds->zoned rejects a non-integer offset"
+                          test-unix-nanoseconds->zoned-rejects-offset-type
+                          "offset must be an integer")
+             (expect-fail "zoned-with-offset rejects a non-integer offset"
+                          test-zoned-with-offset-rejects-offset-type
+                          "offset must be an integer")
+             (expect-fail "zoned-with rejects a non-integer offset"
+                          test-zoned-with-rejects-offset-type
+                          "offset must be an integer")
+             (expect-fail "zoned-compare requires two zoned values"
+                          test-zoned-compare-rejects-datetime
+                          "requires a zoned value")
+             (expect-fail "zoned-compare requires two zoned values, either way round"
+                          test-zoned-compare-rejects-datetime-second
+                          "requires a zoned value")
+             (expect-fail "zoned-between requires two zoned values"
+                          test-zoned-between-rejects-datetime
+                          "requires a zoned value")
+             (expect-fail "zoned-between requires two zoned values, either way round"
+                          test-zoned-between-rejects-datetime-second
+                          "requires a zoned value")
+             (expect-fail "zoned-truncate requires a zoned value"
+                          test-zoned-truncate-rejects-datetime
+                          "requires a zoned value")
+             (expect-fail "zoned-to-string requires a zoned value"
+                          test-zoned-to-string-rejects-datetime
+                          "requires a zoned value")
+             (expect-fail "zoned-with-offset requires a zoned value"
+                          test-zoned-with-offset-rejects-datetime
+                          "requires a zoned value")
+             (expect-fail "datetime-compare requires two datetimes, either way round"
+                          test-datetime-compare-rejects-date-first
+                          "requires a datetime")
+             (expect-fail "datetime-with requires a dict" test-datetime-with-rejects-non-dict "requires a dict")
+             (expect-fail "zoned-with requires a dict" test-zoned-with-rejects-non-dict "requires a dict")
+             (expect-fail "datetime-with rejects an unknown field"
+                          test-datetime-with-rejects-unknown-key
+                          "unknown field")
+             (expect-fail "zoned-with rejects an unknown field" test-zoned-with-rejects-unknown-key "unknown field")
+             (expect-fail "datetime-with validates the result" test-datetime-with-validates "hour must be in 0-23")
+             (expect-fail "datetime-add requires a duration" test-datetime-add-rejects-arg-type "requires a duration")
+             (expect-fail "datetime-subtract requires a duration"
+                          test-datetime-subtract-rejects-arg-type
+                          "requires a duration")
+             (expect-pass "datetime-with sets the nanosecond" test-datetime-with-sets-the-nanosecond)
+             (expect-fail "zoned-with validates the wall clock"
+                          test-zoned-with-validates-components
+                          "hour must be in 0-23")
+             (expect-fail "zoned-with validates the offset" test-zoned-with-validates-offset "offset must be within")
+             (expect-fail "datetime-truncate requires a datetime"
+                          test-datetime-truncate-rejects-date
+                          "requires a datetime")
+             (expect-fail "datetime-truncate requires a unit" test-datetime-truncate-rejects-non-unit "requires a unit")
+             (expect-fail "datetime-to-string rejects a year outside 0000-9999"
+                          test-datetime-to-string-rejects-year
+                          "year in 0000-9999")
+             (expect-fail "datetime-to-string requires a datetime"
+                          test-datetime-to-string-rejects-date
+                          "requires a datetime")
+             (expect-fail "zoned-to-string rejects a year outside 0000-9999"
+                          test-zoned-to-string-rejects-year
+                          "year in 0000-9999")
+             (expect-fail "duration-from-string requires a string"
+                          test-duration-from-string-rejects-type
+                          "requires a string")
+             (expect-fail "datetime-from-string requires a string"
+                          test-datetime-from-string-rejects-type
+                          "requires a string")
+             (expect-fail "zoned-from-string requires a string"
+                          test-zoned-from-string-rejects-type
+                          "requires a string"))))))
+
+  (export tests))

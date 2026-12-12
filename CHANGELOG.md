@@ -4,6 +4,15 @@
 
 New features:
 
+- `datetime` is a new standard library capability module: calendar dates,
+  wall-clock and absolute timestamps, and durations, as four structs of integer
+  fields (`date`, `datetime`, `zoned`, `duration`).  A wall clock and an instant
+  are separate types, so nothing silently assumes an offset; the module works in
+  fixed UTC offsets only, with no time-zone database and no clock.  Calendar
+  arithmetic is proleptic Gregorian, the text forms are ISO 8601 / RFC 3339, and
+  the module exports one operation per type rather than any operation that
+  dispatches on a runtime type.  See
+  [ADR-0087](docs/adr/0087-datetime-is-a-standard-library-capability.md).
 - `gif-decode` decodes GIF files and `gif-encode` writes them back, as a codec
   pair.  A pixel is a palette index rather than a colour, so the shared colour
   tables, animation and transparency survive the round trip.

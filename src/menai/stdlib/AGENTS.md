@@ -64,6 +64,12 @@ with no module-name prefix: `regexp` exports `compile`, `search`, `search?`, `se
 the capability. An operation module exports one operation under its own name, and its decode
 and encode halves pair by name rather than by structure.
 
+A capability whose members operate on more than one of its own types is the exception: the
+name carries the subject type and no member dispatches on a runtime type, so `datetime`
+exports `date-add-months` and `zoned-between` beside the bare `year` and `offset`, and a
+value conversion is named `source->target`. See
+[ADR-0087](../../../docs/adr/0087-datetime-is-a-standard-library-capability.md).
+
 See [ADR-0041](../../../docs/adr/0041-standard-library-module-taxonomy.md) and
 [ADR-0052](../../../docs/adr/0052-regular-expression-captures.md).
 

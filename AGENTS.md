@@ -55,6 +55,19 @@ If you need to use an API read the source code to understand it first.
 
 ## Tool use
 
+- **Iterate with the internal Menai tool, not the terminal.** When one is available it compiles and
+  runs Menai without authorization: its `run_tests` operation runs a `*.test.menai` suite from the
+  mindspace, and its `evaluate` operation compiles and evaluates an expression, resolving modules
+  from the mindspace. Use them to settle a suite and to find syntax and parenthesis errors before
+  asking for terminal keystrokes at all — a terminal round trip costs the user an approval, and a
+  syntax error found there wastes it. The same applies to the `filesystem` tool's `analyse_file` and
+  `transform_file`, which run a Menai program over a file without authorization; that is how a
+  file-wide check (line widths, for instance) should be made.
+- The terminal is for what those tools cannot do: `menai-format`, `python -m tools.code_checker`,
+  `pytest`, and the report flags (`--function-coverage`, `--annotate`, `--opcodes`, `--profile`).
+  Batch them into as few commands as possible, and only after the internal tool reports the suite
+  green. Format and check the result again afterwards, since an edit made after a format pass
+  leaves the file unformatted.
 - If you want to use the terminal you will require user authorization every time you send keystrokes.  If you load files into
   an editor tab, however, you don't.  If you just want to do a simple search of a file then consider using the editor
   tabs.  They can get pretty cluttered though so if you don't need the tab again then close it.

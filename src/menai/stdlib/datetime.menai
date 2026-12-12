@@ -1,0 +1,1427 @@
+; datetime — calendar dates, wall-clock and absolute timestamps, and durations.
+;
+; Four ordinary structs of integer fields:
+;
+;   (date      year month day)
+;   (datetime  year month day hour minute second nanosecond)
+;   (zoned     year month day hour minute second nanosecond offset)
+;   (duration  seconds nanoseconds)
+;
+; `offset` is a whole-minute offset east of UTC, so UTC is 0 and
+; 2026-01-01T00:00:00+10:00 is offset 600.  A `datetime` is a wall clock with no
+; offset and is not an instant: no operation converts one to a count of seconds,
+; and `datetime->zoned` is what supplies the missing offset.  A `duration` is a
+; count of seconds and nanoseconds and carries no calendar units, because a month
+; has no fixed length; `date-add-months` and `date-add-years` are separate
+; operations on a date.
+;
+; No operation accepts two of these types, so every name says which type it
+; takes: a calendar field of an instant is read by projecting first, as in
+; `(year (zoned->date z))`, which is the year at the instant's own offset.  Where
+; exactly one type could be the subject the name is bare, and a value conversion
+; is named source->target.  A duration normalizes to `0 <= nanoseconds <
+; 1000000000`, whatever its constructor is given.
+;
+; Calendar arithmetic is proleptic Gregorian for every year, including before
+; 1582.  Leap seconds are not represented: `second` is 0-59, and a text form
+; carrying `:60` is not a timestamp.  Offsets are whole minutes, so local-mean-
+; time offsets before roughly 1900 are not representable.  There is no time-zone
+; database and no clock: a named zone is resolved to an offset outside the
+; language, and the current instant is supplied by the host.
+;
+; A constructor validates and raises, because a caller that computes components
+; holds a bug.  A text parser returns #none for any text that is not a valid
+; value of its type, whether its shape is wrong or its components are impossible,
+; because the language has no exception handling and the parser's purpose is
+; reading text produced elsewhere.
+
+(let ((date (struct (year month day)))
+      (datetime (struct (year month day hour minute second nanosecond)))
+      (zoned (struct (year month day hour minute second nanosecond offset)))
+      (duration (struct (seconds nanoseconds)))
+      (unit (enum (second minute hour day)))
+
+      (seconds-per-day 86400)
+      (seconds-per-hour 3600)
+      (seconds-per-minute 60)
+      (nanoseconds-per-second 1000000000)
+
+      ; The month lengths of a non-leap year, indexed by month minus one.
+      (month-lengths (vector 31 28 31 30 31 30 31 31 30 31 30 31))
+
+      ; date? — #t when its argument is a date.  Total: it guards with struct?
+      ; before struct-is-instance?, so a non-struct is #f rather than an error.
+      (date?
+       (lambda (x)
+         (and (struct? x)
+              (struct-is-instance? x date))))
+
+      ; datetime? — #t when its argument is a wall-clock datetime.
+      (datetime?
+       (lambda (x)
+         (and (struct? x)
+              (struct-is-instance? x datetime))))
+
+      ; zoned? — #t when its argument is an absolute zoned value.
+      (zoned?
+       (lambda (x)
+         (and (struct? x)
+              (struct-is-instance? x zoned))))
+
+      ; duration? — #t when its argument is a duration.
+      (duration?
+       (lambda (x)
+         (and (struct? x)
+              (struct-is-instance? x duration))))
+
+      ; require — #t when ok, otherwise a raise carrying message.  Internal: the whole
+      ; of every argument check, so a check is one `and` at the call site with the
+      ; message as a literal there.  It builds nothing, so it inlines to a branch.
+      (require
+       (lambda (ok message)
+         (if ok
+             #t
+             (error message))))
+
+      ; date-of — the date a date, datetime or zoned value falls on.  Internal: the
+      ; three types carry the same three fields, so this is the projection the
+      ; accessors do not offer, and it is private because it accepts all three.
+      (date-of
+       (lambda (v)
+         (date (struct-get v 'year) (struct-get v 'month) (struct-get v 'day))))
+
+      ; datetime-of — the wall clock of a datetime or zoned value.  Internal.
+      (datetime-of
+       (lambda (v)
+         (if (datetime? v)
+             v
+             (datetime
+               (struct-get v 'year)
+               (struct-get v 'month)
+               (struct-get v 'day)
+               (struct-get v 'hour)
+               (struct-get v 'minute)
+               (struct-get v 'second)
+               (struct-get v 'nanosecond)))))
+
+      ; The private readers below are what the module computes with.  Validation
+      ; belongs to the exported operations, which check their argument once and then
+      ; call these; nothing here re-checks a value its caller has already accepted.
+      ; A reader takes the struct type whose field it reads, so a wrong argument is a
+      ; field error at the reader rather than a second guard at every call site.
+      ; year-of-date, month-of-date, day-of-date — the calendar fields of a date.
+      (year-of-date
+       (lambda (v)
+         (struct-get v 'year)))
+
+      (month-of-date
+       (lambda (v)
+         (struct-get v 'month)))
+
+      (day-of-date
+       (lambda (v)
+         (struct-get v 'day)))
+
+      ; days-of-date — the days from the epoch to a date.  Internal: the ordinal the
+      ; exported date->days validates for.
+      (days-of-date
+       (lambda (v)
+         (days-from-civil (struct-get v 'year) (struct-get v 'month) (struct-get v 'day))))
+
+      ; date-of-days — the date a count of days from the epoch denotes.  Internal: the
+      ; inverse of days-of-date.
+      (date-of-days
+       (lambda (n)
+         (let ((c (civil-from-days n)))
+           (date (list-nth c 0) (list-nth c 1) (list-nth c 2)))))
+
+      ; weekday-of — the ISO weekday of a date, 1-7.  Internal.
+      (weekday-of
+       (lambda (v)
+         (integer+ 1 (integer% (integer+ (days-of-date v) 3) 7))))
+
+      ; year-day-of — the ordinal day of the year of a date.  Internal.
+      (year-day-of
+       (lambda (v)
+         (integer+ 1 (integer- (days-of-date v) (days-from-civil (struct-get v 'year) 1 1)))))
+
+      ; hour-of, minute-of, second-of, nanosecond-of — the time fields of a datetime or
+      ; zoned value.  Internal.
+      (hour-of
+       (lambda (v)
+         (struct-get v 'hour)))
+
+      (minute-of
+       (lambda (v)
+         (struct-get v 'minute)))
+
+      (second-of
+       (lambda (v)
+         (struct-get v 'second)))
+
+      (nanosecond-of
+       (lambda (v)
+         (struct-get v 'nanosecond)))
+
+      ; offset-of — the offset of a zoned value.  Internal.
+      (offset-of
+       (lambda (v)
+         (struct-get v 'offset)))
+
+      ; seconds-of, nanoseconds-of — the fields of a duration.  Internal.
+      (seconds-of
+       (lambda (v)
+         (struct-get v 'seconds)))
+
+      (nanoseconds-of
+       (lambda (v)
+         (struct-get v 'nanoseconds)))
+
+      ; unix-nanoseconds-of — the count of nanoseconds from the Unix epoch to a zoned
+      ; value.  Internal: the ordinal the exported zoned->unix-nanoseconds validates
+      ; for, and the one comparisons and arithmetic use.
+      (unix-nanoseconds-of
+       (lambda (v)
+         (integer-
+           (instant-nanoseconds (datetime-of v))
+           (integer* (integer* (offset-of v) seconds-per-minute) nanoseconds-per-second))))
+
+      ; cmp — -1, 0 or 1 as a is less than, equal to or greater than b.
+      (cmp
+       (lambda (a b)
+         (if (integer<? a b)
+             -1
+             (if (integer>? a b)
+                 1
+                 0))))
+
+      ; compare-fields — the comparison of the first pair of fields that differs, or
+      ; 0 when every pair is equal.  Internal.
+      (compare-fields
+       (lambda (as bs)
+         (let ((loop
+                (lambda (as bs)
+                  (if (list-null? as)
+                      0
+                      (let ((c (cmp (list-first as) (list-first bs))))
+                        (if (integer=? c 0)
+                            (loop (list-rest as) (list-rest bs))
+                            c))))))
+           (loop as bs))))
+
+      ; leap-year? — #t when the proleptic Gregorian year y is a leap year.
+      (leap-year?
+       (lambda (y)
+         (if (boolean-not (integer? y))
+             (error "datetime: leap-year? requires an integer")
+             (or (and (integer=? (integer% y 4) 0)
+                      (boolean-not (integer=? (integer% y 100) 0)))
+                 (integer=? (integer% y 400) 0)))))
+
+      ; days-in-month — the number of days in month m of year y, where m is 1-12.
+      ; Raises when y is not an integer or m is not a month.
+      (days-in-month
+       (lambda (y m)
+         (if (or (boolean-not (integer? y))
+                 (boolean-not (integer? m))
+                 (integer<? m 1)
+                 (integer>? m 12))
+             (error "datetime: days-in-month requires a year and a month in 1-12")
+             (let ((base (vector-nth month-lengths (integer- m 1))))
+               (if (and (integer=? m 2)
+                        (leap-year? y))
+                   29
+                   base)))))
+
+      ; days-in-year — 366 when year y is a leap year, otherwise 365.
+      (days-in-year
+       (lambda (y)
+         (if (boolean-not (integer? y))
+             (error "datetime: days-in-year requires an integer")
+             (if (leap-year? y)
+                 366
+                 365))))
+
+      ; days-from-civil — the number of days from 1970-01-01 to year y month m day d,
+      ; negative before the epoch.  Internal: the caller has validated the
+      ; components.  This is Howard Hinnant's civil calendar algorithm.
+      (days-from-civil
+       (lambda (y m d)
+         (let ((yy
+                (if (integer<=? m 2)
+                    (integer- y 1)
+                    y)))
+           (let ((era (integer/ yy 400))
+                 (yoe (integer% yy 400))
+
+                 (mp
+                  (if (integer>? m 2)
+                      (integer- m 3)
+                      (integer+ m 9))))
+             (let ((doy (integer- (integer+ (integer/ (integer+ (integer* 153 mp) 2) 5) d) 1)))
+               (let ((doe (integer+ (integer* yoe 365) (integer- (integer/ yoe 4) (integer/ yoe 100)) doy)))
+                 (integer- (integer+ (integer* era 146097) doe) 719468)))))))
+
+      ; civil-from-days — the (year month day) list n days from 1970-01-01.
+      ; Internal: the inverse of days-from-civil.
+      (civil-from-days
+       (lambda (n)
+         (let ((z (integer+ n 719468)))
+           (let ((era (integer/ z 146097))
+                 (doe (integer% z 146097)))
+             (let ((yoe
+                    (integer/
+                      (integer+
+                        (integer- doe (integer/ doe 1460))
+                        (integer- (integer/ doe 36524) (integer/ doe 146096)))
+                      365)))
+               (let ((doy (integer- doe (integer+ (integer* 365 yoe) (integer- (integer/ yoe 4) (integer/ yoe 100)))))
+                     (mp (integer/ (integer+ (integer* 5 doy) 2) 153)))
+                 (let ((d (integer- (integer- doy (integer/ (integer+ (integer* 153 mp) 2) 5)) -1))
+
+                       (m
+                        (if (integer<? mp 10)
+                            (integer+ mp 3)
+                            (integer- mp 9))))
+                   (list
+                     (if (integer<=? m 2)
+                         (integer+ (integer+ yoe (integer* era 400)) 1)
+                         (integer+ yoe (integer* era 400)))
+                     m
+                     d))))))))
+
+      ; date->days — the number of days from 1970-01-01 to d, negative before the
+      ; epoch.  This is the ordinal that dates are ordered and differenced by.
+      (date->days
+       (lambda (d)
+         (and (require (date? d) "datetime: date->days requires a date")
+              (days-of-date d))))
+
+      ; days->date — the date n days from 1970-01-01; the inverse of date->days.
+      (days->date
+       (lambda (n)
+         (and (require (integer? n) "datetime: days->date requires an integer")
+              (date-of-days n))))
+
+      ; day-of-week — the ISO weekday of d: 1 is Monday and 7 is Sunday.
+      (day-of-week
+       (lambda (d)
+         (and (require (date? d) "datetime: day-of-week requires a date")
+              (weekday-of d))))
+
+      ; day-of-year — the ordinal day of the year of d: 1 is 1 January.
+      (day-of-year
+       (lambda (d)
+         (and (require (date? d) "datetime: day-of-year requires a date")
+              (year-day-of d))))
+
+      ; iso-thursday — the Thursday of the ISO week d falls in.  Internal: that week
+      ; is the ISO week 1 whose year contains this date, so a year boundary cannot be
+      ; mishandled by the numbering.
+      (iso-thursday
+       (lambda (d)
+         (date-of-days (integer+ (days-of-date d) (integer- 4 (weekday-of d))))))
+
+      ; iso-week — the ISO 8601 week number of d, 1-53.
+      (iso-week
+       (lambda (d)
+         (and (require (date? d) "datetime: iso-week requires a date")
+              (integer+ 1 (integer/ (integer- (year-day-of (iso-thursday d)) 1) 7)))))
+
+      ; iso-week-year — the ISO 8601 week-numbering year of d.  It differs from the
+      ; calendar year around New Year, which is why it is its own operation.
+      (iso-week-year
+       (lambda (d)
+         (and (require (date? d) "datetime: iso-week-year requires a date")
+              (year-of-date (iso-thursday d)))))
+
+      ; offset-error — #none when o is an offset the module accepts, otherwise a
+      ; message naming the problem.  Internal: a named zone has no offset bounds to
+      ; check against, and the whole-minute restriction is the one this module
+      ; imposes on itself.
+      (offset-error
+       (lambda (o)
+         (if (boolean-not (integer? o))
+             "offset must be an integer"
+             (if (or (integer<? o -1439)
+                     (integer>? o 1439))
+                 "offset must be within -1439 to 1439 minutes"
+                 #none))))
+
+      ; date-error — #none when (y m d) is a valid date, otherwise a message naming
+      ; the first problem.  Internal: the single source of the validation rule, used
+      ; by make-date to raise and by the date parser to return #none.
+      (date-error
+       (lambda (y m d)
+         (if (boolean-not (integer? y))
+             "year must be an integer"
+             (if (boolean-not (integer? m))
+                 "month must be an integer"
+                 (if (boolean-not (integer? d))
+                     "day must be an integer"
+                     (if (or (integer<? m 1)
+                             (integer>? m 12))
+                         "month must be in 1-12"
+                         (if (integer<? d 1)
+                             "day must be at least 1"
+                             (if (integer>? d (days-in-month y m))
+                                 "day is past the end of the month"
+                                 #none))))))))
+
+      ; datetime-error — #none when the seven components are a valid wall clock,
+      ; otherwise a message naming the first problem.  Internal.
+      (datetime-error
+       (lambda (y m d h mi s ns)
+         (let ((e (date-error y m d)))
+           (if (string? e)
+               e
+               (if (boolean-not (integer? h))
+                   "hour must be an integer"
+                   (if (boolean-not (integer? mi))
+                       "minute must be an integer"
+                       (if (boolean-not (integer? s))
+                           "second must be an integer"
+                           (if (boolean-not (integer? ns))
+                               "nanosecond must be an integer"
+                               (if (or (integer<? h 0)
+                                       (integer>? h 23))
+                                   "hour must be in 0-23"
+                                   (if (or (integer<? mi 0)
+                                           (integer>? mi 59))
+                                       "minute must be in 0-59"
+                                       (if (or (integer<? s 0)
+                                               (integer>? s 59))
+                                           "second must be in 0-59"
+                                           (if (or (integer<? ns 0)
+                                                   (integer>=? ns nanoseconds-per-second))
+                                               "nanosecond must be in 0-999999999"
+                                               #none))))))))))))
+
+      ; duration-error — #none when the two components are integers.  Internal: any
+      ; integer components are a duration, because the constructor normalizes them.
+      (duration-error
+       (lambda (s ns)
+         (if (boolean-not (integer? s))
+             "seconds must be an integer"
+             (if (boolean-not (integer? ns))
+                 "nanoseconds must be an integer"
+                 #none))))
+
+      ; make-date — the date of the three components.  Raises when they are not a
+      ; valid date, naming the component that is wrong.
+      (make-date
+       (lambda (y m d)
+         (let ((e (date-error y m d)))
+           (if (string? e)
+               (error (string-concat "datetime: make-date: " e))
+               (date y m d)))))
+
+      ; make-datetime — the wall clock of the seven components.  Raises when they are
+      ; not a valid wall clock, naming the component that is wrong.
+      (make-datetime
+       (lambda (y m d h mi s ns)
+         (let ((e (datetime-error y m d h mi s ns)))
+           (if (string? e)
+               (error (string-concat "datetime: make-datetime: " e))
+               (datetime y m d h mi s ns)))))
+
+      ; make-zoned — the absolute value of the seven components at offset o, in whole
+      ; minutes east of UTC.  Raises when the components are not a valid wall clock or
+      ; the offset is out of range.
+      (make-zoned
+       (lambda (y m d h mi s ns o)
+         (let ((e (datetime-error y m d h mi s ns)))
+           (if (string? e)
+               (error (string-concat "datetime: make-zoned: " e))
+               (let ((oe (offset-error o)))
+                 (if (string? oe)
+                     (error (string-concat "datetime: make-zoned: " oe))
+                     (zoned y m d h mi s ns o)))))))
+
+      ; make-duration — a duration of s seconds and ns nanoseconds.  The components
+      ; are normalized, so the result always satisfies 0 <= nanoseconds <
+      ; 1000000000 and (make-duration 0 1500000000) is 1.5 seconds.  Raises when
+      ; either component is not an integer.
+      (make-duration
+       (lambda (s ns)
+         (let ((e (duration-error s ns)))
+           (if (string? e)
+               (error (string-concat "datetime: make-duration: " e))
+               (duration (integer+ s (integer/ ns nanoseconds-per-second)) (integer% ns nanoseconds-per-second))))))
+
+      ; year — the year of d, a date.
+      (year
+       (lambda (d)
+         (and (require (date? d) "datetime: year requires a date")
+              (year-of-date d))))
+
+      ; month — the month of d, a date, 1-12.
+      (month
+       (lambda (d)
+         (and (require (date? d) "datetime: month requires a date")
+              (month-of-date d))))
+
+      ; day — the day of the month of d, a date, 1-31.
+      (day
+       (lambda (d)
+         (and (require (date? d) "datetime: day requires a date")
+              (day-of-date d))))
+
+      ; hour — the hour of t, a datetime, 0-23.  A zoned value's wall clock is
+      ; (zoned->datetime z).
+      (hour
+       (lambda (t)
+         (and (require (datetime? t) "datetime: hour requires a datetime")
+              (hour-of t))))
+
+      ; minute — the minute of t, a datetime, 0-59.
+      (minute
+       (lambda (t)
+         (and (require (datetime? t) "datetime: minute requires a datetime")
+              (minute-of t))))
+
+      ; second — the second of t, a datetime, 0-59.  Leap seconds are not
+      ; represented, so 60 is never a second.
+      (second
+       (lambda (t)
+         (and (require (datetime? t) "datetime: second requires a datetime")
+              (second-of t))))
+
+      ; nanosecond — the nanosecond of t, a datetime, 0-999999999.
+      (nanosecond
+       (lambda (t)
+         (and (require (datetime? t) "datetime: nanosecond requires a datetime")
+              (nanosecond-of t))))
+
+      ; offset — the offset of z, a zoned value, in whole minutes east of UTC.
+      (offset
+       (lambda (z)
+         (and (require (zoned? z) "datetime: offset requires a zoned value")
+              (offset-of z))))
+
+      ; seconds — the whole seconds of u, a duration.  A negative duration has a
+      ; negative whole-seconds component.
+      (seconds
+       (lambda (u)
+         (and (require (duration? u) "datetime: seconds requires a duration")
+              (seconds-of u))))
+
+      ; nanoseconds — the nanoseconds of u, a duration, 0-999999999.
+      (nanoseconds
+       (lambda (u)
+         (and (require (duration? u) "datetime: nanoseconds requires a duration")
+              (nanoseconds-of u))))
+
+      ; date->datetime — the wall clock at the start of d.
+      (date->datetime
+       (lambda (d)
+         (and (require (date? d) "datetime: date->datetime requires a date")
+              (datetime (year-of-date d) (month-of-date d) (day-of-date d) 0 0 0 0))))
+
+      ; datetime->date — the date t falls on.
+      (datetime->date
+       (lambda (t)
+         (and (require (datetime? t) "datetime: datetime->date requires a datetime")
+              (date-of t))))
+
+      ; zoned->datetime — the wall clock z reads as at its own offset.
+      (zoned->datetime
+       (lambda (z)
+         (and (require (zoned? z) "datetime: zoned->datetime requires a zoned value")
+              (datetime-of z))))
+
+      ; zoned->date — the date z falls on at its own offset.
+      (zoned->date
+       (lambda (z)
+         (and (require (zoned? z) "datetime: zoned->date requires a zoned value")
+              (date-of z))))
+
+      ; datetime->zoned — the absolute value of the wall clock t at offset o, in
+      ; whole minutes east of UTC.  This is the operation that turns a wall clock into
+      ; an instant.  Raises when o is out of range.
+      (datetime->zoned
+       (lambda (t o)
+         (let ((oe (offset-error o)))
+           (and (require (datetime? t) "datetime: datetime->zoned requires a datetime")
+                (if (string? oe)
+                    (error (string-concat "datetime: datetime->zoned: " oe))
+                    (zoned
+                      (year-of-date t)
+                      (month-of-date t)
+                      (day-of-date t)
+                      (hour-of t)
+                      (minute-of t)
+                      (second-of t)
+                      (nanosecond-of t)
+                      o))))))
+
+      ; instant-nanoseconds — the count of nanoseconds from the epoch to the wall
+      ; clock t, as if the wall clock were UTC.  Internal: the ordinal that
+      ; datetimes are differenced by, and the caller has already established that t
+      ; is a datetime or zoned value.
+      (instant-nanoseconds
+       (lambda (t)
+         (integer+
+           (integer*
+             (integer+
+               (integer* (days-of-date (date-of t)) seconds-per-day)
+               (integer* (hour-of t) seconds-per-hour)
+               (integer* (minute-of t) seconds-per-minute)
+               (second-of t))
+             nanoseconds-per-second)
+           (nanosecond-of t))))
+
+      ; datetime-of-total-nanoseconds — the wall clock a count of nanoseconds from the
+      ; epoch denotes.  Internal: the inverse of instant-nanoseconds.
+      (datetime-of-total-nanoseconds
+       (lambda (total)
+         (let ((sec (integer/ total nanoseconds-per-second))
+               (rem (integer% total nanoseconds-per-second)))
+           (let ((d (date-of-days (integer/ sec seconds-per-day)))
+                 (sod (integer% sec seconds-per-day)))
+             (datetime
+               (year-of-date d)
+               (month-of-date d)
+               (day-of-date d)
+               (integer/ sod seconds-per-hour)
+               (integer/ (integer% sod seconds-per-hour) seconds-per-minute)
+               (integer% sod seconds-per-minute)
+               rem)))))
+
+      ; total-nanoseconds-of-duration — the count of nanoseconds u denotes, which is
+      ; negative for a negative duration.  Internal: every caller has already
+      ; established that u is a duration through its own duration-arg, so this is a
+      ; field read and not a second validation of the same value.
+      (total-nanoseconds-of-duration
+       (lambda (u)
+         (integer+ (integer* (seconds-of u) nanoseconds-per-second) (nanoseconds-of u))))
+
+      ; duration-of-total-nanoseconds — the duration a count of nanoseconds denotes,
+      ; normalized.  Internal.
+      (duration-of-total-nanoseconds
+       (lambda (total)
+         (make-duration (integer/ total nanoseconds-per-second) (integer% total nanoseconds-per-second))))
+
+      ; zoned->unix-seconds — the count of whole seconds from 1970-01-01T00:00:00Z to
+      ; z, negative before the epoch.  This is the same scale as a Unix timestamp.
+      (zoned->unix-seconds
+       (lambda (z)
+         (and (require (zoned? z) "datetime: zoned->unix-seconds requires a zoned value")
+              (integer/ (unix-nanoseconds-of z) nanoseconds-per-second))))
+
+      ; zoned->unix-nanoseconds — the count of nanoseconds from 1970-01-01T00:00:00Z
+      ; to z, negative before the epoch.
+      (zoned->unix-nanoseconds
+       (lambda (z)
+         (and (require (zoned? z) "datetime: zoned->unix-nanoseconds requires a zoned value")
+              (unix-nanoseconds-of z))))
+
+      ; unix-seconds->zoned — the instant a Unix timestamp denotes, read at offset o.
+      ; Raises when o is out of range.
+      (unix-seconds->zoned
+       (lambda (s o)
+         (if (boolean-not (integer? s))
+             (error "datetime: unix-seconds->zoned requires an integer timestamp")
+             (let ((oe (offset-error o)))
+               (if (string? oe)
+                   (error (string-concat "datetime: unix-seconds->zoned: " oe))
+                   (let ((local
+                          (integer+
+                            (integer* s nanoseconds-per-second)
+                            (integer* (integer* o seconds-per-minute) nanoseconds-per-second))))
+                     (let ((t (datetime-of-total-nanoseconds local)))
+                       (datetime->zoned t o))))))))
+
+      ; unix-nanoseconds->zoned — the instant a count of nanoseconds from the Unix
+      ; epoch denotes, read at offset o.  Raises when o is out of range.
+      (unix-nanoseconds->zoned
+       (lambda (ns o)
+         (if (boolean-not (integer? ns))
+             (error "datetime: unix-nanoseconds->zoned requires an integer timestamp")
+             (let ((oe (offset-error o)))
+               (if (string? oe)
+                   (error (string-concat "datetime: unix-nanoseconds->zoned: " oe))
+                   (let ((local (integer+ ns (integer* (integer* o seconds-per-minute) nanoseconds-per-second))))
+                     (let ((t (datetime-of-total-nanoseconds local)))
+                       (datetime->zoned t o))))))))
+
+      ; zoned-with-offset — the same instant as z, read at offset o.  The wall clock
+      ; changes and the instant does not.  Raises when o is out of range.
+      (zoned-with-offset
+       (lambda (z o)
+         (and (require (zoned? z) "datetime: zoned-with-offset requires a zoned value")
+              (unix-nanoseconds->zoned (unix-nanoseconds-of z) o))))
+
+      ; date-compare — -1, 0 or 1 as a is before, the same day as, or after b.
+      (date-compare
+       (lambda (a b)
+         (and (require (date? a) "datetime: date-compare requires a date")
+              (require (date? b) "datetime: date-compare requires a date")
+              (cmp (days-of-date a) (days-of-date b)))))
+
+      ; datetime-compare — -1, 0 or 1 as wall clock a is before, equal to or after b.
+      ; Both arguments are wall clocks: there is no comparison across the types.
+      (datetime-compare
+       (lambda (a b)
+         (and (require (datetime? a) "datetime: datetime-compare requires a datetime")
+              (require (datetime? b) "datetime: datetime-compare requires a datetime")
+              (compare-fields
+                (list
+                  (year-of-date a)
+                  (month-of-date a)
+                  (day-of-date a)
+                  (hour-of a)
+                  (minute-of a)
+                  (second-of a)
+                  (nanosecond-of a))
+                (list
+                  (year-of-date b)
+                  (month-of-date b)
+                  (day-of-date b)
+                  (hour-of b)
+                  (minute-of b)
+                  (second-of b)
+                  (nanosecond-of b))))))
+
+      ; zoned-compare — -1, 0 or 1 as instant a is before, the same instant as, or
+      ; after b.  Two values at different offsets compare by the instant they denote,
+      ; so they are equal when they are the same moment.
+      (zoned-compare
+       (lambda (a b)
+         (and (require (zoned? a) "datetime: zoned-compare requires a zoned value")
+              (require (zoned? b) "datetime: zoned-compare requires a zoned value")
+              (cmp (unix-nanoseconds-of a) (unix-nanoseconds-of b)))))
+
+      ; duration-compare — -1, 0 or 1 as a is shorter than, equal to or longer than b.
+      (duration-compare
+       (lambda (a b)
+         (and (require (duration? a) "datetime: duration-compare requires a duration")
+              (require (duration? b) "datetime: duration-compare requires a duration")
+              (compare-fields (list (seconds-of a) (nanoseconds-of a)) (list (seconds-of b) (nanoseconds-of b))))))
+
+      ; date-add-days — the date n days after d, or before it when n is negative.
+      (date-add-days
+       (lambda (d n)
+         (if (boolean-not (integer? n))
+             (error "datetime: date-add-days requires an integer day count")
+             (and (require (date? d) "datetime: date-add-days requires a date")
+                  (date-of-days (integer+ (days-of-date d) n))))))
+
+      ; date-add-months — the date n months after d, or before it when n is negative.
+      ; A day past the end of the target month is clamped to that month's last day, so
+      ; one month after 31 January is 28 or 29 February.
+      (date-add-months
+       (lambda (d n)
+         (and (require (date? d) "datetime: date-add-months requires a date")
+              (if (boolean-not (integer? n))
+                  (error "datetime: date-add-months requires an integer month count")
+                  (let ((total (integer+ (integer* (year-of-date d) 12) (integer- (month-of-date d) 1) n)))
+                    (let ((y (integer/ total 12))
+                          (m (integer+ (integer% total 12) 1)))
+                      (date y m (integer-min (day-of-date d) (days-in-month y m)))))))))
+
+      ; date-add-years — the date n years after d, or before it when n is negative.
+      ; 29 February is clamped to 28 February in a non-leap target year.
+      (date-add-years
+       (lambda (d n)
+         (and (require (date? d) "datetime: date-add-years requires a date")
+              (if (boolean-not (integer? n))
+                  (error "datetime: date-add-years requires an integer year count")
+                  (let ((y (integer+ (year-of-date d) n)))
+                    (date y (month-of-date d) (integer-min (day-of-date d) (days-in-month y (month-of-date d)))))))))
+
+      ; date-days-between — the number of whole days from a to b, negative when b is
+      ; before a.
+      (date-days-between
+       (lambda (a b)
+         (and (require (date? a) "datetime: date-days-between requires a date")
+              (require (date? b) "datetime: date-days-between requires a date")
+              (integer- (days-of-date b) (days-of-date a)))))
+
+      ; duration-add — the sum of two durations.
+      (duration-add
+       (lambda (a b)
+         (and (require (duration? a) "datetime: duration-add requires a duration")
+              (require (duration? b) "datetime: duration-add requires a duration")
+              (duration-of-total-nanoseconds
+                (integer+ (total-nanoseconds-of-duration a) (total-nanoseconds-of-duration b))))))
+
+      ; duration-subtract — a minus b.
+      (duration-subtract
+       (lambda (a b)
+         (and (require (duration? a) "datetime: duration-subtract requires a duration")
+              (require (duration? b) "datetime: duration-subtract requires a duration")
+              (duration-of-total-nanoseconds
+                (integer- (total-nanoseconds-of-duration a) (total-nanoseconds-of-duration b))))))
+
+      ; duration-negate — the duration of the same length in the opposite direction.
+      (duration-negate
+       (lambda (u)
+         (and (require (duration? u) "datetime: duration-negate requires a duration")
+              (duration-of-total-nanoseconds (integer-neg (total-nanoseconds-of-duration u))))))
+
+      ; duration-scale — u multiplied by the integer k, exactly.
+      (duration-scale
+       (lambda (u k)
+         (and (require (duration? u) "datetime: duration-scale requires a duration")
+              (if (boolean-not (integer? k))
+                  (error "datetime: duration-scale requires an integer factor")
+                  (duration-of-total-nanoseconds (integer* (total-nanoseconds-of-duration u) k))))))
+
+      ; datetime-add — the wall clock t moved forward by u, or back when u is
+      ; negative.  The date and the time of day move together, so the result is a wall
+      ; clock and not an instant.
+      (datetime-add
+       (lambda (t u)
+         (and (require (datetime? t) "datetime: datetime-add requires a datetime")
+              (require (duration? u) "datetime: datetime-add requires a duration")
+              (datetime-of-total-nanoseconds (integer+ (instant-nanoseconds t) (total-nanoseconds-of-duration u))))))
+
+      ; datetime-subtract — the wall clock t moved back by u.
+      (datetime-subtract
+       (lambda (t u)
+         (and (require (datetime? t) "datetime: datetime-subtract requires a datetime")
+              (require (duration? u) "datetime: datetime-subtract requires a duration")
+              (datetime-add t (duration-negate u)))))
+
+      ; datetime-between — the duration from wall clock a to wall clock b, negative
+      ; when b is before a.
+      (datetime-between
+       (lambda (a b)
+         (and (require (datetime? a) "datetime: datetime-between requires a datetime")
+              (require (datetime? b) "datetime: datetime-between requires a datetime")
+              (duration-of-total-nanoseconds (integer- (instant-nanoseconds b) (instant-nanoseconds a))))))
+
+      ; zoned-add — the instant z moved forward by u.  The offset is unchanged, so the
+      ; wall clock moves with the instant.
+      (zoned-add
+       (lambda (z u)
+         (and (require (zoned? z) "datetime: zoned-add requires a zoned value")
+              (require (duration? u) "datetime: zoned-add requires a duration")
+              (unix-nanoseconds->zoned
+                (integer+ (unix-nanoseconds-of z) (total-nanoseconds-of-duration u))
+                (offset-of z)))))
+
+      ; zoned-subtract — the instant z moved back by u.  The offset is unchanged.
+      (zoned-subtract
+       (lambda (z u)
+         (and (require (zoned? z) "datetime: zoned-subtract requires a zoned value")
+              (require (duration? u) "datetime: zoned-subtract requires a duration")
+              (zoned-add z (duration-negate u)))))
+
+      ; zoned-between — the duration from instant a to instant b, negative when b is
+      ; before a.  It is the difference of the two instants, so offsets do not enter.
+      (zoned-between
+       (lambda (a b)
+         (and (require (zoned? a) "datetime: zoned-between requires a zoned value")
+              (require (zoned? b) "datetime: zoned-between requires a zoned value")
+              (duration-of-total-nanoseconds (integer- (unix-nanoseconds-of b) (unix-nanoseconds-of a))))))
+
+      ; check-keys — #t when every key of d is in allowed, otherwise a raise naming the
+      ; first key that is not.  Internal: a misspelt field is a bug, not a value to
+      ; ignore.
+      (check-keys
+       (lambda (op d allowed)
+         (let ((loop
+                (lambda (ks)
+                  (if (list-null? ks)
+                      #t
+                      (if (list-member? allowed (list-first ks))
+                          (loop (list-rest ks))
+                          (error (string-concat "datetime: " op ": unknown field \"" (list-first ks) "\"")))))))
+           (loop (dict-keys d)))))
+
+      ; field — the value of key in changes, or fallback when the key is absent.
+      ; Internal: a change dict names only the fields it changes.
+      (field
+       (lambda (changes key fallback)
+         (let ((v (dict-get changes key)))
+           (if (none? v)
+               fallback
+               v))))
+
+      ; date-with — d with the fields named in changes replaced.  The keys are "year",
+      ; "month" and "day"; a key that is not one of them raises.  The result is
+      ; validated as a whole, so the order of the changes does not matter.
+      (date-with
+       (lambda (d changes)
+         (and (require (date? d) "datetime: date-with requires a date")
+              (if (boolean-not (dict? changes))
+                  (error "datetime: date-with requires a dict of fields")
+                  (and (check-keys "date-with" changes (list "year" "month" "day"))
+                       (make-date
+                         (field changes "year" (year-of-date d))
+                         (field changes "month" (month-of-date d))
+                         (field changes "day" (day-of-date d))))))))
+
+      ; datetime-with — t with the fields named in changes replaced.  The keys are the
+      ; seven field names; a key that is not one of them raises.  The result is
+      ; validated as a whole.
+      (datetime-with
+       (lambda (t changes)
+         (and (require (datetime? t) "datetime: datetime-with requires a datetime")
+              (if (boolean-not (dict? changes))
+                  (error "datetime: datetime-with requires a dict of fields")
+                  (and (check-keys
+                         "datetime-with"
+                         changes
+                         (list "year" "month" "day" "hour" "minute" "second" "nanosecond"))
+                       (make-datetime
+                         (field changes "year" (year-of-date t))
+                         (field changes "month" (month-of-date t))
+                         (field changes "day" (day-of-date t))
+                         (field changes "hour" (hour-of t))
+                         (field changes "minute" (minute-of t))
+                         (field changes "second" (second-of t))
+                         (field changes "nanosecond" (nanosecond-of t))))))))
+
+      ; zoned-with — z with the fields named in changes replaced, including the
+      ; "offset".  The keys are the eight field names; a key that is not one of them
+      ; raises.  The result is validated as a whole, so changing the offset this way
+      ; changes the wall clock and keeps the components.
+      (zoned-with
+       (lambda (z changes)
+         (and (require (zoned? z) "datetime: zoned-with requires a zoned value")
+              (if (boolean-not (dict? changes))
+                  (error "datetime: zoned-with requires a dict of fields")
+                  (and (check-keys
+                         "zoned-with"
+                         changes
+                         (list "year" "month" "day" "hour" "minute" "second" "nanosecond" "offset"))
+                       (make-zoned
+                         (field changes "year" (year-of-date z))
+                         (field changes "month" (month-of-date z))
+                         (field changes "day" (day-of-date z))
+                         (field changes "hour" (hour-of z))
+                         (field changes "minute" (minute-of z))
+                         (field changes "second" (second-of z))
+                         (field changes "nanosecond" (nanosecond-of z))
+                         (field changes "offset" (offset-of z))))))))
+
+      ; datetime-truncate — t with the fields finer than u set to zero, where u is
+      ; (unit 'second), (unit 'minute), (unit 'hour) or (unit 'day).
+      (datetime-truncate
+       (lambda (t u)
+         (and (require (datetime? t) "datetime: datetime-truncate requires a datetime")
+              (match u
+                ((: unit 'second)
+                 (datetime
+                   (year-of-date t)
+                   (month-of-date t)
+                   (day-of-date t)
+                   (hour-of t)
+                   (minute-of t)
+                   (second-of t)
+                   0))
+                ((: unit 'minute)
+                 (datetime (year-of-date t) (month-of-date t) (day-of-date t) (hour-of t) (minute-of t) 0 0))
+                ((: unit 'hour) (datetime (year-of-date t) (month-of-date t) (day-of-date t) (hour-of t) 0 0 0))
+                ((: unit 'day) (datetime (year-of-date t) (month-of-date t) (day-of-date t) 0 0 0 0))
+                (_ (error "datetime: datetime-truncate requires a unit"))))))
+
+      ; zoned-truncate — z with its wall clock truncated to u and its offset
+      ; unchanged.  Truncation is a wall-clock operation, which is what a reader
+      ; grouping instants by local day wants.
+      (zoned-truncate
+       (lambda (z u)
+         (and (require (zoned? z) "datetime: zoned-truncate requires a zoned value")
+              (datetime->zoned (datetime-truncate (datetime-of z) u) (offset-of z)))))
+
+      ; is-digit? — #t when ch is one of the ten ASCII digits.  Internal.
+      (is-digit?
+       (lambda (ch)
+         (and (string>=? ch "0")
+              (string<=? ch "9"))))
+
+      ; char-is? — #t when s has a character at index i and it is ch.  Internal: every
+      ; text form is scanned positionally, and a separator that is not there must be a
+      ; miss rather than an out-of-range raise.
+      (char-is?
+       (lambda (s i ch)
+         (and (integer>=? i 0)
+              (integer<? i (string-length s))
+              (string=? (string-nth s i) ch))))
+
+      ; parse-uint — the integer denoted by exactly n digits of s starting at index i,
+      ; or #none when there are not n digits there.  Internal.
+      (parse-uint
+       (lambda (s i n)
+         (if (or (integer<? i 0)
+                 (integer>? (integer+ i n) (string-length s)))
+             #none
+             (let ((loop
+                    (lambda (k acc)
+                      (if (integer>=? k n)
+                          acc
+                          (let ((ch (string-nth s (integer+ i k))))
+                            (if (is-digit? ch)
+                                (loop (integer+ k 1) (integer+ (integer* acc 10) (string->integer ch)))
+                                #none))))))
+               (loop 0 0)))))
+
+      ; scan-digits — the (value next-index) list of the run of digits at index i, or
+      ; #none when there is no digit there.  Internal.
+      (scan-digits
+       (lambda (s i)
+         (let ((len (string-length s)))
+           (let ((loop
+                  (lambda (k acc)
+                    (if (and (integer<? k len)
+                             (is-digit? (string-nth s k)))
+                        (loop (integer+ k 1) (integer+ (integer* acc 10) (string->integer (string-nth s k))))
+                        (list acc k)))))
+             (let ((r (loop i 0)))
+               (if (integer=? (list-nth r 1) i)
+                   #none
+                   r))))))
+
+      ; parse-fraction — the (nanoseconds next-index) list of the fractional seconds
+      ; at index i, where a fraction is a "." and one to nine digits.  A string with
+      ; no "." there has no fraction and yields (0 i).  Internal: a fraction of any
+      ; other length is not a timestamp, so it is #none rather than a truncation.
+      (parse-fraction
+       (lambda (s i)
+         (if (char-is? s i ".")
+             (let ((r (scan-digits s (integer+ i 1))))
+               (if (list? r)
+                   (let ((v (list-nth r 0))
+                         (j (list-nth r 1)))
+                     (let ((k (integer- j (integer+ i 1))))
+                       (if (or (integer<? k 1)
+                               (integer>? k 9))
+                           #none
+                           (list (integer* v (integer-expn 10 (integer- 9 k))) j))))
+                   #none))
+             (list 0 i))))
+
+      ; pad2 — n as two digits.  Internal.
+      (pad2
+       (lambda (n)
+         (if (integer<? n 10)
+             (string-concat "0" (integer->string n))
+             (integer->string n))))
+
+      ; pad9 — n as nine digits.  Internal.
+      (pad9
+       (lambda (n)
+         (let ((s (integer->string n)))
+           (string-concat (string-slice "000000000" 0 (integer- 9 (string-length s))) s))))
+
+      ; year->string — y as four digits, or a raise when it cannot be.  Internal: the
+      ; text form has no extended year, so a year outside 0000-9999 cannot be written.
+      (year->string
+       (lambda (y)
+         (if (or (integer<? y 0)
+                 (integer>? y 9999))
+             (error "datetime: a text form requires a year in 0000-9999")
+             (let ((s (integer->string y)))
+               (if (integer=? (string-length s) 4)
+                   s
+                   (string-concat (string-slice "0000" 0 (integer- 4 (string-length s))) s))))))
+
+      ; fraction->string — the fractional seconds of ns as "." and three, six or nine
+      ; digits, or "" when ns is zero.  Internal: the shorter forms are used exactly
+      ; when they are exact, which is what makes the text round trip.
+      (fraction->string
+       (lambda (ns)
+         (if (integer=? ns 0)
+             ""
+             (let ((s (pad9 ns)))
+               (if (integer=? (integer% ns 1000000) 0)
+                   (string-concat "." (string-slice s 0 3))
+                   (if (integer=? (integer% ns 1000) 0)
+                       (string-concat "." (string-slice s 0 6))
+                       (string-concat "." s)))))))
+
+      ; offset->string — o as "Z" for UTC, otherwise "+HH:MM" or "-HH:MM".  Internal.
+      (offset->string
+       (lambda (o)
+         (if (integer=? o 0)
+             "Z"
+             (let ((a (integer-abs o)))
+               (string-concat
+                 (if (integer<? o 0)
+                     "-"
+                     "+")
+                 (pad2 (integer/ a seconds-per-minute))
+                 ":"
+                 (pad2 (integer% a seconds-per-minute)))))))
+
+      ; parse-date — the (date next-index) list of the YYYY-MM-DD form at index i, or
+      ; #none.  Internal.
+      (parse-date
+       (lambda (s i)
+         (let ((y (parse-uint s i 4))
+               (m (parse-uint s (integer+ i 5) 2))
+               (d (parse-uint s (integer+ i 8) 2)))
+           (if (and (integer? y)
+                    (integer? m)
+                    (integer? d)
+                    (char-is? s (integer+ i 4) "-")
+                    (char-is? s (integer+ i 7) "-")
+                    (boolean-not (string? (date-error y m d))))
+               (list (date y m d) (integer+ i 10))
+               #none))))
+
+      ; parse-datetime — the (datetime next-index) list of the YYYY-MM-DDThh:mm:ss
+      ; form at index i, with an optional fraction, or #none.  The date and time
+      ; separator may be "T", "t" or a single space.  Internal.
+      (parse-datetime
+       (lambda (s i)
+         (let ((dp (parse-date s i)))
+           (if (list? dp)
+               (let ((d (list-nth dp 0))
+                     (j (list-nth dp 1)))
+                 (let ((h (parse-uint s (integer+ j 1) 2))
+                       (mi (parse-uint s (integer+ j 4) 2))
+                       (se (parse-uint s (integer+ j 7) 2)))
+                   (if (and (or (char-is? s j "T")
+                                (char-is? s j "t")
+                                (char-is? s j " "))
+                            (integer? h)
+                            (integer? mi)
+                            (integer? se)
+                            (char-is? s (integer+ j 3) ":")
+                            (char-is? s (integer+ j 6) ":"))
+                       (let ((fp (parse-fraction s (integer+ j 9))))
+                         (if (list? fp)
+                             (let ((ns (list-nth fp 0))
+                                   (next (list-nth fp 1))
+                                   (y (struct-get d 'year))
+                                   (mo (struct-get d 'month))
+                                   (dd (struct-get d 'day)))
+                               (if (string? (datetime-error y mo dd h mi se ns))
+                                   #none
+                                   (list (datetime y mo dd h mi se ns) next)))
+                             #none))
+                       #none)))
+               #none))))
+
+      ; parse-offset — the (offset next-index) list of the "Z" or "+HH:MM" form at
+      ; index i, or #none.  Internal.
+      (parse-offset
+       (lambda (s i)
+         (if (or (char-is? s i "Z")
+                 (char-is? s i "z"))
+             (list 0 (integer+ i 1))
+             (if (or (char-is? s i "+")
+                     (char-is? s i "-"))
+                 (let ((hh (parse-uint s (integer+ i 1) 2))
+                       (mm (parse-uint s (integer+ i 4) 2)))
+                   (if (and (integer? hh)
+                            (integer? mm)
+                            (char-is? s (integer+ i 3) ":"))
+                       (let ((o
+                              (integer*
+                                (if (char-is? s i "-")
+                                    -1
+                                    1)
+                                (integer+ (integer* hh seconds-per-minute) mm))))
+                         (if (string? (offset-error o))
+                             #none
+                             (list o (integer+ i 6))))
+                       #none))
+                 #none))))
+
+      ; parse-zoned — the (zoned next-index) list of the YYYY-MM-DDThh:mm:ssZ or
+      ; YYYY-MM-DDThh:mm:ss+HH:MM form at index i, or #none.  Internal.
+      (parse-zoned
+       (lambda (s i)
+         (let ((tp (parse-datetime s i)))
+           (if (list? tp)
+               (let ((t (list-nth tp 0))
+                     (j (list-nth tp 1)))
+                 (let ((op (parse-offset s j)))
+                   (if (list? op)
+                       (list
+                         (make-zoned
+                           (struct-get t 'year)
+                           (struct-get t 'month)
+                           (struct-get t 'day)
+                           (struct-get t 'hour)
+                           (struct-get t 'minute)
+                           (struct-get t 'second)
+                           (struct-get t 'nanosecond)
+                           (list-nth op 0))
+                         (list-nth op 1))
+                       #none)))
+               #none))))
+
+      ; parse-duration — the (duration next-index) list of the ISO 8601 duration form,
+      ; or #none.  Internal: the form is P[nD][T[nH][nM][nS]], with an optional
+      ; leading "-" and an optional fraction on the seconds.  Years, months and weeks
+      ; are not durations this module can hold, so they are rejected rather than
+      ; converted.
+      (parse-duration
+       (lambda (s)
+         (let ((len (string-length s)))
+           (let ((start
+                  (if (and (integer>? len 0)
+                           (string=? (string-nth s 0) "-"))
+                      1
+                      0)))
+             (if (and (char-is? s start "P")
+                      (integer>? len (integer+ start 1)))
+                 (let ((sign
+                        (if (integer=? start 1)
+                            -1
+                            1)))
+                   (let ((loop
+                          (lambda (i seen-t seen-any total-s total-ns)
+                            (if (integer>=? i len)
+                                (if seen-any
+                                    (list (make-duration (integer* sign total-s) (integer* sign total-ns)) len)
+                                    #none)
+                                (let ((ch (string-nth s i)))
+                                  (if (string=? ch "T")
+                                      (if seen-t
+                                          #none
+                                          (loop (integer+ i 1) #t seen-any total-s total-ns))
+                                      (if (is-digit? ch)
+                                          (let ((r (scan-digits s i)))
+                                            (let ((v (list-nth r 0))
+                                                  (j (list-nth r 1)))
+                                              (let ((fr (parse-fraction s j)))
+                                                (if (boolean-not (list? fr))
+                                                    #none
+                                                    (let ((ns (list-nth fr 0))
+                                                          (j2 (list-nth fr 1)))
+                                                      (if (integer>=? j2 len)
+                                                          #none
+                                                          (let ((u (string-nth s j2)))
+                                                            (if (string=? u "D")
+                                                                (if (or seen-t
+                                                                        (boolean-not (integer=? ns 0)))
+                                                                    #none
+                                                                    (loop
+                                                                      (integer+ j2 1)
+                                                                      seen-t
+                                                                      #t
+                                                                      (integer+ total-s (integer* v seconds-per-day))
+                                                                      total-ns))
+                                                                (if (string=? u "H")
+                                                                    (if (or (boolean-not seen-t)
+                                                                            (boolean-not (integer=? ns 0)))
+                                                                        #none
+                                                                        (loop
+                                                                          (integer+ j2 1)
+                                                                          seen-t
+                                                                          #t
+                                                                          (integer+
+                                                                            total-s
+                                                                            (integer* v seconds-per-hour))
+                                                                          total-ns))
+                                                                    (if (string=? u "M")
+                                                                        (if (or (boolean-not seen-t)
+                                                                                (boolean-not (integer=? ns 0)))
+                                                                            #none
+                                                                            (loop
+                                                                              (integer+ j2 1)
+                                                                              seen-t
+                                                                              #t
+                                                                              (integer+
+                                                                                total-s
+                                                                                (integer* v seconds-per-minute))
+                                                                              total-ns))
+                                                                        (if (string=? u "S")
+                                                                            (if (boolean-not seen-t)
+                                                                                #none
+                                                                                (loop
+                                                                                  (integer+ j2 1)
+                                                                                  seen-t
+                                                                                  #t
+                                                                                  (integer+ total-s v)
+                                                                                  (integer+ total-ns ns)))
+                                                                            #none)))))))))))
+                                          #none)))))))
+                     (loop (integer+ start 1) #f #f 0 0)))
+                 #none)))))
+
+      ; date-text, datetime-text — the text form of a date or a wall clock.  Internal:
+      ; the exports validate and then call these, so zoned-to-string can render its
+      ; wall clock without going back through the exported datetime-to-string.
+      (date-text
+       (lambda (v)
+         (string-concat (year->string (year-of-date v)) "-" (pad2 (month-of-date v)) "-" (pad2 (day-of-date v)))))
+
+      (datetime-text
+       (lambda (v)
+         (string-concat
+           (date-text v)
+           "T"
+           (pad2 (hour-of v))
+           ":"
+           (pad2 (minute-of v))
+           ":"
+           (pad2 (second-of v))
+           (fraction->string (nanosecond-of v)))))
+
+      ; date-to-string — d as the YYYY-MM-DD form.  Raises when the year is outside
+      ; 0000-9999.
+      (date-to-string
+       (lambda (d)
+         (and (require (date? d) "datetime: date-to-string requires a date")
+              (date-text d))))
+
+      ; date-from-string — the date the YYYY-MM-DD text denotes, or #none when the text
+      ; is not a date.  Raises only when s is not a string.
+      (date-from-string
+       (lambda (s)
+         (if (boolean-not (string? s))
+             (error "datetime: date-from-string requires a string")
+             (let ((r (parse-date s 0)))
+               (if (and (list? r)
+                        (integer=? (list-nth r 1) (string-length s)))
+                   (list-nth r 0)
+                   #none)))))
+
+      ; datetime-to-string — t as the YYYY-MM-DDThh:mm:ss form, with a fraction of
+      ; three, six or nine digits only when the nanoseconds are not zero.  Raises when
+      ; the year is outside 0000-9999.
+      (datetime-to-string
+       (lambda (t)
+         (and (require (datetime? t) "datetime: datetime-to-string requires a datetime")
+              (datetime-text t))))
+
+      ; datetime-from-string — the wall clock the text denotes, or #none when the text
+      ; is not one.  The date and time separator may be "T", "t" or a space, and a
+      ; fraction of one to nine digits is accepted.  Raises only when s is not a
+      ; string.
+      (datetime-from-string
+       (lambda (s)
+         (if (boolean-not (string? s))
+             (error "datetime: datetime-from-string requires a string")
+             (let ((r (parse-datetime s 0)))
+               (if (and (list? r)
+                        (integer=? (list-nth r 1) (string-length s)))
+                   (list-nth r 0)
+                   #none)))))
+
+      ; zoned-to-string — z as the YYYY-MM-DDThh:mm:ss form followed by "Z" or
+      ; "+HH:MM"/"-HH:MM".  A UTC instant is written "Z", so the text is canonical and
+      ; not a transcription of the input's spelling of offset zero.  Raises when the
+      ; year is outside 0000-9999.
+      (zoned-to-string
+       (lambda (z)
+         (and (require (zoned? z) "datetime: zoned-to-string requires a zoned value")
+              (string-concat (datetime-text (datetime-of z)) (offset->string (offset-of z))))))
+
+      ; zoned-from-string — the instant the text denotes, or #none when the text is not
+      ; one.  The offset may be "Z" or "+HH:MM"/"-HH:MM" and is required, because a
+      ; datetime text is not an instant.  Raises only when s is not a string.
+      (zoned-from-string
+       (lambda (s)
+         (if (boolean-not (string? s))
+             (error "datetime: zoned-from-string requires a string")
+             (let ((r (parse-zoned s 0)))
+               (if (and (list? r)
+                        (integer=? (list-nth r 1) (string-length s)))
+                   (list-nth r 0)
+                   #none)))))
+
+      ; duration-to-string — u as the ISO 8601 duration form PT<seconds>S, with a
+      ; fraction of three, six or nine digits only when the nanoseconds are not zero,
+      ; and a leading "-" for a negative duration.
+      (duration-to-string
+       (lambda (u)
+         (and (require (duration? u) "datetime: duration-to-string requires a duration")
+              (let ((total (total-nanoseconds-of-duration u)))
+                (if (integer=? total 0)
+                    "PT0S"
+                    (let ((a (integer-abs total)))
+                      (string-concat
+                        (if (integer<? total 0)
+                            "-"
+                            "")
+                        "PT"
+                        (integer->string (integer/ a nanoseconds-per-second))
+                        (fraction->string (integer% a nanoseconds-per-second))
+                        "S")))))))
+
+      ; duration-from-string — the duration the ISO 8601 form denotes, or #none when
+      ; the text is not one this module can hold.  The form is P[nD][T[nH][nM][nS]]
+      ; with an optional leading "-" and an optional fraction on the seconds; years,
+      ; months and weeks are rejected because a duration here carries no calendar
+      ; units.  Raises only when s is not a string.
+      (duration-from-string
+       (lambda (s)
+         (if (boolean-not (string? s))
+             (error "datetime: duration-from-string requires a string")
+             (let ((r (parse-duration s)))
+               (if (list? r)
+                   (list-nth r 0)
+                   #none))))))
+
+  (export date
+          datetime
+          zoned
+          duration
+          unit
+          date?
+          datetime?
+          zoned?
+          duration?
+          year
+          month
+          day
+          hour
+          minute
+          second
+          nanosecond
+          offset
+          seconds
+          nanoseconds
+          leap-year?
+          days-in-month
+          days-in-year
+          day-of-week
+          day-of-year
+          iso-week
+          iso-week-year
+          make-date
+          make-datetime
+          make-zoned
+          make-duration
+          date->days
+          days->date
+          date->datetime
+          datetime->date
+          zoned->datetime
+          zoned->date
+          datetime->zoned
+          zoned-with-offset
+          zoned->unix-seconds
+          zoned->unix-nanoseconds
+          unix-seconds->zoned
+          unix-nanoseconds->zoned
+          date-compare
+          datetime-compare
+          zoned-compare
+          duration-compare
+          date-add-days
+          date-add-months
+          date-add-years
+          date-days-between
+          datetime-add
+          datetime-subtract
+          datetime-between
+          zoned-add
+          zoned-subtract
+          zoned-between
+          duration-add
+          duration-subtract
+          duration-negate
+          duration-scale
+          date-with
+          datetime-with
+          zoned-with
+          datetime-truncate
+          zoned-truncate
+          date-to-string
+          date-from-string
+          datetime-to-string
+          datetime-from-string
+          zoned-to-string
+          zoned-from-string
+          duration-to-string
+          duration-from-string))

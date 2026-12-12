@@ -163,3 +163,4 @@ What costs, risks, or constraints does this decision impose?
 | [0084](0084-the-signature-table-describes-what-the-vm-checks.md) | The signature table describes what the VM checks | Accepted |
 | [0085](0085-an-inlined-argument-is-evaluated-where-the-call-evaluated-it.md) | An inlined argument is evaluated where the call evaluated it | Accepted |
 | [0086](0086-a-loop-invariant-read-moves-with-the-guard-on-its-result.md) | A loop-invariant read moves with the guard on its result | Accepted, supersedes ADR-0085 in part |
+| [0087](0087-datetime-is-a-standard-library-capability.md) | Date and time are a standard library capability, and an operation names its subject | Proposed |

@@ -256,6 +256,30 @@ menai`. Currently it includes:
   `sqrt`, plus `to-string` and `from-string` for the `"3+4j"` text form.  `div`
   raises on a zero divisor and `logn` on a zero base; `tan` and a base of `1+0j`
   produce NaN rather than raising
+- `datetime.menai` — dates, wall-clock and absolute timestamps, and durations.  Four
+  ordinary structs of integer fields: `date` (`year` `month` `day`), `datetime`
+  (those plus `hour` `minute` `second` `nanosecond`), `zoned` (those plus `offset`,
+  the whole-minute offset east of UTC) and `duration` (`seconds` `nanoseconds`,
+  normalized so the nanoseconds are in 0–999999999).  A `datetime` is a wall clock
+  and is not an instant, so no operation converts one to a count of seconds;
+  `datetime->zoned` supplies the missing offset and `date->datetime` lifts a date to
+  a time.  No operation accepts two of these types, so each name carries the type it
+  takes — `date-add-months`, `zoned-between`, `datetime-truncate` — while a name
+  whose subject is unambiguous stays bare (`year`, `offset`, `leap-year?`,
+  `days-in-month`), and a value conversion is named `source->target` (`zoned->date`,
+  `unix-seconds->zoned`).  The text conversions are `date-from-string`,
+  `date-to-string` and their `datetime-`, `zoned-` and `duration-` counterparts,
+  since the text type is not one of the module's own.  Dates are proleptic Gregorian
+  for every year including before 1582; leap seconds are not represented (`second`
+  is 0–59); offsets are whole minutes; a text form requires a year in 0000–9999.  A
+  constructor validates and raises, naming the component that is wrong, while
+  `make-duration` normalizes whatever it is given; a parser returns
+  `#none` for any text that is not a valid value of its type, whether the shape is
+  wrong or the components are impossible.  `date-add-months` and `date-add-years`
+  clamp to the last valid day, and `zoned-compare` compares instants rather than
+  readings.  The module works in fixed offsets only: there is no time-zone database
+  and no clock, so a named zone is resolved outside the language and the current
+  instant is supplied by the host
 - `deflate-compress.menai` — compresses a bytes value to a raw DEFLATE stream
   (RFC 1951); the optional second argument is a `mode` enum value selecting the
   block encoding (`(mode 'auto)`, `(mode 'stored)`, `(mode 'fixed)`, or
@@ -485,7 +509,12 @@ not inverses are named individually (`entries`, `extract`, `create`).  A
 named for what it holds (`deflate-tables`).  A **capability module** provides a
 whole capability that is not a single operation; it is named for the capability
 and exports its members under their bare operation names, so `regexp` exports
-`compile`, `search`, and `split`.  See
+`compile`, `search`, and `split`.  A capability whose members operate on more than
+one of its own types names the subject instead of dispatching on it, so
+`datetime` exports `date-add-months` and `zoned-between` beside the bare `year`
+and `offset`.  See
+[ADR-0087](adr/0087-datetime-is-a-standard-library-capability.md) for that rule
+and
 [ADR-0041](adr/0041-standard-library-module-taxonomy.md) for the full taxonomy.
 
 See [Examples](examples.md) for a walkthrough of the JSON decoder.
