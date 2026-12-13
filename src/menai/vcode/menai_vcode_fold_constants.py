@@ -149,15 +149,8 @@ never mutates its input.
 
 from collections.abc import Callable
 
-from menai.ast.menai_ast import (
-    MenaiASTBoolean,
-    MenaiASTFloat,
-    MenaiASTInteger,
-    MenaiASTNode,
-    MenaiASTString,
-)
-from menai.ast.menai_ast_constant_folder import MenaiASTConstantFolder
 from menai.menai_builtin_registry import BUILTINS
+from menai.menai_constant_evaluation import evaluate_constant_builtin
 from menai.vcode.menai_vcode import (
     MenaiVCodeBuiltin,
     MenaiVCodeCall,
@@ -187,13 +180,7 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeTailCall,
     switch_labels,
 )
-from menai.menai_value import (
-    MenaiBoolean,
-    MenaiFloat,
-    MenaiInteger,
-    MenaiString,
-    MenaiValue,
-)
+from menai.menai_value import MenaiValue
 from menai.vcode.menai_vcode_allocator import _defs_uses
 
 
@@ -675,100 +662,6 @@ def _fold_copy(
     return MenaiVCodeLoadConst(dst=instr.dst, value=const_operand.value), {instr.src.id}
 
 
-_AST_FOLDER = MenaiASTConstantFolder()
-
-
-def _value_to_ast(value: MenaiValue) -> MenaiASTNode | None:
-    """
-    Return the AST literal node for value, or None if it has no literal form.
-
-    Only the scalar types the AST folder's fold functions accept are converted.
-    A value with no literal form yields None, and the caller leaves the
-    enclosing builtin unfolded.
-    """
-    if isinstance(value, MenaiInteger):
-        return MenaiASTInteger(value.value)
-
-    if isinstance(value, MenaiFloat):
-        return MenaiASTFloat(value.value)
-
-    if isinstance(value, MenaiBoolean):
-        return MenaiASTBoolean(value.value)
-
-    if isinstance(value, MenaiString):
-        return MenaiASTString(value.value)
-
-    return None
-
-
-def _ast_to_value(node: MenaiASTNode) -> MenaiValue | None:
-    """Return the MenaiValue for an AST literal node, or None."""
-    if isinstance(node, MenaiASTInteger):
-        return MenaiInteger(node.value)
-
-    if isinstance(node, MenaiASTFloat):
-        return MenaiFloat(node.value)
-
-    if isinstance(node, MenaiASTBoolean):
-        return MenaiBoolean(node.value)
-
-    if isinstance(node, MenaiASTString):
-        return MenaiString(node.value)
-
-    return None
-
-
-def _evaluate_builtin(op: str, args: tuple[MenaiValue, ...]) -> MenaiValue | None:
-    """
-    Return the value of op applied to args, or None if it cannot be folded.
-
-    The builtin must be one the AST folder folds, and every argument must have
-    a literal form the folder's fold functions understand.
-
-    A builtin that may raise is never evaluated.  The AST folder declines those
-    too, but the check is repeated here because this pass runs on a program the
-    folder has already walked: a raising builtin whose operands only became
-    constant during inlining or operand folding has never been considered by
-    the folder, and evaluating it would turn a runtime error into a silently
-    folded value.
-
-    Only ValueError is caught.  An ArithmeticError is not a runtime error the
-    folder declines to fold: it is a fold function failing to reproduce the
-    VM's floating-point result, and swallowing it would leave the expression
-    to be evaluated at run time where it should have been folded.  Letting it
-    propagate reports the fault instead of hiding it.
-    """
-    if f'${op}' not in MenaiASTConstantFolder.FOLDABLE_BUILTINS:
-        return None
-
-    info = BUILTINS.get(op)
-    if info is None or info.may_raise:
-        return None
-
-    ast_args: list[MenaiASTNode] = []
-    for arg in args:
-        node = _value_to_ast(arg)
-        if node is None:
-            return None
-
-        ast_args.append(node)
-
-    fold = _AST_FOLDER._builtin_jump_table.get(f'${op}')  # pylint: disable=protected-access
-    if fold is None:
-        return None
-
-    try:
-        result = fold(ast_args)
-
-    except ValueError:
-        return None
-
-    if result is None:
-        return None
-
-    return _ast_to_value(result)
-
-
 def _evaluate_constant_builtins(
     instrs: list[MenaiVCodeInstr],
 ) -> list[MenaiVCodeInstr]:
@@ -797,7 +690,7 @@ def _evaluate_constant_builtins(
             result.append(instr)
             continue
 
-        value = _evaluate_builtin(instr.op, tuple(args))
+        value = evaluate_constant_builtin(instr.op, tuple(args))
         if value is None:
             result.append(instr)
             continue

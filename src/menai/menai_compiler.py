@@ -40,6 +40,7 @@ from menai.cfg.menai_cfg_schedule import MenaiCFGSchedule
 from menai.cfg.menai_cfg_struct_instance_fold import MenaiCFGStructInstanceFold
 from menai.cfg.menai_cfg_enum_instance_fold import MenaiCFGEnumInstanceFold
 from menai.cfg.menai_cfg_enum_switch_fold import MenaiCFGEnumSwitchFold
+from menai.cfg.menai_cfg_fold_constants import MenaiCFGFoldConstants
 from menai.cfg.menai_cfg_switch_dispatch import MenaiCFGSwitchDispatch
 from menai.cfg.menai_cfg_enum_switch_dispatch import MenaiCFGEnumSwitchDispatch
 from menai.cfg.menai_cfg import MenaiCFGFunction
@@ -144,15 +145,11 @@ class MenaiCompiler:
             # leaves in its place joins the arms' own facts.
             MenaiCFGAccessorFold(),
             MenaiCFGInterprocTypeAnalysis(),
-            # The analysis can fold a struct field read to a constant, which
-            # leaves a branch testing that constant and the arm behind it dead.
-            # Branch folding and block simplification run again here to consume
-            # what the fold exposed: they are the only passes that delete a
-            # branch, and the first run of each predates the analysis.  Doing it
-            # here rather than inside the analysis keeps the deletion in the
-            # passes that own it.
-            MenaiCFGBranchConstProp(),
-            MenaiCFGSimplifyBlocks(),
+            # A fold in the analysis can leave a builtin whose operands are all
+            # constants, which the AST folder never saw because the operands
+            # only became constant here.  Folding it lets the branch that tests
+            # it be folded too, and the passes below then delete the arm.
+            MenaiCFGFoldConstants(),
             MenaiCFGStructInstanceFold(),
             MenaiCFGEnumInstanceFold(),
             MenaiCFGPredicateFold(),

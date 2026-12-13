@@ -308,9 +308,14 @@ class TestRaisingComputationMerging:
         dominates the other.  Merging them would hoist the division above the
         branch, making it execute on the path that did not execute it, which
         could introduce a raise.  Both are kept.
+
+        The condition deliberately compares against a value the compiler cannot
+        evaluate, so the branch survives to this pass.  A constant condition is
+        folded to a jump before CSE runs, which would leave one arm and nothing
+        for this test to specify.
         """
         cfg = _compile_cfg("""
-        (let ((d 0) (n 3))
+        (let ((d 0) (n (bytes-length (string->bytes "ab"))))
           (if (integer=? n 0)
               (integer/ 100 d)
               (integer/ 100 d)))
