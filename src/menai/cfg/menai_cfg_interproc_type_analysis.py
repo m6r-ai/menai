@@ -139,8 +139,13 @@ from menai.cfg.menai_cfg_optimization_pass import (
     collect_functions,
 )
 from menai.cfg.menai_cfg_type_fact import ANY, TypeFact, BOTTOM, fact_for_value, join
+from menai.cfg.menai_cfg_struct_field_fact import (
+    ANY_FIELDS,
+    StructFieldFacts,
+    join_fields,
+)
 from menai.bytecode.menai_type_signatures import BUILTIN_TYPE_SIGNATURES
-from menai.menai_value import MenaiBoolean, MenaiEnumType, MenaiStructType, MenaiSymbol
+from menai.menai_value import MenaiBoolean, MenaiEnumType, MenaiStructType, MenaiSymbol, MenaiValue
 
 # Builtins whose result is a struct of the same type as their first argument.
 _STRUCT_PRESERVING_OPS = {'struct-with'}
@@ -269,6 +274,15 @@ class _FunctionInfo:
     free-var facts can be derived from its parent's facts.  `captured_parent_ids`
     memoises which of the parent's values this function's free variables read,
     which is fixed by the program's shape rather than by the analysis.
+
+    `field_facts` is the constant-field domain that runs beside the type facts:
+    see `MenaiCFGStructFieldFact` for its lattice.  It is tracked separately
+    because it answers a different question ("which constant is this field")
+    over a different lattice, and because its polarity is inverted — an absent
+    field is unknown, so it only ever narrows.  `external_param_fields` and
+    `internal_param_fields` hold `None` until a call site of that kind
+    contributes, which is what distinguishes "no call site here" from "a call
+    site that proves nothing"; `param_fields` is the effective intersection.
     """
 
     def __init__(
@@ -290,6 +304,15 @@ class _FunctionInfo:
         self.param_callee_unknown: list[bool] = [False] * func.param_count()
         self.return_fact: TypeFact = BOTTOM
         self.value_facts: dict[int, TypeFact] = {}
+        self.field_facts: dict[int, StructFieldFacts] = {}
+        self.external_param_fields: list[StructFieldFacts | None] = [
+            None
+        ] * func.param_count()
+        self.internal_param_fields: list[StructFieldFacts | None] = [
+            None
+        ] * func.param_count()
+        self.param_fields: list[StructFieldFacts] = [ANY_FIELDS] * func.param_count()
+        self.return_fields: StructFieldFacts = ANY_FIELDS
         self.captured_parent_ids: tuple[int, ...] | None = None
         self.callee_ids: set[int] = set()
         self.input_signature: object = None
@@ -350,6 +373,12 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
             # join of its known callees' return facts into ANY, which can only
             # degrade facts.  Degrade them before the next round reads them.
             self._propagate_to_fixed_point(infos, info_of)
+
+        # The constant-field domain runs once the type facts have settled: it
+        # reads the callee sets, the call sites and the recursion components
+        # that analysis established, and nothing in the type domain depends on
+        # it, so it cannot disturb the fixed point above.
+        self._propagate_field_facts(infos, info_of)
 
         changed = False
         rewritten: dict[int, MenaiCFGFunction] = {}
@@ -1367,6 +1396,264 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
 
         return result
 
+    def _propagate_field_facts(
+        self,
+        infos: list[_FunctionInfo],
+        info_of: dict[int, _FunctionInfo],
+    ) -> None:
+        """
+        Compute each function's per-value and return constant-field facts.
+
+        A second worklist over the same call graph the type analysis built: the
+        callee sets, the call sites and the recursion components are all read
+        from `_FunctionInfo` and `_call_sites`, so no part of the call-graph
+        construction is repeated here.
+
+        The iteration converges downwards.  Every map starts at ANY and joining
+        only removes fields, so a value's map shrinks monotonically and the
+        fixed point is reached when a round changes nothing.  That is the
+        opposite direction from the type facts, and it is why this runs as a
+        second pass rather than as another component of the first: mixing a
+        lattice that grows with one that shrinks in a single worklist would make
+        "did anything change" mean two different things.
+        """
+        callers_of: dict[int, set[int]] = {id(info.func): set() for info in infos}
+        for info in infos:
+            for callee_id, _, _ in self._call_sites(info):
+                callers_of[callee_id].add(id(info.func))
+
+        worklist = deque(id(info.func) for info in infos)
+        queued = set(worklist)
+        while worklist:
+            func_id = worklist.popleft()
+            queued.discard(func_id)
+            info = info_of[func_id]
+
+            self._refresh_param_fields(info)
+            facts_changed = self._compute_field_facts(info, info_of)
+            args_changed = self._propagate_field_args(info, info_of)
+
+            for target_id in args_changed:
+                if target_id not in queued:
+                    worklist.append(target_id)
+                    queued.add(target_id)
+
+            if facts_changed:
+                for caller_id in callers_of[func_id]:
+                    if caller_id not in queued:
+                        worklist.append(caller_id)
+                        queued.add(caller_id)
+
+    @staticmethod
+    def _refresh_param_fields(info: _FunctionInfo) -> None:
+        """
+        Recompute the effective parameter field facts from both call-site kinds.
+
+        A parameter with contributions of one kind only takes that kind, because
+        a parameter reached only from inside its own recursion cycle is
+        constrained only by what that cycle passes it.  Where both kinds
+        contribute, the effective fact is their intersection.  A parameter with
+        no contribution of either kind stays ANY: nothing is proven about it.
+        """
+        info.param_fields = [
+            _effective_param_fields(external, internal)
+            for external, internal in zip(
+                info.external_param_fields, info.internal_param_fields, strict=True
+            )
+        ]
+
+    def _compute_field_facts(
+        self,
+        info: _FunctionInfo,
+        info_of: dict[int, _FunctionInfo],
+    ) -> bool:
+        """
+        Recompute one function's per-value and return constant-field facts.
+
+        Returns True if either changed, so the function's callers are
+        re-processed: a caller reads the callee's return fields.
+
+        The per-value maps are computed to a local fixed point because a phi may
+        join values defined later in the block order, and a loop's phi joins
+        itself.  Every recomputation is a join, so the local iteration shrinks
+        and terminates.
+        """
+        previous_values = info.field_facts
+        previous_return = info.return_fields
+
+        value_defs = _value_defs(info.func)
+        info.field_facts = self._local_field_facts(info, value_defs, info_of)
+        info.return_fields = self._return_fields(info, info.field_facts, info_of)
+
+        return info.field_facts != previous_values or info.return_fields != previous_return
+
+    def _local_field_facts(
+        self,
+        info: _FunctionInfo,
+        value_defs: dict[int, object],
+        info_of: dict[int, _FunctionInfo],
+    ) -> dict[int, StructFieldFacts]:
+        """
+        Compute the per-value constant-field maps of one function.
+
+        A value's map is read from the instruction that defines it: a struct
+        constructor contributes the fields whose operands are constants, a phi
+        joins its incoming values, a parameter reads the parameter's effective
+        fact, and a call reads the callee's return fields when exactly one
+        function can be reached and that function is not flagged as possibly
+        unknown.  Every other definition contributes ANY, which is the sound
+        direction: an unproven map forbids no rewrite.
+
+        A loop-carried phi is self-referential, so the maps are iterated to a
+        local fixed point rather than read in one pass.
+        """
+        result: dict[int, StructFieldFacts] = {}
+        for value_id in value_defs:
+            result[value_id] = ANY_FIELDS
+
+        while True:
+            changed = False
+            for value_id, definition in value_defs.items():
+                facts = self._field_facts_of_definition(
+                    info, definition, value_defs, result, info_of
+                )
+                if facts != result[value_id]:
+                    result[value_id] = facts
+                    changed = True
+
+            if not changed:
+                return result
+
+    def _field_facts_of_definition(
+        self,
+        info: _FunctionInfo,
+        definition: object,
+        value_defs: dict[int, object],
+        current: dict[int, StructFieldFacts],
+        info_of: dict[int, _FunctionInfo],
+    ) -> StructFieldFacts:
+        """Return the constant-field facts for one defining instruction."""
+        if isinstance(definition, MenaiCFGMakeStructInstr):
+            return _constant_fields(definition.args, value_defs)
+
+        if isinstance(definition, MenaiCFGPhiInstr):
+            joined = ANY_FIELDS
+            for incoming, _ in definition.incoming:
+                joined = join_fields(joined, current.get(incoming.id, ANY_FIELDS))
+
+            return joined
+
+        if isinstance(definition, MenaiCFGParamInstr):
+            if 0 <= definition.index < len(info.param_fields):
+                return info.param_fields[definition.index]
+
+            return ANY_FIELDS
+
+        if isinstance(definition, MenaiCFGCallInstr):
+            return self._call_result_fields(info, definition.func, info_of)
+
+        return ANY_FIELDS
+
+    @staticmethod
+    def _call_result_fields(
+        info: _FunctionInfo,
+        callee_value: MenaiCFGValue,
+        info_of: dict[int, _FunctionInfo],
+    ) -> StructFieldFacts:
+        """
+        Return the constant-field facts of a call's result.
+
+        Only a call with exactly one possible callee, and no chance of reaching
+        a function the analysis cannot name, contributes: with more than one
+        callee the result is the intersection of their summaries, and the
+        unknown flag makes even that unsound.
+        """
+        callees = info.callee_of_value.get(callee_value.id, set())
+        if len(callees) != 1:
+            return ANY_FIELDS
+
+        if MenaiCFGInterprocTypeAnalysis._callee_may_be_unknown(info, callee_value.id):
+            return ANY_FIELDS
+
+        callee_id = next(iter(callees))
+        callee_info = info_of.get(callee_id)
+        if callee_info is None:
+            return ANY_FIELDS
+
+        return callee_info.return_fields
+
+    def _return_fields(
+        self,
+        info: _FunctionInfo,
+        value_fields: dict[int, StructFieldFacts],
+        info_of: dict[int, _FunctionInfo],
+    ) -> StructFieldFacts:
+        """
+        Intersect the constant-field facts of every return path.
+
+        A return terminator returns its value's fields, a tail call returns the
+        callee's return fields, and a self loop returns this function's own.  A
+        path whose fields are unknown contributes ANY, which clears the result:
+        a field is reported only when every path proves it.
+        """
+        result: StructFieldFacts | None = None
+        for block in info.func.blocks:
+            term = block.terminator
+            if isinstance(term, MenaiCFGReturnTerm):
+                path: StructFieldFacts = value_fields.get(term.value.id, ANY_FIELDS)
+
+            elif isinstance(term, MenaiCFGTailCallTerm):
+                path = self._call_result_fields(info, term.func, info_of)
+
+            elif isinstance(term, MenaiCFGTailApplyTerm):
+                path = ANY_FIELDS
+
+            elif isinstance(term, MenaiCFGSelfLoopTerm):
+                path = info.return_fields
+
+            else:
+                continue
+
+            result = path if result is None else join_fields(result, path)
+
+        return ANY_FIELDS if result is None else result
+
+    def _propagate_field_args(
+        self,
+        info: _FunctionInfo,
+        info_of: dict[int, _FunctionInfo],
+    ) -> set[int]:
+        """
+        Join each call argument's field facts into the callee's parameters.
+
+        Returns the callees whose parameter facts changed, so the caller can
+        re-process them.  `None` records "no call site of this kind yet" and is
+        replaced by the first contribution rather than intersected with it.
+        """
+        changed: set[int] = set()
+        for callee_id, args, internal in self._call_sites(info):
+            callee_info = info_of.get(callee_id)
+            if callee_info is None:
+                continue
+
+            contributions = (
+                callee_info.internal_param_fields
+                if internal
+                else callee_info.external_param_fields
+            )
+            for index, arg in enumerate(args):
+                if index >= len(contributions):
+                    break
+
+                arg_fields = info.field_facts.get(arg.id, ANY_FIELDS)
+                existing = contributions[index]
+                combined = arg_fields if existing is None else join_fields(existing, arg_fields)
+                if combined != existing:
+                    contributions[index] = combined
+                    changed.add(callee_id)
+
+        return changed
+
     def _intra_propagate_memoised(
         self,
         info: _FunctionInfo,
@@ -2093,6 +2380,25 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
                     new_instrs.append(instr)
                     continue
 
+                # A field the receiver is proven to hold a constant in is
+                # replaced by that constant.  Nothing is left behind: the access
+                # disappears rather than becoming an unreachable arm, and the
+                # constant instructions feeding it are removed below when they
+                # lose their last use.
+                #
+                # Only a constant that arrived across a function boundary folds
+                # here, as a call's result or a parameter's argument.  A struct
+                # this function constructs itself is left alone: nothing is
+                # learned from it that the constructor does not already state,
+                # and reading one is how a program hides a value from the
+                # constant folder, which the opcode tests depend on.
+                constant = self._foldable_field_constant(info, instr, index, value_defs)
+                if constant is not None:
+                    orphaned_symbols.add(instr.args[1].id)
+                    new_instrs.append(MenaiCFGConstInstr(result=instr.result, value=constant))
+                    changed = True
+                    continue
+
                 # The symbol argument is replaced by the resolved index, so the
                 # constant instruction that defined it may become dead.  Record
                 # it; it is removed below if no other instruction still uses it.
@@ -2125,6 +2431,37 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
             func = self._remove_dead_consts(func, orphaned_symbols)
 
         return func, True
+
+    def _foldable_field_constant(
+        self,
+        info: _FunctionInfo,
+        instr: MenaiCFGBuiltinInstr,
+        index: int,
+        value_defs: dict[int, object],
+    ) -> MenaiValue | None:
+        """
+        Return the constant a struct-get's field is proven to hold, or None.
+
+        `index` is the field the access resolved to.  A constant is reported
+        only when it arrived across a function boundary: the receiver is a
+        parameter, a loop-carried phi, or a call's result.  A struct this
+        function constructs itself is not folded, because its constructor
+        already states the value where it is written and reading it back is a
+        way to keep a value opaque to the constant folder.
+
+        The lookup is transitive where it matters.  A call result's fields are
+        the callee's return fields and a phi's are the intersection of its
+        incoming values', so `_field_facts_of_definition` has already followed
+        the chain of boundaries; this method only checks where it started.
+        """
+        if instr.op != 'struct-get':
+            return None
+
+        receiver = instr.args[0]
+        if isinstance(value_defs.get(receiver.id), MenaiCFGMakeStructInstr):
+            return None
+
+        return info.field_facts.get(receiver.id, ANY_FIELDS).get(index)
 
     @staticmethod
     def _remove_dead_consts(
@@ -2453,6 +2790,47 @@ def _value_defs(func: MenaiCFGFunction) -> dict[int, object]:
                 result[instr.result.id] = instr
 
     return result
+
+
+def _constant_fields(
+    args: tuple[MenaiCFGValue, ...],
+    value_defs: dict[int, object],
+) -> StructFieldFacts:
+    """
+    Return the fields a struct constructor proves are constant.
+
+    A field is recorded only when its operand is defined by a constant
+    instruction.  Any other operand leaves the field unproven, which is the
+    sound direction: a field the constructor does not fix is simply absent from
+    the map, and an absent field forbids the access from folding.
+    """
+    result: StructFieldFacts = {}
+    for index, arg in enumerate(args):
+        definition = value_defs.get(arg.id)
+        if isinstance(definition, MenaiCFGConstInstr):
+            result[index] = definition.value
+
+    return result
+
+
+def _effective_param_fields(
+    external: StructFieldFacts | None,
+    internal: StructFieldFacts | None,
+) -> StructFieldFacts:
+    """
+    Return a parameter's effective field facts from both call-site kinds.
+
+    `None` means no call site of that kind contributed.  A parameter with one
+    kind only takes that kind, and with both it takes their intersection; with
+    neither it stays ANY.
+    """
+    if external is None:
+        return ANY_FIELDS if internal is None else internal
+
+    if internal is None:
+        return external
+
+    return join_fields(external, internal)
 
 
 def _all_callee_ids(info: _FunctionInfo) -> set[int]:

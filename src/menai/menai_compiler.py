@@ -144,6 +144,15 @@ class MenaiCompiler:
             # leaves in its place joins the arms' own facts.
             MenaiCFGAccessorFold(),
             MenaiCFGInterprocTypeAnalysis(),
+            # The analysis can fold a struct field read to a constant, which
+            # leaves a branch testing that constant and the arm behind it dead.
+            # Branch folding and block simplification run again here to consume
+            # what the fold exposed: they are the only passes that delete a
+            # branch, and the first run of each predates the analysis.  Doing it
+            # here rather than inside the analysis keeps the deletion in the
+            # passes that own it.
+            MenaiCFGBranchConstProp(),
+            MenaiCFGSimplifyBlocks(),
             MenaiCFGStructInstanceFold(),
             MenaiCFGEnumInstanceFold(),
             MenaiCFGPredicateFold(),

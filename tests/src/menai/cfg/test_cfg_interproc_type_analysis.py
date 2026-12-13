@@ -394,12 +394,17 @@ class TestStructTypeThroughCapturedVariable:
     captures that parameter and passes it to `read-x`, so `read-x`'s receiver
     is only ever fed by a free variable.  Resolving the field access requires
     deriving the free variable's fact from the value captured in the parent.
+
+    The fixture's fields are constants, so the resolved read is folded to the
+    constant it proves rather than left as an indexed read: no field access of
+    either kind survives.  The resolution the class tests for is what makes the
+    fold possible, and the result is asserted separately.
     """
 
-    def test_struct_get_becomes_indexed_get(self):
+    def test_struct_get_is_resolved(self):
         cfg = _build_cfg(CAPTURED_RECEIVER_SRC)
-        assert 'struct-indexed-get' in _ops(cfg)
         assert 'struct-get' not in _ops(cfg)
+        assert 'struct-indexed-get' not in _ops(cfg)
 
     def test_result(self, menai):
         assert menai.evaluate_and_format(CAPTURED_RECEIVER_SRC) == "1"
@@ -423,12 +428,15 @@ class TestStructTypeThroughCapturedSiblingVariable:
     `outer`'s proven cube parameter is captured by `helper`, and `helper` is
     captured by `loop` as a letrec sibling.  The struct type must flow through
     two capture levels for `read-x`'s receiver to resolve.
+
+    As in the single-capture case, constant fields mean the resolved read folds
+    to its constant, so neither form of field access survives.
     """
 
-    def test_struct_get_becomes_indexed_get(self):
+    def test_struct_get_is_resolved(self):
         cfg = _build_cfg(CAPTURED_SIBLING_RECEIVER_SRC)
-        assert 'struct-indexed-get' in _ops(cfg)
         assert 'struct-get' not in _ops(cfg)
+        assert 'struct-indexed-get' not in _ops(cfg)
 
     def test_result(self, menai):
         assert menai.evaluate_and_format(CAPTURED_SIBLING_RECEIVER_SRC) == "1"
