@@ -139,6 +139,7 @@ from dataclasses import replace
 
 from menai.bytecode.menai_type_signatures import BUILTIN_TYPE_SIGNATURES
 from menai.menai_builtin_registry import MenaiBuiltinRegistry
+from menai.cfg.menai_cfg_type_fact import BOTTOM, TypeFact
 from menai.cfg.menai_cfg import (
     MenaiCFGApplyInstr,
     MenaiCFGBlock,
@@ -242,8 +243,9 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         from.
         """
         changed = False
+        types = context.facts_for(func)
         for loop in self._find_loops(func):
-            func, loop_changed = self._optimize_loop(func, loop)
+            func, loop_changed = self._optimize_loop(func, loop, types)
             if loop_changed:
                 changed = True
 
@@ -262,6 +264,7 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         self,
         func: MenaiCFGFunction,
         self_loops: list[MenaiCFGSelfLoopTerm],
+        types: dict[int, TypeFact],
     ) -> tuple[MenaiCFGFunction, bool]:
         """
         Hoist loop-invariant instructions from a single loop into a preamble.
@@ -402,7 +405,7 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
                 if self._is_hoistable(
                     instr, invariant_ids, block.id, hoist_target_id, dom,
                     def_block_ids, guards_by_value, admitted_reads,
-                    admitted_guards,
+                    admitted_guards, types,
                 ):
                     if isinstance(instr, MenaiCFGGuardInstr):
                         key = (instr.value.id, instr.expected_type)
@@ -635,6 +638,7 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         guards_by_value: dict[int, list[int]],
         admitted_reads: set[int],
         admitted_guards: dict[int, MenaiCFGGuardInstr],
+        types: dict[int, TypeFact],
     ) -> bool:
         """
         Return True if an instruction should be hoisted into the preamble.
@@ -675,7 +679,7 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
             return False
 
         if (
-            self._instruction_may_raise(instr, guards_by_value, dom, hoist_target_id)
+            self._instruction_may_raise(instr, guards_by_value, dom, hoist_target_id, types)
             and not self._executes_where_read(
                 instr, block_id, hoist_target_id, dom, admitted_reads,
                 admitted_guards,
@@ -932,6 +936,7 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         guards_by_value: dict[int, list[int]],
         dom: dict[int, set[int]],
         hoist_target_id: int,
+        types: dict[int, TypeFact],
     ) -> bool:
         """
         Return True if an instruction can raise a runtime error.
@@ -939,10 +944,23 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         A guard raises on a type mismatch.  A call or apply can raise
         unconditionally: it can reach `error`, or recurse into a function that
         raises.  A builtin raises when the registry classifies it as raising.
-        A builtin also raises when an operand's type guard sits in a block that
-        does not dominate the hoist target, since the guard would then no longer
-        precede the reader and the unchecked opcode would interpret the operand
-        as the guarded type.
+        A builtin that reads an operand of a specific type also raises when that
+        type is not established at the hoist target: the operational opcodes do
+        not check their operands, so a wrong-typed value is reinterpreted rather
+        than reported.  The type is established there when the operand's
+        analysis fact is already that type, or when a guard for it sits in a
+        block that dominates the target.  A guard in a block that does not
+        dominate the target does not establish it, since hoisting would leave
+        the guard behind.
+
+        A branch refinement can prove an operand's type where the read sits —
+        `none?` on a `none | bytes` value proves bytes on its false edge — but
+        that refinement does not hold at a hoist target outside the branch.
+        This is why the analysis fact, not the fact at the read, decides the
+        typed-operand case: the read may move only if the type is established
+        where it is going.  Without this, a `bytes-length` proven bytes by a
+        branch test is hoisted out of the branch and reinterprets `#none`.
+
         The remaining hoistable instructions (constants, and the container and
         closure constructors) are total.
         """
@@ -953,6 +971,25 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
             return True
 
         if isinstance(instr, MenaiCFGBuiltinInstr):
+            sig = BUILTIN_TYPE_SIGNATURES.get(instr.op)
+            if sig is not None:
+                for position, expected in enumerate(sig[0]):
+                    if expected in (None, 'any') or position >= len(instr.args):
+                        continue
+
+                    operand_id = instr.args[position].id
+                    guarded_at_target = any(
+                        guard_block_id in dom[hoist_target_id]
+                        for guard_block_id in guards_by_value.get(operand_id, ())
+                    )
+                    if guarded_at_target:
+                        continue
+
+                    if types.get(operand_id, BOTTOM).kind == expected:
+                        continue
+
+                    return True
+
             if MenaiBuiltinRegistry.builtin_may_raise(instr.op):
                 return True
 

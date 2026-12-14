@@ -142,10 +142,11 @@ def _runtime_int(value: int) -> str:
     Return Menai source for an integer the compiler cannot decide at compile time.
 
     A literal argument lets the comparisons in an inlined function fold, which deletes
-    the arms behind them — including the raise these tests are about.  A dict read of
-    a literal key is not folded by any pass.
+    the arms behind them — including the raise these tests are about.  A struct field
+    read is not constant-folded when the struct is constructed locally, and its type
+    is not tracked, so the value stays opaque.
     """
-    return f'(dict-get (dict "k" {value}) "k")'
+    return f'(let ((k (integer->string (bytes-length (string->bytes "ab"))))) (dict-get (dict-with (dict) k {value}) k))'
 
 
 def _last_raise_index(code) -> int:

@@ -71,9 +71,17 @@ from menai.cfg.menai_cfg_interproc_type_analysis import (
     _parent_map,
 )
 from menai.cfg.menai_cfg_optimization_pass import collect_functions
-from menai.cfg.menai_cfg_type_fact import ANY, BOTTOM, TypeFact, join
+from menai.cfg.menai_cfg_type_fact import (
+    ANY,
+    BOTTOM,
+    ContainerFact,
+    TypeFact,
+    fact_for_value,
+    join,
+    make_union,
+)
 from menai.menai_compiler import MenaiCompiler
-from menai.menai_value import MenaiStructType, MenaiSymbol
+from menai.menai_value import MenaiDict, MenaiInteger, MenaiList, MenaiStructType, MenaiSymbol, MenaiVector
 
 
 def _build_cfg(source: str):
@@ -586,8 +594,81 @@ class TestTypeFactJoin:
     def test_same_kind_joins_to_that_kind(self):
         assert join(TypeFact(kind='integer'), TypeFact(kind='integer')) == TypeFact(kind='integer')
 
-    def test_different_kinds_join_to_any(self):
-        assert join(TypeFact(kind='integer'), TypeFact(kind='list')) == ANY
+    def test_different_kinds_join_to_a_union(self):
+        fact = join(TypeFact(kind='integer'), TypeFact(kind='list'))
+        assert fact.is_union()
+        assert {member.kind for member in fact.members} == {'integer', 'list'}
+
+    def test_a_union_deduplicates_members_of_the_same_kind(self):
+        fact = make_union([TypeFact(kind='integer'), TypeFact(kind='integer')])
+        assert fact == TypeFact(kind='integer')
+
+    def test_a_union_flattens_nested_unions(self):
+        inner = make_union([TypeFact(kind='integer'), TypeFact(kind='none')])
+        fact = make_union([inner, TypeFact(kind='string')])
+        assert fact.is_union()
+        assert {member.kind for member in fact.members} == {'integer', 'none', 'string'}
+
+    def test_a_union_beyond_the_arm_limit_is_any(self):
+        fact = make_union([
+            TypeFact(kind='integer'),
+            TypeFact(kind='float'),
+            TypeFact(kind='string'),
+            TypeFact(kind='boolean'),
+            TypeFact(kind='list'),
+        ])
+        assert fact == ANY
+
+    def test_same_kind_containers_join_their_element_facts(self):
+        left = TypeFact(kind='vector', container=ContainerFact(element=TypeFact(kind='integer')))
+        right = TypeFact(kind='vector', container=ContainerFact(element=TypeFact(kind='none')))
+        fact = join(left, right)
+        assert fact.kind == 'vector'
+        assert fact.element_fact().is_union()
+        assert {member.kind for member in fact.element_fact().members} == {'integer', 'none'}
+
+    def test_a_container_without_a_component_joins_to_no_component(self):
+        known = TypeFact(kind='vector', container=ContainerFact(element=TypeFact(kind='integer')))
+        unknown = TypeFact(kind='vector')
+        assert join(known, unknown).container is None
+
+    def test_a_true_edge_narrows_a_union(self):
+        fact = make_union([TypeFact(kind='integer'), TypeFact(kind='none')])
+        assert fact.with_kind('integer') == TypeFact(kind='integer')
+        assert fact.with_kind('none') == TypeFact(kind='none')
+
+    def test_a_false_edge_removes_the_tested_kind(self):
+        fact = make_union([TypeFact(kind='integer'), TypeFact(kind='none')])
+        assert fact.without_kind('none') == TypeFact(kind='integer')
+        assert fact.without_kind('integer') == TypeFact(kind='none')
+
+    def test_a_true_edge_narrows_any_to_the_tested_kind(self):
+        assert ANY.with_kind('integer') == TypeFact(kind='integer')
+
+    def test_a_true_edge_on_a_union_containing_any_is_tagless(self):
+        fact = make_union([ANY, TypeFact(kind='integer')])
+        assert fact.with_kind('string') == TypeFact(kind='string')
+
+    def test_a_false_edge_on_a_union_containing_any_stays_any(self):
+        fact = make_union([ANY, TypeFact(kind='integer')])
+        assert fact.without_kind('string') == ANY
+
+    def test_a_constant_vector_records_its_element_fact(self):
+        fact = fact_for_value(MenaiVector(elements=(MenaiInteger(1), MenaiInteger(2))))
+        assert fact.kind == 'vector'
+        assert fact.element_fact() == TypeFact(kind='integer')
+
+    def test_a_constant_dict_records_its_entries(self):
+        fact = fact_for_value(MenaiDict(((
+            MenaiSymbol('k'),
+            MenaiList(elements=(MenaiInteger(1),)),
+        ),)))
+        assert fact.kind == 'dict'
+        assert fact.entry_fact(MenaiSymbol('k')).kind == 'list'
+
+    def test_an_empty_constant_container_has_a_bottom_element_fact(self):
+        fact = fact_for_value(MenaiVector())
+        assert fact.element_fact() == BOTTOM
 
     def test_same_struct_type_joins_to_that_type(self):
         point = MenaiStructType('point', 1, ('x', 'y'))
@@ -787,9 +868,10 @@ def _runtime_int(value: int) -> str:
 
     A literal discriminator lets an inlined recursion unroll and the whole call fold
     to a constant, which removes the functions and the field reads under test.  A
-    dict read of a literal key is not folded by any pass.
+    struct field read is not constant-folded when the struct is constructed locally,
+    and its type is not tracked, so the value stays opaque.
     """
-    return f'(dict-get (dict "k" {value}) "k")'
+    return f'(let ((k (integer->string (bytes-length (string->bytes "ab"))))) (dict-get (dict-with (dict) k {value}) k))'
 
 
 AMBIGUOUS_INNER_PARAM_SRC = f"""

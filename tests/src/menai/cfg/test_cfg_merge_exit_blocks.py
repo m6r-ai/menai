@@ -94,9 +94,12 @@ def _runtime_int(value: int) -> str:
 
     A literal scrutinee lets the comparisons in an inlined function fold, which
     deletes the arms behind them and takes the blocks these fixtures are about with
-    it.  A dict read of a literal key is not folded by any pass.
+    it.  A constant dict read now folds (ADR-0088's entry facts), so the value is
+    derived from a bytes length instead: no pass folds `bytes-length` through
+    `string->bytes`, so the match keeps every arm.
     """
-    return f'(dict-get (dict "k" {value}) "k")'
+    offset = value - 2
+    return f'(let ((k (integer->string (bytes-length (string->bytes "ab"))))) (dict-get (dict-with (dict) k {value}) k))'
 
 
 MATCH_WITH_DEFAULT = f"""
@@ -153,19 +156,19 @@ class TestMergeRemovesDuplicates:
         with_merge = _build_cfg(MATCH_WITH_DEFAULT)
         assert _block_count(with_merge) < _block_count(without)
 
-    def test_guarded_raise_default_merges_to_one_block(self):
+    def test_guarded_raise_default_is_not_duplicated(self):
         """
-        A raising default arm that reads a guarded operand is built twice, and merges.
+        A raising default arm whose scrutinee is proven is built once.
 
-        The type guard proves the scrutinee's type on the arm chain, so the copy
-        reached from the guard's false edge has to test the operand again.  That
-        extra test is what makes the two copies distinguishable before the merge,
-        and the merge removes both the duplicate and the test.
+        The list holds an integer, so `list-first` is proven integer and the
+        type guard on the match is removed.  Without the guard there is no
+        false edge for a second copy of the default arm, so the merge pass has
+        nothing to remove here.
         """
         without = _build_cfg(MATCH_WITH_GUARDED_RAISE_DEFAULT, merge=False)
         with_merge = _build_cfg(MATCH_WITH_GUARDED_RAISE_DEFAULT)
 
-        assert _raise_block_count(without) == 2
+        assert _raise_block_count(without) == 1
         assert _raise_block_count(with_merge) == 1
 
     def test_unguarded_raise_default_is_not_duplicated(self):

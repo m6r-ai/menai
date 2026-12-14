@@ -86,6 +86,7 @@ into block.instrs lists and returns the same MenaiCFGFunction.
 """
 
 from menai.bytecode.menai_type_signatures import BUILTIN_TYPE_SIGNATURES, TYPE_PREDICATES
+from menai.cfg.menai_cfg_type_fact import ANY, BOTTOM, TypeFact, join
 from menai.cfg.menai_cfg import (
     MenaiCFGBlock,
     MenaiCFGBranchTerm,
@@ -105,6 +106,14 @@ from menai.cfg.menai_cfg_optimization_pass import (
     replace_block_instrs,
     replace_blocks,
 )
+
+# A fixed-point safety valve.  A branch refinement can narrow a fact on one
+# edge while a join widens it again, so a pathological CFG can cycle between
+# two maps.  If the iteration does not settle, fall back to the analysis facts,
+# which is conservative: every guard the refinement would have suppressed is
+# emitted.  A hang in the compiler is never acceptable; extra guards are.
+_MAX_TYPE_ITERATIONS = 100
+
 
 class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
     """
@@ -133,14 +142,12 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
 
         Returns the (possibly new) function and whether any guards were inserted.
         """
-        types: dict[int, str | None] = {
-            val_id: fact.kind for val_id, fact in context.facts_for(func).items()
-        }
+        types: dict[int, TypeFact] = dict(context.facts_for(func))
 
         func, delegated, hoisted = self._hoist_shared_guards(func, types)
 
         preds_by_block = predecessors_by_block(func)
-        outgoing_types, branch_true_types = self._compute_block_types(
+        outgoing_types, branch_true_types, branch_false_types = self._compute_block_types(
             func, types, preds_by_block, delegated,
         )
 
@@ -148,7 +155,7 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
         new_blocks: list[MenaiCFGBlock] = []
         for block in func.blocks:
             block_types = self._incoming_types(
-                func, block, preds_by_block, outgoing_types, branch_true_types, types,
+                func, block, preds_by_block, outgoing_types, branch_true_types, branch_false_types, types,
             )
             present = self._existing_guards(block) | delegated.get(block.id, set())
             new_instrs: list[MenaiCFGInstr] = []
@@ -176,7 +183,7 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
     def _hoist_shared_guards(
         self,
         func: MenaiCFGFunction,
-        types: dict[int, str | None],
+        types: dict[int, TypeFact],
     ) -> tuple[MenaiCFGFunction, dict[int, set[tuple[int, str]]], bool]:
         """
         Delegate repeated guards to the block that dominates all their uses.
@@ -244,7 +251,7 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
     def _guardable_uses(
         self,
         func: MenaiCFGFunction,
-        types: dict[int, str | None],
+        types: dict[int, TypeFact],
     ) -> dict[tuple[int, str], set[int]]:
         """
         Map each guardable (value id, expected type) pair to the blocks using it.
@@ -259,7 +266,8 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
                     continue
 
                 for arg, expected in self._required_operand_types(instr):
-                    if types.get(arg.id) == expected:
+                    fact = types.get(arg.id, BOTTOM)
+                    if fact.kind == expected:
                         continue
 
                     uses.setdefault((arg.id, expected), set()).add(block.id)
@@ -290,10 +298,14 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
     def _compute_block_types(
         self,
         func: MenaiCFGFunction,
-        types: dict[int, str | None],
+        types: dict[int, TypeFact],
         preds_by_block: dict[int, list[MenaiCFGBlock]],
         delegated: dict[int, set[tuple[int, str]]],
-    ) -> tuple[dict[int, dict[int, str | None]], dict[int, dict[int, str | None]]]:
+    ) -> tuple[
+        dict[int, dict[int, TypeFact]],
+        dict[int, dict[int, TypeFact]],
+        dict[int, dict[int, TypeFact]],
+    ]:
         """
         Compute each block's outgoing known types by iterating to a fixed
         point.
@@ -315,40 +327,57 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
         scratch instruction list so only the resulting types are kept.  The
         final types are used by _insert_guards to insert the guards.
 
-        Returns (outgoing_types, branch_true_types).
+        Returns (outgoing_types, branch_true_types, branch_false_types).
         """
-        outgoing_types: dict[int, dict[int, str | None]] = {
+        outgoing_types: dict[int, dict[int, TypeFact]] = {
             block.id: dict(types) for block in func.blocks
         }
-        branch_true_types: dict[int, dict[int, str | None]] = {}
+        branch_true_types: dict[int, dict[int, TypeFact]] = {}
+        branch_false_types: dict[int, dict[int, TypeFact]] = {}
 
-        while True:
-            new_outgoing: dict[int, dict[int, str | None]] = {}
-            new_branch_true: dict[int, dict[int, str | None]] = {}
+        for _ in range(_MAX_TYPE_ITERATIONS):
+            new_outgoing: dict[int, dict[int, TypeFact]] = {}
+            new_branch_true: dict[int, dict[int, TypeFact]] = {}
+            new_branch_false: dict[int, dict[int, TypeFact]] = {}
 
             for block in func.blocks:
                 block_types = self._incoming_types(
-                    func, block, preds_by_block, outgoing_types, branch_true_types, types,
+                    func, block, preds_by_block, outgoing_types, branch_true_types,
+                    branch_false_types, types,
                 )
                 self._apply_transfer(block, block_types, delegated)
                 new_outgoing[block.id] = block_types
-                self._refine_branch_types(block, block_types, new_branch_true)
+                self._refine_branch_types(
+                    block, block_types, new_branch_true, new_branch_false,
+                )
 
-            if new_outgoing == outgoing_types and new_branch_true == branch_true_types:
-                return outgoing_types, branch_true_types
+            if (
+                new_outgoing == outgoing_types
+                and new_branch_true == branch_true_types
+                and new_branch_false == branch_false_types
+            ):
+                return outgoing_types, branch_true_types, branch_false_types
 
             outgoing_types = new_outgoing
             branch_true_types = new_branch_true
+            branch_false_types = new_branch_false
+
+        # The refinement did not settle.  Fall back to the analysis facts and
+        # no branch refinements: every guard is emitted, which is conservative
+        # and keeps compilation terminating.
+        baseline = {block.id: dict(types) for block in func.blocks}
+        return baseline, {}, {}
 
     def _incoming_types(
         self,
         func: MenaiCFGFunction,
         block: MenaiCFGBlock,
         preds_by_block: dict[int, list[MenaiCFGBlock]],
-        outgoing_types: dict[int, dict[int, str | None]],
-        branch_true_types: dict[int, dict[int, str | None]],
-        types: dict[int, str | None],
-    ) -> dict[int, str | None]:
+        outgoing_types: dict[int, dict[int, TypeFact]],
+        branch_true_types: dict[int, dict[int, TypeFact]],
+        branch_false_types: dict[int, dict[int, TypeFact]],
+        types: dict[int, TypeFact],
+    ) -> dict[int, TypeFact]:
         """
         Compute the known types at the entry of a block from its
         predecessors' outgoing types.  See the module docstring for the
@@ -375,6 +404,13 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
             ):
                 return dict(branch_true_types[pred.id])
 
+            if (
+                pred.id in branch_false_types
+                and isinstance(term, MenaiCFGBranchTerm)
+                and block.id == term.false_block
+            ):
+                return dict(branch_false_types[pred.id])
+
             return dict(outgoing_types.get(pred.id, types))
 
         if len(preds) > 1:
@@ -385,7 +421,7 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
     def _apply_transfer(
         self,
         block: MenaiCFGBlock,
-        block_types: dict[int, str | None],
+        block_types: dict[int, TypeFact],
         delegated: dict[int, set[tuple[int, str]]],
     ) -> None:
         """
@@ -430,52 +466,38 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
     @staticmethod
     def _meet_outgoing_types(
         preds: list[MenaiCFGBlock],
-        outgoing_types: dict[int, dict[int, str | None]],
-        types: dict[int, str | None],
-    ) -> dict[int, str | None]:
+        outgoing_types: dict[int, dict[int, TypeFact]],
+        types: dict[int, TypeFact],
+    ) -> dict[int, TypeFact]:
         """
         Compute the incoming type knowledge at a join point (block with
-        multiple predecessors) by intersecting all predecessors' outgoing
-        types.
+        multiple predecessors) by joining all predecessors' outgoing facts.
 
-        A value is known to have type T at the join point only if every
-        predecessor's outgoing types agree on T.  If any predecessor has
-        a different type, or has no outgoing type for that value (meaning
-        the value is unknown on that path), the type is unknown at the
-        join point and the analysis fact is used instead.
-
-        The analysis fact is the pass's baseline knowledge: it is a
-        path-insensitive over-approximation, so it is sound to rely on it
-        wherever the predecessor agreement proves nothing.  A value absent
-        from every predecessor's outgoing types, or present but not agreed
-        on, therefore falls back to the analysis facts.
+        A value is known to have type T at the join point only if the joined
+        fact is exactly T.  A union, ANY, or a missing predecessor fact means
+        the value is not proven to have a single type there, so a guard is
+        inserted.  A value absent from a predecessor's outgoing map is read
+        from the analysis facts, which is the pass's baseline knowledge.
         """
-        result: dict[int, str | None] = {}
+        result: dict[int, TypeFact] = {}
 
         all_ids: set[int] = set()
         for pred in preds:
             all_ids.update(outgoing_types.get(pred.id, {}).keys())
 
         for val_id in all_ids:
-            agreed_type: str | None = None
+            fact: TypeFact | None = None
             for pred in preds:
-                pred_type = outgoing_types.get(pred.id, {}).get(val_id)
-                if pred_type is None:
-                    agreed_type = None
-                    break
+                pred_fact = outgoing_types.get(pred.id, {}).get(val_id)
+                if pred_fact is None:
+                    pred_fact = types.get(val_id, BOTTOM)
 
-                if agreed_type is None:
-                    agreed_type = pred_type
+                if pred_fact.is_bottom():
+                    pred_fact = ANY
 
-                elif agreed_type != pred_type:
-                    agreed_type = None
-                    break
+                fact = pred_fact if fact is None else join(fact, pred_fact)
 
-            # A None here means the predecessors did not agree, which is not
-            # the same as the value being untyped: fall back to the analysis
-            # fact so a value the analysis proved is not re-guarded merely
-            # because one predecessor's outgoing set did not mention it.
-            result[val_id] = agreed_type if agreed_type is not None else types.get(val_id)
+            result[val_id] = fact if fact is not None else types.get(val_id, BOTTOM)
 
         for val_id, fact_type in types.items():
             if val_id not in result:
@@ -516,7 +538,7 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
     def _guard_builtin_args(
         self,
         instr: MenaiCFGBuiltinInstr,
-        types: dict[int, str | None],
+        types: dict[int, TypeFact],
         new_instrs: list[MenaiCFGInstr],
         present: set[tuple[int, str]],
     ) -> None:
@@ -530,25 +552,25 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
         inserted again, which is what makes the pass idempotent.
         """
         for arg, expected in self._required_operand_types(instr):
-            known = types.get(arg.id)
-            if known == expected:
+            known = types.get(arg.id, BOTTOM)
+            if known.kind == expected:
                 continue
 
             if (arg.id, expected) in present:
-                types[arg.id] = expected
+                types[arg.id] = TypeFact(kind=expected)
                 continue
 
             new_instrs.append(MenaiCFGGuardInstr(
                 value=arg,
                 expected_type=expected,
             ))
-            types[arg.id] = expected
+            types[arg.id] = TypeFact(kind=expected)
             present.add((arg.id, expected))
 
     @staticmethod
     def _guard_branch(
         block: MenaiCFGBlock,
-        types: dict[int, str | None],
+        types: dict[int, TypeFact],
         new_instrs: list[MenaiCFGInstr],
         present: set[tuple[int, str]],
     ) -> None:
@@ -562,25 +584,25 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
         if not isinstance(term, MenaiCFGBranchTerm):
             return
 
-        cond_type = types.get(term.cond.id)
-        if cond_type == 'boolean':
+        cond_fact = types.get(term.cond.id, BOTTOM)
+        if cond_fact.kind == 'boolean':
             return
 
         if (term.cond.id, 'boolean') in present:
-            types[term.cond.id] = 'boolean'
+            types[term.cond.id] = TypeFact(kind='boolean')
             return
 
         new_instrs.append(MenaiCFGGuardInstr(
             value=term.cond,
             expected_type='boolean',
         ))
-        types[term.cond.id] = 'boolean'
+        types[term.cond.id] = TypeFact(kind='boolean')
         present.add((term.cond.id, 'boolean'))
 
     @staticmethod
     def _guard_switch(
         block: MenaiCFGBlock,
-        types: dict[int, str | None],
+        types: dict[int, TypeFact],
         new_instrs: list[MenaiCFGInstr],
         present: set[tuple[int, str]],
     ) -> None:
@@ -594,25 +616,25 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
         if not isinstance(term, MenaiCFGSwitchIntegerTerm):
             return
 
-        val_type = types.get(term.value.id)
-        if val_type == 'integer':
+        val_fact = types.get(term.value.id, BOTTOM)
+        if val_fact.kind == 'integer':
             return
 
         if (term.value.id, 'integer') in present:
-            types[term.value.id] = 'integer'
+            types[term.value.id] = TypeFact(kind='integer')
             return
 
         new_instrs.append(MenaiCFGGuardInstr(
             value=term.value,
             expected_type='integer',
         ))
-        types[term.value.id] = 'integer'
+        types[term.value.id] = TypeFact(kind='integer')
         present.add((term.value.id, 'integer'))
 
     @staticmethod
     def _guard_switch_enum(
         block: MenaiCFGBlock,
-        types: dict[int, str | None],
+        types: dict[int, TypeFact],
         new_instrs: list[MenaiCFGInstr],
         present: set[tuple[int, str]],
     ) -> None:
@@ -626,36 +648,36 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
         if not isinstance(term, MenaiCFGSwitchEnumTerm):
             return
 
-        val_type = types.get(term.value.id)
-        if val_type == 'enum':
+        val_fact = types.get(term.value.id, BOTTOM)
+        if val_fact.kind == 'enum':
             return
 
         if (term.value.id, 'enum') in present:
-            types[term.value.id] = 'enum'
+            types[term.value.id] = TypeFact(kind='enum')
             return
 
         new_instrs.append(MenaiCFGGuardInstr(
             value=term.value,
             expected_type='enum',
         ))
-        types[term.value.id] = 'enum'
+        types[term.value.id] = TypeFact(kind='enum')
         present.add((term.value.id, 'enum'))
 
     def _refine_branch_types(
         self,
         block: MenaiCFGBlock,
-        types: dict[int, str | None],
-        branch_true_types: dict[int, dict[int, str | None]],
+        types: dict[int, TypeFact],
+        branch_true_types: dict[int, dict[int, TypeFact]],
+        branch_false_types: dict[int, dict[int, TypeFact]],
     ) -> None:
         """
         If the block's terminator is a branch whose condition is the result
-        of a type-predicate builtin, record the refined type for the true
-        edge in branch_true_types.
+        of a type-predicate builtin, record the refined fact for both edges.
 
-        The true-edge successor inherits the predicate's argument type.
-        The false edge does not refine the argument's type (the predicate
-        returning #f only tells us the value is *not* that type, which is
-        not useful for guard suppression).
+        The true-edge successor inherits the predicate's argument type.  The
+        false edge removes it.  Both are sound because the branch condition
+        executes: on the true path the test proved the type, and on the false
+        path it disproved it, which narrows a union such as `none | integer`.
         """
         term = block.terminator
         if not isinstance(term, MenaiCFGBranchTerm):
@@ -666,9 +688,13 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
             return
 
         val_id, refined_type = refinement
+        fact = types.get(val_id, BOTTOM)
         true_types = dict(types)
-        true_types[val_id] = refined_type
+        true_types[val_id] = fact.with_kind(refined_type)
         branch_true_types[block.id] = true_types
+        false_types = dict(types)
+        false_types[val_id] = fact.without_kind(refined_type)
+        branch_false_types[block.id] = false_types
 
     @staticmethod
     def _branch_type_refinement(

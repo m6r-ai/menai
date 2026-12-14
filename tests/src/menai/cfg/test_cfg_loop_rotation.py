@@ -906,7 +906,10 @@ class TestFirstIterationPeelOfInvariantReads:
                             row
                             (integer+ c 1)
                             (if (integer=? v 0) acc (list-prepend acc v))))))))
-      (scan (vector (vector 1 2 3)) 0 0 (list)))
+      (scan
+        (vector
+          (dict-with (dict) (string->integer "120") (vector 1 2 3)))
+        0 0 (list)))
     """
 
     def test_invariant_read_peeled_before_the_back_edge(self):

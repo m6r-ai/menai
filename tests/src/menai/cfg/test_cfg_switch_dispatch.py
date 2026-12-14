@@ -57,7 +57,7 @@ def _runtime_int(value: int) -> str:
     so the type analysis still knows the scrutinee is an integer and can tabulate the
     chain.
     """
-    return f'(integer+ (dict-get (dict "k" {value}) "k") 0)'
+    return f'(integer+ (let ((k (integer->string (bytes-length (string->bytes "ab"))))) (dict-get (dict-with (dict) k {value}) k)) 0)'
 
 
 CHAIN_SRC = f"""

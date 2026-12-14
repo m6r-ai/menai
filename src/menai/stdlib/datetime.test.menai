@@ -1228,6 +1228,35 @@
        (lambda ()
          (assert-equal (datetime-with noon (dict "nanosecond" 500)) (datetime 2026 12 12 9 25 33 500))))
 
+      ; Error paths that a type guard would otherwise short-circuit.
+      (test-make-duration-rejects-non-integer-seconds
+       (lambda ()
+         (make-duration 1.0 0)))
+
+      (test-make-duration-rejects-non-integer-nanoseconds
+       (lambda ()
+         (make-duration 0 1.0)))
+
+      (test-days-in-year-rejects-non-integer
+       (lambda ()
+         (days-in-year 2024.0)))
+
+      (test-date-add-months-rejects-non-integer-count
+       (lambda ()
+         (date-add-months (date 2026 1 1) 1.0)))
+
+      (test-date-add-years-rejects-non-integer-count
+       (lambda ()
+         (date-add-years (date 2026 1 1) 1.0)))
+
+      (test-zoned-subtract-rejects-non-duration
+       (lambda ()
+         (zoned-subtract (zoned 2026 1 1 0 0 0 0 0) 1)))
+
+      (test-date-with-rejects-non-dict-changes
+       (lambda ()
+         (date-with (date 2026 1 1) 1)))
+
       (tests
        (list
          (list
@@ -1552,8 +1581,27 @@
              (expect-fail "datetime-from-string requires a string"
                           test-datetime-from-string-rejects-type
                           "requires a string")
-             (expect-fail "zoned-from-string requires a string"
-                          test-zoned-from-string-rejects-type
-                          "requires a string"))))))
+             (expect-fail "zoned-from-string requires a string" test-zoned-from-string-rejects-type "requires a string")
+             (expect-fail "make-duration rejects a non-integer seconds field"
+                          test-make-duration-rejects-non-integer-seconds
+                          "seconds must be an integer")
+             (expect-fail "make-duration rejects a non-integer nanoseconds field"
+                          test-make-duration-rejects-non-integer-nanoseconds
+                          "nanoseconds must be an integer")
+             (expect-fail "days-in-year rejects a non-integer year"
+                          test-days-in-year-rejects-non-integer
+                          "requires an integer")
+             (expect-fail "date-add-months rejects a non-integer month count"
+                          test-date-add-months-rejects-non-integer-count
+                          "integer month count")
+             (expect-fail "date-add-years rejects a non-integer year count"
+                          test-date-add-years-rejects-non-integer-count
+                          "integer year count")
+             (expect-fail "zoned-subtract rejects a non-duration"
+                          test-zoned-subtract-rejects-non-duration
+                          "requires a duration")
+             (expect-fail "date-with rejects a non-dict changes argument"
+                          test-date-with-rejects-non-dict-changes
+                          "requires a dict of fields"))))))
 
   (export tests))

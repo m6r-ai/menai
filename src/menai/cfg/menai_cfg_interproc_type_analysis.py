@@ -138,20 +138,106 @@ from menai.cfg.menai_cfg_optimization_pass import (
     MenaiCFGWholeProgramPass,
     collect_functions,
 )
-from menai.cfg.menai_cfg_type_fact import ANY, TypeFact, BOTTOM, fact_for_value, join
+from menai.cfg.menai_cfg_type_fact import (
+    ANY,
+    BOTTOM,
+    ContainerFact,
+    TypeFact,
+    fact_for_value,
+    fact_key,
+    join,
+    join_container,
+    limit_fact_depth,
+)
 from menai.cfg.menai_cfg_struct_field_fact import (
     ANY_FIELDS,
     StructFieldFacts,
     join_fields,
 )
 from menai.bytecode.menai_type_signatures import BUILTIN_TYPE_SIGNATURES
-from menai.menai_value import MenaiBoolean, MenaiEnumType, MenaiStructType, MenaiSymbol, MenaiValue
+from menai.menai_value import (
+    MenaiBoolean,
+    MenaiEnumType,
+    MenaiInteger,
+    MenaiStructType,
+    MenaiSymbol,
+    MenaiValue,
+)
 
 # Builtins whose result is a struct of the same type as their first argument.
 _STRUCT_PRESERVING_OPS = {'struct-with'}
 
+# A safety valve for a fact that keeps growing instead of settling.  The
+# worklist normally converges; a recursive container that contains itself can
+# still add a level per visit faster than the depth bound can trim it.  On
+# exhaustion every function is saturated to ANY, which is conservative: the
+# analysis reports nothing as proven and guard insertion emits every check.
+_MAX_ANALYSIS_STEPS = 500
+
 # Builtins that read or write a struct field by symbol name.
 _FIELD_BY_SYMBOL_OPS = {'struct-get', 'struct-with'}
+
+# Builtins whose result is an element of their first argument.  The result fact
+# is that container's element fact, not the signature's result kind.
+_ELEMENT_READ_OPS = {
+    'list-first', 'list-last', 'list-nth', 'vector-nth',
+}
+
+# Builtins that preserve their first argument's element fact.
+_ELEMENT_PRESERVING_OPS = {
+    'list-rest', 'list-slice', 'list-without', 'list-reverse', 'list->vector',
+    'list->set', 'vector->list', 'vector-slice', 'set->list', 'sort-list',
+    'sort-vector', 'dict-values',
+}
+
+# Builtins whose result is a container with a known element kind.
+_ELEMENT_KIND_OPS = {
+    'range': 'integer',
+    'string->list': 'string',
+    'bytes->list': 'integer',
+}
+
+# Builtins that join one value into a container's element fact.
+_ELEMENT_ADD_OPS = {
+    'list-prepend', 'list-append', 'vector-with', 'set-with',
+}
+
+# Builtins whose result is a container, and the kind of container it is.  The
+# result fact carries the container component the transfer computes.
+_CONTAINER_RESULT_KIND = {
+    'list': 'list',
+    'vector': 'vector',
+    'set': 'set',
+    'dict': 'dict',
+    'list-prepend': 'list',
+    'list-append': 'list',
+    'list-rest': 'list',
+    'list-slice': 'list',
+    'list-without': 'list',
+    'list-reverse': 'list',
+    'list-concat': 'list',
+    'sort-list': 'list',
+    'list->vector': 'vector',
+    'vector->list': 'list',
+    'vector-slice': 'vector',
+    'vector-with': 'vector',
+    'vector-concat': 'vector',
+    'vector-fill': 'vector',
+    'sort-vector': 'vector',
+    'set-with': 'set',
+    'set->list': 'list',
+    'list->set': 'set',
+    'set-union': 'set',
+    'set-intersection': 'set',
+    'set-difference': 'set',
+    'dict-with': 'dict',
+    'dict-without': 'dict',
+    'dict-merge': 'dict',
+    'dict-values': 'list',
+    'range': 'list',
+    'string->list': 'list',
+    'bytes->list': 'list',
+}
 
 # Builtins through which a function can enter or leave a container.  Maps the
 # builtin name to the argument positions whose contents may reach the result:
@@ -304,6 +390,7 @@ class _FunctionInfo:
         self.param_callee_unknown: list[bool] = [False] * func.param_count()
         self.return_fact: TypeFact = BOTTOM
         self.value_facts: dict[int, TypeFact] = {}
+        self.const_facts: dict[int, TypeFact] = {}
         self.field_facts: dict[int, StructFieldFacts] = {}
         self.external_param_fields: list[StructFieldFacts | None] = [
             None
@@ -616,10 +703,10 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
             external = info.external_param_facts[index]
             internal = info.internal_param_facts[index]
             if info.external_param_present[index]:
-                result.append(join(external, internal))
+                result.append(limit_fact_depth(join(external, internal)))
 
             elif grounded:
-                result.append(internal)
+                result.append(limit_fact_depth(internal))
 
             else:
                 result.append(BOTTOM)
@@ -1151,7 +1238,13 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
 
         worklist = deque(id(info.func) for info in infos)
         queued = set(worklist)
+        steps = 0
         while worklist:
+            steps += 1
+            if steps > _MAX_ANALYSIS_STEPS:
+                self._saturate_all(infos)
+                return
+
             func_id = worklist.popleft()
             queued.discard(func_id)
             info = info_of[func_id]
@@ -1175,6 +1268,25 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
                     if child_id not in queued:
                         worklist.append(child_id)
                         queued.add(child_id)
+
+    @staticmethod
+    def _saturate_all(infos: list['_FunctionInfo']) -> None:
+        """
+        Replace every function's facts with ANY.
+
+        Used when the worklist does not settle.  ANY is the top of the
+        lattice, so guard insertion emits a check at every typed use and no
+        consumer can rely on a fact that the analysis did not finish proving.
+        """
+        for info in infos:
+            info.param_facts = [ANY] * info.func.param_count()
+            info.return_fact = ANY
+            info.value_facts = {
+                value_id: ANY for value_id in _value_defs(info.func)
+            }
+            info.field_facts = {}
+            info.param_fields = [ANY_FIELDS] * info.func.param_count()
+            info.return_fields = ANY_FIELDS
 
     def _dependency_edges(
         self,
@@ -1256,6 +1368,8 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
 
             elif isinstance(term, MenaiCFGSelfLoopTerm):
                 result = join(result, info.return_fact)
+
+        result = limit_fact_depth(result)
 
         if result != info.return_fact:
             info.return_fact = result
@@ -1755,7 +1869,10 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
                     if not isinstance(instr, _VALUE_INSTR_TYPES):
                         continue
 
-                    new_fact = self._instr_fact(instr, block_facts, param_facts, info, info_of)
+                    new_fact = self._instr_fact(
+                        instr, block_facts, param_facts, info, info_of, value_defs,
+                    )
+                    new_fact = limit_fact_depth(new_fact)
                     block_facts[instr.result.id] = new_fact
                     if facts.get(instr.result.id) != new_fact:
                         facts[instr.result.id] = new_fact
@@ -1968,10 +2085,16 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
         param_facts: list[TypeFact],
         info: _FunctionInfo,
         info_of: dict[int, _FunctionInfo],
+        value_defs: dict[int, object],
     ) -> TypeFact:
         """Determine the result fact of a single instruction."""
         if isinstance(instr, MenaiCFGConstInstr):
-            return fact_for_value(instr.value)
+            cached = info.const_facts.get(instr.result.id)
+            if cached is None:
+                cached = limit_fact_depth(fact_for_value(instr.value))
+                info.const_facts[instr.result.id] = cached
+
+            return cached
 
         if isinstance(instr, MenaiCFGMakeStructInstr):
             return TypeFact(kind='struct', struct_type=instr.struct_type)
@@ -1990,23 +2113,42 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
             return ANY
 
         if isinstance(instr, MenaiCFGMakeListInstr):
-            return TypeFact(kind='list')
+            return TypeFact(kind='list', container=ContainerFact(
+                element=self._element_join(instr.args, facts),
+            ))
 
         if isinstance(instr, MenaiCFGMakeVectorInstr):
-            return TypeFact(kind='vector')
+            return TypeFact(kind='vector', container=ContainerFact(
+                element=self._element_join(instr.args, facts),
+            ))
 
         if isinstance(instr, MenaiCFGMakeSetInstr):
-            return TypeFact(kind='set')
+            return TypeFact(kind='set', container=ContainerFact(
+                element=self._element_join(instr.args, facts),
+            ))
 
         if isinstance(instr, MenaiCFGMakeDictInstr):
-            return TypeFact(kind='dict')
+            return TypeFact(kind='dict', container=self._dict_container(
+                instr.pairs, facts, value_defs,
+            ))
 
         if isinstance(instr, MenaiCFGPhiInstr):
             return self._phi_fact(instr, facts)
 
         if isinstance(instr, MenaiCFGParamInstr):
             if instr.index < len(param_facts):
-                return param_facts[instr.index]
+                fact = param_facts[instr.index]
+                if (
+                    info.func.is_variadic
+                    and instr.index == info.func.param_count() - 1
+                    and fact.container is not None
+                ):
+                    # A rest parameter's element fact is not propagated
+                    # reliably across every call site, so it is treated as
+                    # unknown.  A read out of it keeps its guard.
+                    return TypeFact(kind=fact.kind)
+
+                return fact
 
             return BOTTOM
 
@@ -2034,7 +2176,7 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
             return self._apply_result_fact(instr.func, info, info_of)
 
         if isinstance(instr, MenaiCFGBuiltinInstr):
-            return self._builtin_fact(instr, facts)
+            return self._builtin_fact(instr, facts, value_defs)
 
         return BOTTOM
 
@@ -2312,17 +2454,83 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
         return result
 
     @staticmethod
-    def _builtin_fact(instr: MenaiCFGBuiltinInstr, facts: dict[int, TypeFact]) -> TypeFact:
+    def _element_join(args: tuple[MenaiCFGValue, ...], facts: dict[int, TypeFact]) -> TypeFact:
+        """Join the facts of a container constructor's operand values."""
+        element = BOTTOM
+        for arg in args:
+            element = join(element, facts.get(arg.id, BOTTOM))
+
+        return element
+
+    @staticmethod
+    def _constant_value(value: MenaiCFGValue, value_defs: dict[int, object]) -> MenaiValue | None:
+        """Return the constant a value is defined by, or None when it is not a constant."""
+        definition = value_defs.get(value.id)
+        if isinstance(definition, MenaiCFGConstInstr):
+            return definition.value
+
+        return None
+
+    def _dict_container(
+        self,
+        pairs: tuple[tuple[MenaiCFGValue, MenaiCFGValue], ...],
+        facts: dict[int, TypeFact],
+        value_defs: dict[int, object],
+    ) -> ContainerFact:
+        """Return the container component of a dict constructor."""
+        element = BOTTOM
+        entries: dict[str, tuple[MenaiValue, TypeFact]] = {}
+        complete = True
+        for key_value, item_value in pairs:
+            item_fact = facts.get(item_value.id, BOTTOM)
+            element = join(element, item_fact)
+            key = self._constant_value(key_value, value_defs)
+            if key is None:
+                complete = False
+                continue
+
+            entries[repr(key)] = (key, item_fact)
+
+        return ContainerFact(
+            element=element,
+            entries=tuple(sorted(entries.values(), key=lambda item: repr(item[0]))),
+            complete=complete,
+        )
+
+    def _builtin_fact(
+        self,
+        instr: MenaiCFGBuiltinInstr,
+        facts: dict[int, TypeFact],
+        value_defs: dict[int, object],
+    ) -> TypeFact:
         """
-        Determine a builtin's result fact from its type signature.
+        Determine a builtin's result fact from its type signature and transfers.
 
         For struct-preserving operations the result carries the receiver's
-        struct type, which the signature alone cannot express.
+        struct type, which the signature alone cannot express.  A container
+        read returns the receiver's element or entry fact, and a constructor or
+        update records what it stores, so a value read out of a container is
+        typed where the container's contents are known.
         """
+        if instr.op in _ELEMENT_READ_OPS and instr.args:
+            receiver = facts.get(instr.args[0].id, BOTTOM)
+            if instr.op == 'dict-get':
+                return self._dict_get_fact(instr, receiver, facts, value_defs)
+
+            return receiver.element_fact()
+
+        if instr.op == 'dict-get' and len(instr.args) >= 3:
+            receiver = facts.get(instr.args[0].id, BOTTOM)
+            return self._dict_get_fact(instr, receiver, facts, value_defs)
+
         if instr.op in _STRUCT_PRESERVING_OPS and instr.args:
             receiver = facts.get(instr.args[0].id, BOTTOM)
             if receiver.kind == 'struct':
                 return receiver
+
+        result_kind = _CONTAINER_RESULT_KIND.get(instr.op)
+        if result_kind is not None:
+            return self._container_result_fact(instr, result_kind, facts, value_defs)
 
         sig = BUILTIN_TYPE_SIGNATURES.get(instr.op)
         if sig is not None and sig[1] is not None:
@@ -2332,6 +2540,147 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
         # list-first return a value whose type depends on the input), so the
         # result could be anything: ANY, not BOTTOM.
         return ANY
+
+    def _dict_get_fact(
+        self,
+        instr: MenaiCFGBuiltinInstr,
+        receiver: TypeFact,
+        facts: dict[int, TypeFact],
+        value_defs: dict[int, object],
+    ) -> TypeFact:
+        """Return a dict-get result: the entry or element fact joined with the default."""
+        default = facts.get(instr.args[2].id, BOTTOM) if len(instr.args) >= 3 else BOTTOM
+        key = self._constant_value(instr.args[1], value_defs)
+        if key is not None:
+            exact = receiver.exact_entry_fact(key, default)
+            if exact is not None:
+                return exact
+
+        entry = receiver.element_fact() if key is None else receiver.entry_fact(key)
+        return join(default, entry)
+
+    def _container_result_fact(
+        self,
+        instr: MenaiCFGBuiltinInstr,
+        result_kind: str,
+        facts: dict[int, TypeFact],
+        value_defs: dict[int, object],
+    ) -> TypeFact:
+        """Return the result fact of a container constructor, update or conversion."""
+        op = instr.op
+        args = instr.args
+
+        if op in {'list', 'vector', 'set'}:
+            return TypeFact(kind=result_kind, container=ContainerFact(
+                element=self._element_join(args, facts),
+            ))
+
+        if op == 'dict':
+            pairs = tuple(zip(args[0::2], args[1::2]))
+            return TypeFact(kind='dict', container=self._dict_container(pairs, facts, value_defs))
+
+        if op == 'vector-fill' and len(args) >= 2:
+            count = self._constant_value(args[0], value_defs)
+            empty = isinstance(count, MenaiInteger) and count.value == 0
+            element = BOTTOM if empty else facts.get(args[1].id, BOTTOM)
+            return TypeFact(kind='vector', container=ContainerFact(element=element))
+
+        receiver = facts.get(args[0].id, BOTTOM) if args else BOTTOM
+        if op in _ELEMENT_PRESERVING_OPS:
+            return TypeFact(kind=result_kind, container=receiver.container)
+
+        if op in _ELEMENT_ADD_OPS:
+            value = facts.get(args[-1].id, BOTTOM)
+            element = join(receiver.element_fact(), value)
+            return TypeFact(kind=result_kind, container=ContainerFact(element=element))
+
+        if op in {'list-concat', 'vector-concat'} and len(args) >= 2:
+            other = facts.get(args[1].id, BOTTOM)
+            element = join(receiver.element_fact(), other.element_fact())
+            return TypeFact(kind=result_kind, container=ContainerFact(element=element))
+
+        if op in {'set-union', 'set-intersection', 'set-difference'} and len(args) >= 2:
+            other = facts.get(args[1].id, BOTTOM)
+            element = join(receiver.element_fact(), other.element_fact())
+            return TypeFact(kind='set', container=ContainerFact(element=element))
+
+        if op == 'dict-with' and len(args) >= 3:
+            return self._dict_with_fact(receiver, args, facts, value_defs)
+
+        if op == 'dict-without' and len(args) >= 2:
+            return self._dict_without_fact(receiver, args, value_defs)
+
+        if op == 'dict-merge' and len(args) >= 2:
+            other = facts.get(args[1].id, BOTTOM)
+            if other.is_bottom():
+                return BOTTOM
+
+            return TypeFact(kind='dict', container=join_container(receiver.container, other.container))
+
+        if op in _ELEMENT_KIND_OPS:
+            return TypeFact(kind=result_kind, container=ContainerFact(
+                element=TypeFact(kind=_ELEMENT_KIND_OPS[op]),
+            ))
+
+        return TypeFact(kind=result_kind)
+
+    def _dict_with_fact(
+        self,
+        receiver: TypeFact,
+        args: tuple[MenaiCFGValue, ...],
+        facts: dict[int, TypeFact],
+        value_defs: dict[int, object],
+    ) -> TypeFact:
+        """Return the fact of a dict-with result, recording the stored value."""
+        value = facts.get(args[2].id, BOTTOM)
+        container = receiver.container
+        if container is None:
+            return TypeFact(kind='dict', container=ContainerFact(element=ANY))
+
+        key = self._constant_value(args[1], value_defs)
+        if key is not None:
+            merged = {repr(entry_key): (entry_key, entry_value)
+                      for entry_key, entry_value in container.entries}
+            merged[repr(key)] = (key, value)
+            entries = tuple(sorted(merged.values(), key=lambda item: repr(item[0])))
+
+        else:
+            entries = tuple((entry_key, join(entry_value, value))
+                            for entry_key, entry_value in container.entries)
+
+        return TypeFact(kind='dict', container=ContainerFact(
+            element=join(container.element, value),
+            entries=entries,
+            complete=container.complete if key is not None else False,
+        ))
+
+    def _dict_without_fact(
+        self,
+        receiver: TypeFact,
+        args: tuple[MenaiCFGValue, ...],
+        value_defs: dict[int, object],
+    ) -> TypeFact:
+        """Return the fact of a dict-without result."""
+        container = receiver.container
+        if container is None:
+            return TypeFact(kind='dict')
+
+        key = self._constant_value(args[1], value_defs)
+        if key is None:
+            return TypeFact(kind='dict', container=ContainerFact(
+                element=container.element,
+                entries=container.entries,
+                complete=False,
+            ))
+
+        entries = tuple((entry_key, entry_value)
+                        for entry_key, entry_value in container.entries
+                        if entry_key != key)
+        return TypeFact(kind='dict', container=ContainerFact(
+            element=container.element,
+            entries=entries,
+            complete=container.complete,
+        ))
 
     def _rewrite_field_access(
         self,
@@ -2847,15 +3196,14 @@ def _all_callee_ids(info: _FunctionInfo) -> set[int]:
     return result
 
 
-def _fact_key(fact: TypeFact) -> tuple[str, MenaiStructType | None, MenaiEnumType | None]:
+def _fact_key(fact: TypeFact) -> tuple:
     """
     Return a hashable key for a TypeFact.
 
-    TypeFact is a mutable dataclass and so is unhashable; its kind together with
-    the type identity it carries for the struct and enum kinds identifies it
-    exactly, and every component is hashable.
+    The key includes the union members and the container component, so a cache
+    that holds a result derived from a fact notices every change in it.
     """
-    return (fact.kind, fact.struct_type, fact.enum_type)
+    return fact_key(fact)
 
 
 def _referenced_value_ids(func: MenaiCFGFunction) -> set[int]:
