@@ -499,8 +499,13 @@ def join(a: TypeFact, b: TypeFact, depth: int = 0) -> TypeFact:
 
     Returns the most precise fact implied by both inputs.  See the module
     docstring for the join rules.
+
+    Equal operands return that operand: a join is idempotent, and comparing is
+    cheaper than rebuilding.  A fold over a homogeneous collection joins the
+    same fact with itself once per element, so this is the common case, not an
+    optimisation for an unlikely one.
     """
-    if a is b:
+    if a is b or (a == b):
         return a
 
     if depth >= _MAX_FACT_DEPTH:

@@ -452,8 +452,13 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
         context: MenaiCFGContext,
     ) -> tuple[MenaiCFGFunction, bool]:
         """Run the interprocedural analysis and rewrite struct field access."""
+        if self._context is not context:
+            # A new context means a new module, so the constants described for the
+            # previous one can go.  Within a module the cache survives the pass
+            # being re-run to its own fixed point, which is what pays for it.
+            self._constant_facts = {}
+
         self._context = context
-        self._constant_facts = {}
         functions = collect_functions(root)
         parent_of = _parent_map(root)
         info_of: dict[int, _FunctionInfo] = {}

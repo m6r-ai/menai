@@ -646,6 +646,21 @@ class TestTypeFactJoin:
         fact = make_union([TypeFact(kind='integer'), TypeFact(kind='integer')])
         assert fact == TypeFact(kind='integer')
 
+    def test_a_join_of_equal_facts_returns_that_fact(self):
+        """
+        Joining equal facts yields them unchanged, container component included.
+
+        A join is idempotent, and the operands are equal but not identical: the
+        one that comes back must not have been rebuilt, because rebuilding a
+        container at the nesting bound would have replaced a described element
+        with ANY.
+        """
+        left = _nested(3, TypeFact(kind='integer'))
+        right = _nested(3, TypeFact(kind='integer'))
+        assert left is not right
+        assert join(left, right) is left
+        assert join(TypeFact(kind='integer'), TypeFact(kind='integer')) == TypeFact(kind='integer')
+
     def test_a_union_flattens_nested_unions(self):
         inner = make_union([TypeFact(kind='integer'), TypeFact(kind='none')])
         fact = make_union([inner, TypeFact(kind='string')])
