@@ -24,8 +24,26 @@ itself, so its outgoing types are not yet known when the header is processed.
 A single pass would then treat the back-edge as carrying no type and fall
 back to the analysis facts, re-inserting a guard for a value that is in fact
 typed on every path into the header.  The transfer is monotone (a guard
-establishes its expected type regardless of the incoming type), so iterating
-converges.
+establishes its expected type regardless of the incoming type) and the maps
+stored for the blocks only ever move up the lattice, so iterating converges,
+and it converges to the same answer whichever order the blocks are visited in.
+
+Two things make that monotonicity hold, and both are load-bearing:
+
+  - **A narrowing is never stored.**  The transfer narrows a value's fact to
+    the type a guard asserts, and a type-predicate edge narrows the predicate's
+    argument.  Neither narrowed fact is written to the block's outgoing map:
+    the next visit recomputes that map from the predecessors, which do not
+    carry the narrowing, so a stored narrowing would move the fact back down.
+    Each is carried as a *refinement constraint* instead and applied to the
+    predecessor's live fact when the successor is visited.
+  - **A constraint is inherited only under dominance.**  A constraint is
+    `(origin block, value, kind, keep)`.  A block inherits the constraints of a
+    predecessor and the one its own edge carries, for a join it keeps only
+    those every predecessor agrees on, and it drops any constraint whose origin
+    does not dominate it.  A loop header inherits through its back edge, so a
+    test inside the loop body — which does not hold on the first iteration —
+    must not reach it.
 
 For each block, the incoming type knowledge is determined by its predecessors:
 
@@ -114,6 +132,12 @@ from menai.cfg.menai_cfg_optimization_pass import (
 # emitted.  A hang in the compiler is never acceptable; extra guards are.
 _MAX_TYPE_ITERATIONS = 100
 
+# A block inherits the branch refinements of every type-predicate edge it is
+# reachable through, so a deeply nested set of tests accumulates one constraint
+# per level.  Beyond this many, a block inherits none: a refinement is an
+# optimisation, and dropping them emits the guards the analysis would have
+# emitted anyway.  The bound keeps the fixed point's state finite.
+_MAX_EDGE_REFINEMENTS = 16
 
 class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
     """
@@ -147,15 +171,16 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
         func, delegated, hoisted = self._hoist_shared_guards(func, types)
 
         preds_by_block = predecessors_by_block(func)
-        outgoing_types, branch_true_types, branch_false_types = self._compute_block_types(
-            func, types, preds_by_block, delegated,
+        dom = compute_dominators(func)
+        outgoing_types, refinements = self._compute_block_types(
+            func, types, preds_by_block, delegated, dom,
         )
 
         changed = hoisted
         new_blocks: list[MenaiCFGBlock] = []
         for block in func.blocks:
             block_types = self._incoming_types(
-                func, block, preds_by_block, outgoing_types, branch_true_types, branch_false_types, types,
+                func, block, dom, preds_by_block, outgoing_types, refinements, types,
             )
             present = self._existing_guards(block) | delegated.get(block.id, set())
             new_instrs: list[MenaiCFGInstr] = []
@@ -301,10 +326,10 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
         types: dict[int, TypeFact],
         preds_by_block: dict[int, list[MenaiCFGBlock]],
         delegated: dict[int, set[tuple[int, str]]],
+        dom: dict[int, set[int]],
     ) -> tuple[
         dict[int, dict[int, TypeFact]],
-        dict[int, dict[int, TypeFact]],
-        dict[int, dict[int, TypeFact]],
+        dict[int, frozenset[tuple[int, int, str, bool]]],
     ]:
         """
         Compute each block's outgoing known types by iterating to a fixed
@@ -327,61 +352,120 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
         scratch instruction list so only the resulting types are kept.  The
         final types are used by _insert_guards to insert the guards.
 
-        Returns (outgoing_types, branch_true_types, branch_false_types).
+        A branch's refinement is carried as a *constraint* — (value, kind, keep)
+        — rather than as a narrowed map.  A narrowed map is a snapshot: it goes
+        stale as the predecessor's own fact grows, and storing one moves a fact
+        down the lattice on the predecessor's next visit, so the fixed point
+        reached depends on the order blocks are visited in.  A constraint is
+        applied to the predecessor's live fact instead, which is monotone in
+        both the fact and the constraint set, and the set a block inherits only
+        ever grows.  The iteration is therefore order-independent.
+
+        Returns (outgoing_types, refinements).
         """
         outgoing_types: dict[int, dict[int, TypeFact]] = {
             block.id: dict(types) for block in func.blocks
         }
-        branch_true_types: dict[int, dict[int, TypeFact]] = {}
-        branch_false_types: dict[int, dict[int, TypeFact]] = {}
+        entry_refinements: dict[int, frozenset[tuple[int, int, str, bool]]] = {}
+        established_refinements: dict[int, frozenset[tuple[int, int, str, bool]]] = {}
 
         for _ in range(_MAX_TYPE_ITERATIONS):
-            new_outgoing: dict[int, dict[int, TypeFact]] = {}
-            new_branch_true: dict[int, dict[int, TypeFact]] = {}
-            new_branch_false: dict[int, dict[int, TypeFact]] = {}
-
+            changed = False
             for block in func.blocks:
-                block_types = self._incoming_types(
-                    func, block, preds_by_block, outgoing_types, branch_true_types,
-                    branch_false_types, types,
+                inherited = self._inherited_refinements(
+                    block, dom, preds_by_block, established_refinements,
                 )
+
+                # The map stored for the block feeds its successors and must only
+                # move up the lattice, so it records only what the predecessors
+                # established and every narrowing travels as a refinement
+                # instead.  Storing a narrowed fact would move it down again on
+                # the block's next visit, because that visit recomputes it from
+                # the predecessors and does not re-run this block's guards first.
+                #
+                # The refinements are type tests, never guards.  A guard
+                # establishes its operand's type for the rest of its block, but
+                # not on *entry*: a guard in a loop header runs once per
+                # iteration, after the back edge has arrived, so inheriting it
+                # would suppress the very guard that makes the first iteration
+                # safe.  Sharing a guard between blocks is the job of the
+                # dominance-based delegation in `_hoist_shared_guards`, which
+                # proves an anchor executes on every path to a use.
+                merged = self._predecessor_types(
+                    func, block, preds_by_block, outgoing_types, types,
+                )
+                stored = outgoing_types[block.id]
+                for value_id, fact in merged.items():
+                    previous = stored.get(value_id)
+                    if previous is not None and previous != fact:
+                        merged[value_id] = join(previous, fact)
+
+                if merged != stored:
+                    outgoing_types[block.id] = merged
+                    changed = True
+
+                if inherited != entry_refinements.get(block.id):
+                    entry_refinements[block.id] = inherited
+                    changed = True
+
+                block_types = self._with_refinements(merged, inherited)
                 self._apply_transfer(block, block_types, delegated)
-                new_outgoing[block.id] = block_types
-                self._refine_branch_types(
-                    block, block_types, new_branch_true, new_branch_false,
+
+                # A guard established here holds for the rest of this block, so it
+                # is inherited by the blocks this one dominates, exactly as a type
+                # test's refinement is.  It must not count as established on
+                # *entry* to this block: the insertion pass would then treat the
+                # guard as already present and never emit it.
+                guarded = frozenset(
+                    (block.id, value_id, fact.kind, True)
+                    for value_id, fact in block_types.items()
+                    if merged.get(value_id) != fact
                 )
+                established = self._active_refinements(block, dom, inherited | guarded)
+                if len(established) > _MAX_EDGE_REFINEMENTS:
+                    established = frozenset()
 
-            if (
-                new_outgoing == outgoing_types
-                and new_branch_true == branch_true_types
-                and new_branch_false == branch_false_types
-            ):
-                return outgoing_types, branch_true_types, branch_false_types
+                if established != established_refinements.get(block.id):
+                    established_refinements[block.id] = established
+                    changed = True
 
-            outgoing_types = new_outgoing
-            branch_true_types = new_branch_true
-            branch_false_types = new_branch_false
+            if not changed:
+                return outgoing_types, entry_refinements
 
         # The refinement did not settle.  Fall back to the analysis facts and
         # no branch refinements: every guard is emitted, which is conservative
         # and keeps compilation terminating.
         baseline = {block.id: dict(types) for block in func.blocks}
-        return baseline, {}, {}
+        return baseline, {}
 
     def _incoming_types(
         self,
         func: MenaiCFGFunction,
         block: MenaiCFGBlock,
+        dom: dict[int, set[int]],
         preds_by_block: dict[int, list[MenaiCFGBlock]],
         outgoing_types: dict[int, dict[int, TypeFact]],
-        branch_true_types: dict[int, dict[int, TypeFact]],
-        branch_false_types: dict[int, dict[int, TypeFact]],
+        refinements: dict[int, frozenset[tuple[int, int, str, bool]]],
         types: dict[int, TypeFact],
     ) -> dict[int, TypeFact]:
         """
-        Compute the known types at the entry of a block from its
-        predecessors' outgoing types.  See the module docstring for the
-        dominance scoping rules.
+        Compute the known types at the entry of a block: its predecessors'
+        outgoing facts with the block's inherited refinements applied.
+        """
+        merged = self._predecessor_types(func, block, preds_by_block, outgoing_types, types)
+        active = self._active_refinements(block, dom, refinements.get(block.id, frozenset()))
+        return self._with_refinements(merged, active)
+
+    def _predecessor_types(
+        self,
+        func: MenaiCFGFunction,
+        block: MenaiCFGBlock,
+        preds_by_block: dict[int, list[MenaiCFGBlock]],
+        outgoing_types: dict[int, dict[int, TypeFact]],
+        types: dict[int, TypeFact],
+    ) -> dict[int, TypeFact]:
+        """
+        Return the facts the predecessors of `block` establish, unrefined.
 
         The entry block is special: its parameters' types are whatever the
         analysis proved, never something inferred from a back-edge.  A
@@ -395,28 +479,138 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
 
         preds = preds_by_block[block.id]
         if len(preds) == 1:
-            pred = preds[0]
-            term = pred.terminator
-            if (
-                pred.id in branch_true_types
-                and isinstance(term, MenaiCFGBranchTerm)
-                and block.id == term.true_block
-            ):
-                return dict(branch_true_types[pred.id])
-
-            if (
-                pred.id in branch_false_types
-                and isinstance(term, MenaiCFGBranchTerm)
-                and block.id == term.false_block
-            ):
-                return dict(branch_false_types[pred.id])
-
-            return dict(outgoing_types.get(pred.id, types))
+            return dict(outgoing_types.get(preds[0].id, types))
 
         if len(preds) > 1:
             return self._meet_outgoing_types(preds, outgoing_types, types)
 
         return dict(types)
+
+    @staticmethod
+    def _with_refinements(
+        merged: dict[int, TypeFact],
+        refinements: frozenset[tuple[int, int, str, bool]],
+    ) -> dict[int, TypeFact]:
+        """Return `merged` with each refinement applied to its value's fact."""
+        result = dict(merged)
+        for _, value_id, kind, keep in refinements:
+            fact = result.get(value_id)
+            if fact is None:
+                continue
+
+            result[value_id] = fact.with_kind(kind) if keep else fact.without_kind(kind)
+
+        return result
+
+    def _inherited_refinements(
+        self,
+        block: MenaiCFGBlock,
+        dom: dict[int, set[int]],
+        preds_by_block: dict[int, list[MenaiCFGBlock]],
+        refinements: dict[int, frozenset[tuple[int, int, str, bool]]],
+    ) -> frozenset[tuple[int, int, str, bool]]:
+        """
+        Return the refinements in force on entry to `block`.
+
+        A block with one predecessor inherits that predecessor's set, extended
+        by the constraint its own edge carries.  A block with several
+        predecessors inherits only what all of them agree on, because the value
+        may have been tested differently on each path.  The entry block inherits
+        nothing: its parameters arrive from outside.
+
+        The set is then kept to the constraints the block can still use: one
+        whose originating block does not dominate `block` is dropped.  A loop
+        header inherits through its back edge as well as its entry edge, and a
+        test inside the loop body does not hold on the first iteration, so an
+        unconstrained inheritance would suppress a guard for a value that has
+        never been tested.  Dominance is exactly the condition under which the
+        test has run on every path to the block.
+        """
+        preds = preds_by_block[block.id]
+        if not preds:
+            return frozenset()
+
+        inherited = refinements.get(preds[0].id, frozenset())
+        edge = self._edge_refinement(preds[0], block)
+        if edge is not None:
+            inherited = inherited | {edge}
+
+        if len(preds) == 1:
+            return self._active_refinements(block, dom, inherited)
+
+        if len(inherited) > _MAX_EDGE_REFINEMENTS:
+            return frozenset()
+
+        common = set(inherited)
+        for pred in preds[1:]:
+            pred_set = set(refinements.get(pred.id, frozenset()))
+            edge = self._edge_refinement(pred, block)
+            if edge is not None:
+                pred_set.add(edge)
+
+            common &= pred_set
+
+        return self._active_refinements(block, dom, frozenset(common))
+
+    @staticmethod
+    def _active_refinements(
+        block: MenaiCFGBlock,
+        dom: dict[int, set[int]],
+        refinements: frozenset[tuple[int, int, str, bool]],
+    ) -> frozenset[tuple[int, int, str, bool]]:
+        """
+        Return the refinements in force on entry to `block`.
+
+        A refinement holds only when the block that establishes it dominates
+        `block`, and only when it is a *different* block.  A block dominates
+        itself, so without the second condition a guard or a loop-end test would
+        be treated as established on entry to the very block that establishes
+        it, and a self-loop would suppress its own guard: the first iteration
+        would read a value that has never been checked.
+        """
+        if not refinements:
+            return refinements
+
+        dominators = dom.get(block.id, set())
+        return frozenset(
+            refinement for refinement in refinements
+            if refinement[0] in dominators and refinement[0] != block.id
+        )
+
+    @staticmethod
+    def _edge_refinement(
+        pred: MenaiCFGBlock,
+        block: MenaiCFGBlock,
+    ) -> tuple[int, int, str, bool] | None:
+        """
+        Return the constraint `pred`'s edge to `block` carries, or None.
+
+        The constraint is (origin block, value, kind, keep).  `keep` is True on
+        the true edge of a branch whose condition is a type predicate, where the
+        test proved the argument's kind, and False on the false edge, where it
+        disproved it.  The origin is the block holding the test, which is what
+        the dominance filter in `_active_refinements` tests.
+        """
+        term = pred.terminator
+        if not isinstance(term, MenaiCFGBranchTerm):
+            return None
+
+        keep: bool | None = None
+        if block.id == term.true_block:
+            keep = True
+
+        if block.id == term.false_block:
+            keep = False
+
+        if keep is None:
+            return None
+
+        refinement = MenaiCFGGuardInsertion._branch_type_refinement(pred, term)
+        if refinement is None:
+            return None
+
+        value_id, kind = refinement
+        return pred.id, value_id, kind, keep
 
     def _apply_transfer(
         self,
@@ -662,39 +856,6 @@ class MenaiCFGGuardInsertion(MenaiCFGPerFunctionPass):
         ))
         types[term.value.id] = TypeFact(kind='enum')
         present.add((term.value.id, 'enum'))
-
-    def _refine_branch_types(
-        self,
-        block: MenaiCFGBlock,
-        types: dict[int, TypeFact],
-        branch_true_types: dict[int, dict[int, TypeFact]],
-        branch_false_types: dict[int, dict[int, TypeFact]],
-    ) -> None:
-        """
-        If the block's terminator is a branch whose condition is the result
-        of a type-predicate builtin, record the refined fact for both edges.
-
-        The true-edge successor inherits the predicate's argument type.  The
-        false edge removes it.  Both are sound because the branch condition
-        executes: on the true path the test proved the type, and on the false
-        path it disproved it, which narrows a union such as `none | integer`.
-        """
-        term = block.terminator
-        if not isinstance(term, MenaiCFGBranchTerm):
-            return
-
-        refinement = self._branch_type_refinement(block, term)
-        if refinement is None:
-            return
-
-        val_id, refined_type = refinement
-        fact = types.get(val_id, BOTTOM)
-        true_types = dict(types)
-        true_types[val_id] = fact.with_kind(refined_type)
-        branch_true_types[block.id] = true_types
-        false_types = dict(types)
-        false_types[val_id] = fact.without_kind(refined_type)
-        branch_false_types[block.id] = false_types
 
     @staticmethod
     def _branch_type_refinement(
