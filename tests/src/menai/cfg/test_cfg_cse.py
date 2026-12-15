@@ -547,8 +547,9 @@ class TestClosureCaptureSubstitution:
         """
         A letrec whose closure captures a value that is also computed twice.
         The merged value must be rewritten wherever it is referenced,
-        including in the patch-closure instructions that fill in sibling
-        captures, not only in the instruction operands.
+        including in the patch-closure instruction that fills in a sibling
+        capture, not only in the operands of an instruction that defines a
+        value.
 
         This is a structural check: after CSE, no patch-closure instruction may
         reference a value id that no instruction defines.
@@ -562,12 +563,16 @@ class TestClosureCaptureSubstitution:
         for func in collect_functions(cfg):
             defined: set[int] = set()
             for block in func.blocks:
+                patches = [
+                    instr for instr in block.instrs
+                    if isinstance(instr, MenaiCFGPatchClosureInstr)
+                ]
                 for instr in block.instrs:
                     result = getattr(instr, 'result', None)
                     if result is not None:
                         defined.add(result.id)
 
-                for patch in block.patch_instrs:
+                for patch in patches:
                     assert patch.closure.id in defined, (
                         "patch-closure references a value no instruction defines"
                     )

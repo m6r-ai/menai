@@ -119,14 +119,13 @@ def _snapshot(func: MenaiCFGFunction) -> str:
     Render a CFG to a string capturing its value-level structure.
 
     Any in-place change to the block list, a block's instruction list,
-    patch_instrs, terminator, or a terminator's targets changes this string.
+    terminator, or a terminator's targets changes this string.
     """
     parts = []
     for b in func.blocks:
         instrs = " | ".join(repr(i) for i in b.instrs)
-        patches = " | ".join(repr(p) for p in b.patch_instrs)
         term = repr(b.terminator) if b.terminator is not None else "None"
-        parts.append(f"b{b.id}[{b.label}] instrs={instrs} patch={patches} term={term}")
+        parts.append(f"b{b.id}[{b.label}] instrs={instrs} term={term}")
 
     return "\n".join(parts)
 

@@ -138,12 +138,9 @@ def _share_a_terminator(func: MenaiCFGFunction, first_id: int, second_id: int) -
 
 def _is_exit_block(block: MenaiCFGBlock) -> bool:
     """
-    Return True if `block` may be merged: it is an exit, with no closures or patches.
+    Return True if `block` may be merged: it is an exit, with no closures.
     """
     if block.terminator is None or successor_ids(block.terminator) != []:
-        return False
-
-    if block.patch_instrs:
         return False
 
     return not any(isinstance(instr, MenaiCFGMakeClosureInstr) for instr in block.instrs)

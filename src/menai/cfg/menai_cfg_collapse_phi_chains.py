@@ -171,9 +171,6 @@ class MenaiCFGCollapsePhiChains(MenaiCFGPerFunctionPass):
         it and the intermediate phi's predecessor blocks are not predecessors
         of the consuming block.
         """
-        if block.patch_instrs:
-            return False
-
         if not isinstance(block.terminator, MenaiCFGJumpTerm):
             return False
 
@@ -295,11 +292,6 @@ class MenaiCFGCollapsePhiChains(MenaiCFGPerFunctionPass):
                     for vid in value_ids_in_instr(instr):
                         if vid in phi_defs:
                             total_uses[vid] += 1
-
-            for patch in block.patch_instrs:
-                for vid in (patch.closure.id, patch.value.id):
-                    if vid in phi_defs:
-                        total_uses[vid] += 1
 
             term = block.terminator
             if term is not None:

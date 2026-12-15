@@ -1153,7 +1153,7 @@ def _back_edges_landing_on_empty_block(func) -> list[int]:
     """Return the ids of blocks a back edge names that hold only a terminator."""
     empty = {
         block.id for block in func.blocks
-        if not block.instrs and not block.patch_instrs
+        if not block.instrs
     }
     return [
         block.terminator.target

@@ -75,10 +75,8 @@ class _DraftBlock:
     id: int
     label: str
     instrs: list[MenaiCFGInstr] = field(default_factory=list)
-    patch_instrs: list[MenaiCFGPatchClosureInstr] = field(default_factory=list)
     terminator: MenaiCFGTerminator | None = None
     terminated_instr_count: int | None = None
-    terminated_patch_count: int | None = None
 
     def terminate(self, terminator: MenaiCFGTerminator) -> None:
         """
@@ -98,7 +96,6 @@ class _DraftBlock:
 
         self.terminator = terminator
         self.terminated_instr_count = len(self.instrs)
-        self.terminated_patch_count = len(self.patch_instrs)
 
 
 def _freeze_block(draft: _DraftBlock) -> MenaiCFGBlock:
@@ -107,15 +104,10 @@ def _freeze_block(draft: _DraftBlock) -> MenaiCFGBlock:
     if draft.terminated_instr_count is not None:
         instrs = instrs[:draft.terminated_instr_count]
 
-    patch_instrs = draft.patch_instrs
-    if draft.terminated_patch_count is not None:
-        patch_instrs = patch_instrs[:draft.terminated_patch_count]
-
     return MenaiCFGBlock(
         id=draft.id,
         label=draft.label,
         instrs=tuple(instrs),
-        patch_instrs=tuple(patch_instrs),
         terminator=draft.terminator,
     )
 
@@ -741,7 +733,7 @@ class MenaiCFGBuilder:
         # Phase 3: emit PATCH_CLOSURE for every sibling capture of every lambda.
         # capture_index is the position in the child function's full free_vars
         # list (sibling_free_vars + outer_free_vars), which is what the VM uses.
-        # Appended to block.instrs (not patch_instrs) so they execute before
+        # These are ordinary instructions of the block, so they execute before
         # the $letrec body, which is also built into the same block's instrs.
         for name, value_plan in ir.bindings:
             if not isinstance(value_plan, MenaiIRLambda):

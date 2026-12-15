@@ -48,12 +48,11 @@ def v(hint: str = "") -> MenaiCFGValue:
     return MenaiCFGValue(id=_vid, hint=hint)
 
 
-def block(id: int, *instrs, patch_instrs=None, terminator=None, label: str = "block") -> MenaiCFGBlock:
+def block(id: int, *instrs, terminator=None, label: str = "block") -> MenaiCFGBlock:
     return MenaiCFGBlock(
         id=id,
         label=label,
         instrs=tuple(instrs),
-        patch_instrs=tuple(patch_instrs or ()),
         terminator=terminator,
     )
 

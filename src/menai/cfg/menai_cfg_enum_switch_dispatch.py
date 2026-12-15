@@ -256,9 +256,6 @@ def _match_test_block(
     scrut_const_instr) or None.  The scrutinee const, when present, must head
     the block.
     """
-    if block.patch_instrs:
-        return None
-
     term = block.terminator
     if not isinstance(term, MenaiCFGBranchTerm):
         return None

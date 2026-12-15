@@ -97,6 +97,12 @@ Bug fixes:
 - A pass that removed the blocks a fold disconnected left the phi entries naming
   them behind, so the sweep kept a chain that could never run.
   `remove_unreachable_blocks` now drops them with the blocks.
+- A value substitution skipped a `$letrec` capture patch, which is an ordinary
+  instruction of the block but defines no value of its own.  Its operands were
+  therefore left naming the value they had before the substitution, which a later
+  pass could remove as unread.  A value read only by a patch was missed the same
+  way by the reference counter, so its definition could be dropped while the patch
+  still named it.
 
 Internal structure changes:
 
@@ -106,6 +112,13 @@ Internal structure changes:
   mistake is made.
 - Added a `string-ops` case for a short haystack, which every existing case missed by
   searching 20,000 codepoints: 0.78 ms with the old skip table, 0.17 ms now.
+- Removed `MenaiCFGBlock.patch_instrs`.  The field was never written: the CFG builder
+  emits a `$letrec` capture patch as an ordinary instruction of the block, so every
+  guard that declined to transform a block holding one was vacuous, and so was every
+  loop that walked them.
+- A test states the operands of every CFG instruction type and checks the three value
+  walkers against it, so an instruction type cannot join the union without being
+  handled by each of them.
 
 ## v0.13.0 (2026-11-30)
 

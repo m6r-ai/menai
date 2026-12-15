@@ -283,16 +283,6 @@ class MenaiVCodeBuilder:
 
                 max_reg_id = self._lower_instr(cfg_instr, instrs, max_reg_id)
 
-            # Emit patch instructions.
-            for patch in block.patch_instrs:
-                vi = MenaiVCodePatchClosure(
-                    closure=self._reg(patch.closure),
-                    capture_index=patch.capture_index,
-                    value=MenaiVCodeOperand.of_reg(self._reg(patch.value)),
-                )
-                instrs.append(vi)
-                max_reg_id = max(max_reg_id, patch.closure.id, patch.value.id)
-
             # Emit phi-elimination copies before the terminator.
             for dst, src in phi_copies[block.id]:
                 if dst.id != src.id:

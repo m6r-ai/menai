@@ -8,15 +8,14 @@ Covers:
   4. All arms constant — phi and branch removed, join block becomes empty
   5. Non-constant phi is left untouched
   6. Phi used outside a branch condition is left untouched
-  7. Block with patch_instrs is left untouched
-  8. Multiple instructions in join block (phi not the only instr) — untouched
-  9. Fixed-point: re-wired predecessor exposes a new candidate
- 10. Nested lambda is optimized recursively
- 11. End-to-end: (or p1 (or p2 p3)) whitespace-scanner pattern produces
+  7. Multiple instructions in join block (phi not the only instr) — untouched
+  8. Fixed-point: re-wired predecessor exposes a new candidate
+  9. Nested lambda is optimized recursively
+ 10. End-to-end: (or p1 (or p2 p3)) whitespace-scanner pattern produces
      correct results and fewer blocks than without the pass
- 12. A constant re-wired out of a phi but read by another reachable
+ 11. A constant re-wired out of a phi but read by another reachable
      instruction is retained
- 13. A sole arm reached through a non-jump predecessor keeps its phi and
+ 12. A sole arm reached through a non-jump predecessor keeps its phi and
      predicate, leaving a valid branch
 """
 
@@ -28,7 +27,6 @@ from menai.cfg.menai_cfg import (
     MenaiCFGFunction,
     MenaiCFGJumpTerm,
     MenaiCFGMakeClosureInstr,
-    MenaiCFGPatchClosureInstr,
     MenaiCFGPhiInstr,
     MenaiCFGReturnTerm,
     MenaiCFGValue,
@@ -49,12 +47,11 @@ def v(hint: str = "") -> MenaiCFGValue:
     return MenaiCFGValue(id=_vid, hint=hint)
 
 
-def block(bid: int, *instrs, patch_instrs=None, terminator=None, label: str = "block") -> MenaiCFGBlock:
+def block(bid: int, *instrs, terminator=None, label: str = "block") -> MenaiCFGBlock:
     return MenaiCFGBlock(
         id=bid,
         label=label,
         instrs=tuple(instrs),
-        patch_instrs=tuple(patch_instrs or ()),
         terminator=terminator,
     )
 
@@ -564,48 +561,6 @@ class TestPhiIntoReturn:
         # Both predecessors return directly, so the join is unreachable and
         # the pass removes it.
         assert not any(b.id == 3 for b in new_f.blocks)
-
-
-# ---------------------------------------------------------------------------
-# 7. Block with patch_instrs — untouched
-# ---------------------------------------------------------------------------
-
-class TestPatchInstrs:
-
-    def test_patch_instrs_block_skipped(self):
-        """
-        A join block that has patch_instrs must not be modified even if its
-        phi+branch would otherwise qualify.
-        """
-        vtrue = v("true"); vr = v("r"); vphi = v("phi")
-        vclosure = v("closure"); vpatch_val = v("pv")
-
-        body  = block(10, terminator=MenaiCFGReturnTerm(value=v("x")), label="body")
-        exit_ = block(11, terminator=MenaiCFGReturnTerm(value=v("y")), label="exit")
-
-        block_a = block(1, MenaiCFGConstInstr(result=vtrue, value=TRUE), terminator=MenaiCFGJumpTerm(target=3), label="A")
-        block_b = block(2, MenaiCFGBuiltinInstr(result=vr, op="p", args=[]), terminator=MenaiCFGJumpTerm(target=3), label="B")
-
-        join = block(
-            3,
-            MenaiCFGPhiInstr(result=vphi, incoming=[(vtrue, 1), (vr, 2)]),
-            patch_instrs=[MenaiCFGPatchClosureInstr(closure=vclosure, capture_index=0, value=vpatch_val)],
-            terminator=MenaiCFGBranchTerm(cond=vphi, true_block=10, false_block=11),
-            label="join",
-        )
-
-        vcond = v("cond")
-        entry = block(
-            0,
-            MenaiCFGConstInstr(result=vcond, value=MenaiInteger(1)),
-            terminator=MenaiCFGBranchTerm(cond=vcond, true_block=1, false_block=2),
-            label="entry",
-        )
-        f = func(entry, block_a, block_b, join, body, exit_)
-
-        new_f, changed = MenaiCFGBranchConstProp()._optimize_function(f, MenaiCFGContext())
-        assert not changed
-        assert new_f is f
 
 
 # ---------------------------------------------------------------------------

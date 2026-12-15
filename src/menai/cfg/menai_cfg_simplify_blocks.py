@@ -39,9 +39,8 @@ class MenaiCFGSimplifyBlocks(MenaiCFGPerFunctionPass):
     Simplify the CFG by eliminating unnecessary block boundaries.
 
     Sub-pass 1 — empty-block bypass:
-      For each non-entry block E with no instructions, no patch_instrs, and
-      an unconditional jump terminator, re-point E's predecessors directly
-      at E's target and remove E.
+      For each non-entry block E with no instructions and an unconditional jump
+      terminator, re-point E's predecessors directly at E's target and remove E.
 
       Bypass is conditional on edge-copy ordering: if E's ultimate target has
       phi instructions, E may only be bypassed when no block in the bypass
@@ -51,10 +50,10 @@ class MenaiCFGSimplifyBlocks(MenaiCFGPerFunctionPass):
       ahead of the operand that branch reads.  See `bypass_empty_blocks`.
 
     Sub-pass 2 — trivial return inlining:
-      For each block T with no patch_instrs, a MenaiCFGReturnTerm, and at
-      most one MenaiCFGConstInstr or exactly one MenaiCFGPhiInstr (and no
-      other instructions), inline T into every predecessor that reaches it
-      via an unconditional jump.
+      For each block T with a MenaiCFGReturnTerm and at most one
+      MenaiCFGConstInstr or exactly one MenaiCFGPhiInstr (and no other
+      instructions), inline T into every predecessor that reaches it via an
+      unconditional jump.
 
       For the const case a fresh SSA value is allocated so that SSA
       single-definition is preserved.  For the phi case each predecessor
@@ -63,10 +62,10 @@ class MenaiCFGSimplifyBlocks(MenaiCFGPerFunctionPass):
       inlined, T is removed from the function.
 
     Sub-pass 3 — equivalent raise merging:
-      For each group of blocks with no patch_instrs, a MenaiCFGRaiseTerm, at
-      most one MenaiCFGConstInstr, and the same raise message, keep the first
-      block in block-list order and redirect every edge that targets the
-      others at it.  The others are removed.
+      For each group of blocks with a MenaiCFGRaiseTerm, at most one
+      MenaiCFGConstInstr, and the same raise message, keep the first block in
+      block-list order and redirect every edge that targets the others at it.
+      The others are removed.
 
       Two blocks raise the same message when both raise the same SSA value,
       or both materialise equal constant values.  A raise block reached by a
@@ -97,7 +96,6 @@ class MenaiCFGSimplifyBlocks(MenaiCFGPerFunctionPass):
         Inline trivial terminal blocks into their unconditional-jump predecessors.
 
         A trivial terminal block T qualifies when:
-          - T has no patch_instrs
           - T has a MenaiCFGReturnTerm
           - T's instrs are one of:
               (a) empty
@@ -135,9 +133,6 @@ class MenaiCFGSimplifyBlocks(MenaiCFGPerFunctionPass):
               MenaiCFGConstInstr   — single const instruction
               MenaiCFGPhiInstr     — single phi whose result is the return value
             """
-            if block.patch_instrs:
-                return None
-
             if not isinstance(block.terminator, MenaiCFGReturnTerm):
                 return None
 
@@ -305,9 +300,9 @@ def _trivial_raise_key(
     """
     Return a key identifying the message a trivial raise block raises.
 
-    A trivial raise block has no patch_instrs, a MenaiCFGRaiseTerm, and either
-    no instructions or a single MenaiCFGConstInstr whose result is the raise
-    message.  Any other block returns None.
+    A trivial raise block has a MenaiCFGRaiseTerm and either no instructions or
+    a single MenaiCFGConstInstr whose result is the raise message.  Any other
+    block returns None.
 
     The key is ("const", value) when the block materialises the message as a
     constant, so that two blocks raising equal constants compare equal even
@@ -316,9 +311,6 @@ def _trivial_raise_key(
     compare equal.  The two forms are tagged so a constant can never compare
     equal to an SSA value id.
     """
-    if block.patch_instrs:
-        return None
-
     term = block.terminator
     if not isinstance(term, MenaiCFGRaiseTerm):
         return None
@@ -362,10 +354,6 @@ def _max_value_id(func: MenaiCFGFunction) -> int:
 
             for vid in value_ids_in_instr(instr):
                 _check(vid)
-
-        for patch in block.patch_instrs:
-            _check(patch.closure.id)
-            _check(patch.value.id)
 
         if block.terminator is not None:
             for vid in value_ids_in_term(block.terminator):

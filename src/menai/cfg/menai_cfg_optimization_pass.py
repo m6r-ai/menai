@@ -80,8 +80,8 @@ from menai.menai_value import MenaiEnumType, MenaiStructType
 # computed at a different point in the program.
 # MenaiCFGPhiInstr is excluded — a phi is a join point tied to its block.
 # MenaiCFGPatchClosureInstr is excluded — it has no result and is a
-# side-effecting mutation (closure initialisation), stored in patch_instrs
-# rather than instrs.
+# side-effecting mutation (closure initialisation), so there is no value for a
+# property to be propagated through.
 #
 # The indexed struct instructions and the enum constructor are emitted by the
 # interprocedural type analysis, not by the CFG builder, so a function compiled
@@ -307,8 +307,8 @@ def value_reference_counts(func: MenaiCFGFunction) -> dict[int, int]:
     """
     Return a count of how many times each SSA value is referenced in `func`.
 
-    Covers instruction operands, patch_closure operands, and terminator
-    operands.  A value's defining instruction is not itself a reference.
+    Covers instruction operands and terminator operands.  A value's defining
+    instruction is not itself a reference.
 
     Counts are per function, not per block: a value defined in one block may be
     referenced by a phi or a terminator in another, and a removal decision must
@@ -323,10 +323,6 @@ def value_reference_counts(func: MenaiCFGFunction) -> dict[int, int]:
         for instr in block.instrs:
             for val_id in value_ids_in_instr(instr):
                 add(val_id)
-
-        for patch in block.patch_instrs:
-            add(patch.closure.id)
-            add(patch.value.id)
 
         if block.terminator is not None:
             for val_id in value_ids_in_term(block.terminator):
@@ -442,12 +438,12 @@ def bypass_empty_blocks(
     """
     Re-point the predecessors of every pure-indirection block at its target.
 
-    A block is a pure indirection when it holds no instructions, no
-    patch_instrs, and an unconditional jump.  Such a block only costs a jump,
-    and a pass that empties a block (by hoisting or folding what it held) has
-    created one, so it should call this rather than leave the block to be
-    bypassed by a later pass: the pass that owns block bypassing runs early,
-    and a block emptied after it has run is never revisited.
+    A block is a pure indirection when it holds no instructions and an
+    unconditional jump.  Such a block only costs a jump, and a pass that empties
+    a block (by hoisting or folding what it held) has created one, so it should
+    call this rather than leave the block to be bypassed by a later pass: the
+    pass that owns block bypassing runs early, and a block emptied after it has
+    run is never revisited.
 
     This is safe for a pass to call wherever it runs, including after loops
     have been rotated, because it changes no block a terminator names as a loop
@@ -495,7 +491,6 @@ def bypass_empty_blocks(
         return (
             block.id != entry_id
             and not block.instrs
-            and not block.patch_instrs
             and isinstance(block.terminator, MenaiCFGJumpTerm)
         )
 
@@ -925,6 +920,9 @@ def substitute_value_in_instr(
     if isinstance(instr, MenaiCFGGuardInstr):
         return replace(instr, value=sub(instr.value))
 
+    if isinstance(instr, MenaiCFGPatchClosureInstr):
+        return replace(instr, closure=sub(instr.closure), value=sub(instr.value))
+
     if isinstance(instr, MenaiCFGPhiInstr):
         return MenaiCFGPhiInstr(
             result=instr.result,
@@ -972,18 +970,6 @@ def substitute_value_in_term(
     return term
 
 
-def substitute_value_in_patch(
-    patch: MenaiCFGPatchClosureInstr,
-    replacements: dict[int, MenaiCFGValue],
-) -> MenaiCFGPatchClosureInstr:
-    """Return a copy of `patch` with every referenced value id replaced."""
-    return replace(
-        patch,
-        closure=replacements.get(patch.closure.id, patch.closure),
-        value=replacements.get(patch.value.id, patch.value),
-    )
-
-
 def substitute_value_in_block(
     block: MenaiCFGBlock,
     replacements: dict[int, MenaiCFGValue],
@@ -991,8 +977,8 @@ def substitute_value_in_block(
     """
     Return a copy of `block` with every referenced value id replaced.
 
-    Covers instruction operands, patch-closure operands, and the terminator,
-    so a caller cannot substitute in one place and miss a reference in another.
+    Covers instruction operands and the terminator, so a caller cannot
+    substitute in one place and miss a reference in another.
 
     A guard whose value is substituted can become identical to a guard earlier in
     the same block.  Two distinct values guarded separately in two blocks are each
@@ -1007,10 +993,6 @@ def substitute_value_in_block(
             tuple(
                 substitute_value_in_instr(instr, replacements) for instr in block.instrs
             )
-        ),
-        patch_instrs=tuple(
-            substitute_value_in_patch(patch, replacements)
-            for patch in block.patch_instrs
         ),
         terminator=(
             substitute_value_in_term(block.terminator, replacements)

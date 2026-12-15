@@ -591,19 +591,16 @@ def _qualifying_phi_terminal(
 
     Three qualification patterns:
 
-      1. Direct branch: no patch_instrs, exactly one instruction (phi),
-         terminator is BranchTerm whose cond is the phi result.
-      2. Direct return: no patch_instrs, exactly one instruction (phi),
-         terminator is ReturnTerm whose value is the phi result.
-      3. Predicate branch: no patch_instrs, exactly two instructions (phi
-         then a type-predicate builtin whose sole arg is the phi result),
-         terminator is BranchTerm whose cond is the builtin result.
+      1. Direct branch: exactly one instruction (phi), terminator is BranchTerm
+         whose cond is the phi result.
+      2. Direct return: exactly one instruction (phi), terminator is ReturnTerm
+         whose value is the phi result.
+      3. Predicate branch: exactly two instructions (phi then a type-predicate
+         builtin whose sole arg is the phi result), terminator is BranchTerm
+         whose cond is the builtin result.
 
     Returns None if the block does not qualify.
     """
-    if block.patch_instrs:
-        return None
-
     if len(block.instrs) == 1:
         instr = block.instrs[0]
         if not isinstance(instr, MenaiCFGPhiInstr):

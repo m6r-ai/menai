@@ -703,9 +703,6 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         read it protects and there is therefore no raising instruction between it
         and the head of the block for it to cross.
         """
-        if body.patch_instrs:
-            return None
-
         by_id = blocks_by_id(func)
         loop_ids = self._body_region(by_id, body, header) | {header.id}
         rebound: set[int] = set()
@@ -772,7 +769,6 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         peeled_block = replace(
             body,
             instrs=tuple(peeled),
-            patch_instrs=(),
             terminator=MenaiCFGJumpTerm(target=rest_id),
         )
 
@@ -838,7 +834,7 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
 
     def _referenced_value_ids(self, func: MenaiCFGFunction) -> set[int]:
         """
-        Return every value id that an instruction, patch or terminator reads.
+        Return every value id that an instruction or terminator reads.
 
         A definition is not a reference to itself, so a value absent from the
         result is one nothing consumes, and moving it into the peel block would
@@ -848,10 +844,6 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         for block in func.blocks:
             for instr in block.instrs:
                 referenced.update(value_ids_in_instr(instr))
-
-            for patch in block.patch_instrs:
-                referenced.add(patch.closure.id)
-                referenced.add(patch.value.id)
 
             if block.terminator is not None:
                 referenced.update(value_ids_in_term(block.terminator))

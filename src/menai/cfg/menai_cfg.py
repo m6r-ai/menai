@@ -327,8 +327,6 @@ class MenaiCFGPhiInstr:
 
 
 # Union of all non-terminator instruction types.
-# MenaiCFGPatchClosureInstr is intentionally excluded — it has no result and
-# is stored in MenaiCFGBlock.patch_instrs rather than MenaiCFGBlock.instrs.
 MenaiCFGInstr = (  # pylint: disable=invalid-name
     MenaiCFGConstInstr
     | MenaiCFGParamInstr
@@ -513,8 +511,6 @@ class MenaiCFGBlock:
     id          : unique integer within the enclosing MenaiCFGFunction (0 = entry)
     label       : human-readable name for debugging ("entry", "then_0", etc.)
     instrs      : non-terminator instructions, in emission order
-    patch_instrs: MenaiCFGPatchClosureInstr instructions for $letrec fixup,
-                  emitted after `instrs` but before the terminator
     terminator  : the block's single exit instruction (set by the builder)
 
     A block is an immutable value.  A pass that changes a block constructs a
@@ -524,16 +520,12 @@ class MenaiCFGBlock:
     id: int
     label: str
     instrs: tuple[MenaiCFGInstr, ...] = ()
-    patch_instrs: tuple[MenaiCFGPatchClosureInstr, ...] = ()
     terminator: MenaiCFGTerminator | None = None
 
     def __repr__(self) -> str:
         lines = [f"block {self.id} ({self.label}):"]
         for instr in self.instrs:
             lines.append(f"  {_fmt_instr(instr)}")
-
-        for patch in self.patch_instrs:
-            lines.append(f"  patch_closure {patch.closure} [{patch.capture_index}] = {patch.value}")
 
         if self.terminator is not None:
             lines.append(f"  {_fmt_term(self.terminator)}")

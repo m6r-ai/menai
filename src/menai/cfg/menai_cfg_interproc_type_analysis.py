@@ -2412,10 +2412,6 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
             return captures[instr.index - outer_start]
 
         for block in parent.func.blocks:
-            for patch in block.patch_instrs:
-                if patch.closure.id == parent_closure.result.id and patch.capture_index == instr.index:
-                    return patch.value
-
             for patch_instr in block.instrs:
                 if (
                     isinstance(patch_instr, MenaiCFGPatchClosureInstr)
@@ -3316,17 +3312,13 @@ def _referenced_value_ids(func: MenaiCFGFunction) -> set[int]:
     Return the set of every SSA value id referenced (used) anywhere in a
     function.
 
-    This covers instruction operands, patch_closure operands, and terminator
-    operands.  A value's defining instruction is not itself a reference.
+    This covers instruction operands and terminator operands.  A value's
+    defining instruction is not itself a reference.
     """
     referenced: set[int] = set()
     for block in func.blocks:
         for instr in block.instrs:
             referenced.update(_instr_value_uses(instr))
-
-        for patch in block.patch_instrs:
-            referenced.add(patch.closure.id)
-            referenced.add(patch.value.id)
 
         if block.terminator is not None:
             referenced.update(_term_value_uses(block.terminator))
@@ -3371,6 +3363,9 @@ def _instr_value_uses(instr: object) -> list[int]:
 
     if isinstance(instr, MenaiCFGGuardInstr):
         return [instr.value.id]
+
+    if isinstance(instr, MenaiCFGPatchClosureInstr):
+        return [instr.closure.id, instr.value.id]
 
     if isinstance(instr, MenaiCFGPhiInstr):
         return [val.id for val, _ in instr.incoming]

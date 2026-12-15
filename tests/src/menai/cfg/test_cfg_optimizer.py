@@ -16,7 +16,6 @@ from menai.cfg.menai_cfg import (
     MenaiCFGFunction,
     MenaiCFGJumpTerm,
     MenaiCFGMakeClosureInstr,
-    MenaiCFGPatchClosureInstr,
     MenaiCFGPhiInstr,
     MenaiCFGRaiseTerm,
     MenaiCFGReturnTerm,
@@ -45,7 +44,6 @@ def v(hint: str = "") -> MenaiCFGValue:
 def block(
     id: int,
     *instrs,
-    patch_instrs=None,
     terminator=None,
     label: str = "block",
 ) -> MenaiCFGBlock:
@@ -54,7 +52,6 @@ def block(
         id=id,
         label=label,
         instrs=tuple(instrs),
-        patch_instrs=tuple(patch_instrs or ()),
         terminator=terminator,
     )
 
@@ -319,25 +316,6 @@ class TestEmptyBlockBypass:
         new_f, changed = bypass_empty_blocks(f)
         assert not changed
 
-    def test_block_with_patch_instrs_not_bypassed(self):
-        """A block with patch_instrs is not empty — must not be bypassed."""
-        v_c = v("closure")
-        v_val = v("val")
-        v_r = v("r")
-        target = block(2, terminator=MenaiCFGReturnTerm(value=v_r), label="target")
-        patched = block(
-            1,
-            patch_instrs=[MenaiCFGPatchClosureInstr(closure=v_c, capture_index=0, value=v_val)],
-            terminator=MenaiCFGJumpTerm(target=2),
-            label="patched",
-        )
-        entry = block(0, terminator=MenaiCFGJumpTerm(target=1), label="entry")
-        f = func(entry, patched, target)
-
-        new_f, changed = bypass_empty_blocks(f)
-        assert not changed, "block with patch_instrs must not be bypassed"
-
-
 _ALL_PASSES = [
     MenaiCFGSimplifyBlocks(),
 ]
@@ -553,24 +531,6 @@ class TestTrivialReturnInlining:
         assert not changed, "branch predecessor must prevent inlining and removal"
         assert 1 in block_ids(new_f), "ret_block must remain"
 
-    def test_trivial_return_block_with_patch_instrs_not_inlined(self):
-        """A trivial return block with patch_instrs must not be inlined."""
-        v_c = v("closure")
-        v_val = v("val")
-        v_r = v("r")
-        ret_block = block(
-            1,
-            patch_instrs=[MenaiCFGPatchClosureInstr(closure=v_c, capture_index=0, value=v_val)],
-            terminator=MenaiCFGReturnTerm(value=v_r),
-            label="ret",
-        )
-        entry = block(0, terminator=MenaiCFGJumpTerm(target=1), label="entry")
-        f = func(entry, ret_block)
-
-        new_f, changed = _pass._inline_trivial_returns(f)
-        assert not changed, "block with patch_instrs must not be inlined"
-
-
     def test_phi_predecessor_missing_from_incoming_not_removed(self):
         """
         Bug #3: a phi-bearing trivial return block must not be removed when
@@ -771,42 +731,6 @@ class TestEquivalentRaiseMerging:
         assert isinstance(term, MenaiCFGBranchTerm)
         assert term.true_block == 1
         assert term.false_block == 1
-
-    def test_raise_block_with_patch_instrs_not_merged(self):
-        """A raise block with patch_instrs is not a candidate for merging."""
-        from menai.menai_value import MenaiString
-
-        v_cond = v("cond")
-        v_c1 = v("c1")
-        v_c2 = v("c2")
-        v_closure = v("closure")
-        v_val = v("val")
-        raise_a = block(
-            1,
-            MenaiCFGConstInstr(result=v_c1, value=MenaiString("boom")),
-            terminator=MenaiCFGRaiseTerm(message=v_c1),
-            label="raise_a",
-        )
-        raise_b = block(
-            2,
-            MenaiCFGConstInstr(result=v_c2, value=MenaiString("boom")),
-            patch_instrs=[
-                MenaiCFGPatchClosureInstr(closure=v_closure, capture_index=0, value=v_val),
-            ],
-            terminator=MenaiCFGRaiseTerm(message=v_c2),
-            label="raise_b",
-        )
-        entry = block(
-            0,
-            MenaiCFGConstInstr(result=v_cond, value=MenaiInteger(1)),
-            terminator=MenaiCFGBranchTerm(cond=v_cond, true_block=1, false_block=2),
-            label="entry",
-        )
-        f = func(entry, raise_a, raise_b)
-
-        new_f, changed = _pass._merge_equivalent_raises(f)
-        assert not changed
-        assert block_ids(new_f) == [0, 1, 2]
 
     def test_entry_raise_block_never_merged(self):
         """

@@ -49,7 +49,6 @@ def v(hint: str = "") -> MenaiCFGValue:
 def block(
     id: int,
     *instrs,
-    patch_instrs=None,
     terminator=None,
     label: str = "block",
 ) -> MenaiCFGBlock:
@@ -58,7 +57,6 @@ def block(
         id=id,
         label=label,
         instrs=tuple(instrs),
-        patch_instrs=tuple(patch_instrs or ()),
         terminator=terminator,
     )
 
