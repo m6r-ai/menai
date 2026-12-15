@@ -63,11 +63,16 @@ same number of visits whatever the order.
   process, which is what the coverage test was detecting.
 - Guards are no longer dropped on a path that has not established their operand.
   Over the standard library corpus the pass emits **1,945** guards against
-  **1,899** before, and classifying them against the analysis facts shows where
-  the difference is: 5,894 guards whose operand the analysis does not prove
-  against 5,762 before, and 261 redundant against 249. The extra guards are
-  almost entirely *needed* ones, so the earlier count was achieved partly by
-  omitting checks rather than by proving more.
+  **1,899** before. Classifying each one, in the compiled module, against the
+  analysis facts for its own function puts every guard in the "needed" bucket —
+  the analysis does not prove the operand's kind there — except three, on both
+  trees: two `boolean` guards after a `dict-get` in the `pptx-decode` and
+  `xlsx-decode` module roots, and one `integer` guard in `regexp`'s root. So the
+  46-guard difference is entirely checks on operands the analysis does not
+  prove: the earlier count was reached partly by omitting them, not by proving
+  more. The three redundant guards are pre-existing, in roots the pass is
+  deliberately conservative about, and are not a reason to change this
+  decision.
 - A refinement now reaches further than it did, because a constraint travels
   along single-predecessor chains and into joins instead of being frozen into
   one block's map. That is where the small reductions come from on the suites
