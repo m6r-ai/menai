@@ -732,6 +732,12 @@ class _ReachingDefinitions:
         # Register id → number of instructions that define it.
         self._def_counts: dict[int, int] = {}
 
+        # Register id → indices of the instructions that define it.  Both questions
+        # this class answers ask "which definitions of *this* register reach here",
+        # so indexing the definitions by register turns a scan of the whole
+        # instruction list into a scan of the two or three definitions that exist.
+        self._defs_by_reg: dict[int, list[int]] = {}
+
         # Instruction index → label name defined there.
         self._label_at: dict[int, str] = {}
         # Label name → instruction index it appears at.
@@ -743,6 +749,7 @@ class _ReachingDefinitions:
             defs, _ = _defs_uses(instr)
             for reg_id in defs:
                 self._def_counts[reg_id] = self._def_counts.get(reg_id, 0) + 1
+                self._defs_by_reg.setdefault(reg_id, []).append(idx)
 
             if isinstance(instr, MenaiVCodeLabel):
                 self._label_at[idx] = instr.name
@@ -865,12 +872,8 @@ class _ReachingDefinitions:
         reaches it only through a back-edge covers later iterations but not the
         first, so it cannot stand in for a definition on the entry path.
         """
-        for other_idx, other_instr in enumerate(self._instrs):
+        for other_idx in self._defs_by_reg.get(reg_id, ()):
             if other_idx == def_idx or other_idx in removed:
-                continue
-
-            other_defs, _ = _defs_uses(other_instr)
-            if reg_id not in other_defs:
                 continue
 
             if self.reaches_by_fallthrough(other_idx, use_idx):
@@ -916,12 +919,8 @@ class _ReachingDefinitions:
         use_idx: int,
     ) -> bool:
         """Return True if a non-constant definition of reg_id reaches use_idx."""
-        for def_idx, instr in enumerate(self._instrs):
+        for def_idx in self._defs_by_reg.get(reg_id, ()):
             if def_idx in const_defs:
-                continue
-
-            defs, _ = _defs_uses(instr)
-            if reg_id not in defs:
                 continue
 
             if self.definition_reaches(reg_id, def_idx, use_idx):
