@@ -17,7 +17,11 @@ Union above both, not BOTTOM, so parameter facts only ever move up the lattice.
 A Union is flattened, deduplicates facts of the same kind, and is bounded at
 ``_MAX_UNION_ARMS`` members.  A join that would exceed the bound falls back to
 ANY, because a larger union no longer decides a guard and the join must stay
-cheap.  A union of one member is that member.
+cheap.  A union of one member is that member.  A union never holds ANY as a
+member: ANY absorbs every fact, so a union holding it names nothing, and two
+unions differing only in which ANY members they hold are each below the other,
+which no fixed point can converge on.  A join that would need such a member
+(two members of the same kind whose merge exceeds the nesting bound) is ANY.
 
 The struct type is carried only when the kind is 'struct' and the specific
 struct type identity is known.  MenaiStructType equality and hashing are
@@ -173,17 +177,13 @@ class TypeFact:
 
         A union contributes the element facts of its container members: a read
         from a value that is not a container raises, so any path that returns a
-        value went through a container member.  A non-container yields ANY.
+        value went through a container member.  A union with no container member,
+        and a non-container, yield ANY.
         """
         if self.is_union():
             result = BOTTOM
             found = False
             for member in self.members:
-                if member.is_any():
-                    # ANY may be a container with any element, so an element
-                    # read from the union is not described by the named arms.
-                    return ANY
-
                 if member.kind in _CONTAINER_KINDS:
                     result = join(result, member.element_fact())
                     found = True
@@ -212,9 +212,6 @@ class TypeFact:
             result = BOTTOM
             found = False
             for member in self.members:
-                if member.is_any():
-                    return ANY
-
                 if member.kind == 'dict':
                     result = join(result, member.entry_fact(key))
                     found = True
@@ -252,10 +249,6 @@ class TypeFact:
             result = BOTTOM
             found = False
             for member in self.members:
-                if member.is_any():
-                    # ANY may be a dict with any entry, so no entry is exact.
-                    return None
-
                 if member.kind != 'dict':
                     continue
 
@@ -293,12 +286,6 @@ class TypeFact:
             return TypeFact(kind=kind)
 
         if self.is_union():
-            # ANY is not a member that can be dropped: it may be a value of the
-            # tested kind, whose details are unknown.  The true edge therefore
-            # yields the kind without a more precise member.
-            if any(member.is_any() for member in self.members):
-                return TypeFact(kind=kind)
-
             kept = [member for member in self.members if member.kind == kind]
             return make_union(kept)
 
@@ -315,11 +302,6 @@ class TypeFact:
             return self
 
         if self.is_union():
-            # Removing the tested kind from ANY leaves ANY: the value may still
-            # be something the analysis could not name.
-            if any(member.is_any() for member in self.members):
-                return ANY
-
             kept = [member for member in self.members if member.kind != kind]
             return make_union(kept)
 
@@ -414,7 +396,19 @@ def make_union(facts: list[TypeFact] | tuple[TypeFact, ...], depth: int = 0) -> 
 
 
 def _add_member(members: list[TypeFact], fact: TypeFact, depth: int = 0) -> list[TypeFact] | None:
-    """Add `fact` to `members`, merging a member of the same kind; None if over the limit."""
+    """
+    Add `fact` to `members`, merging a member of the same kind.
+
+    None means the union cannot describe the result and must become ANY: either
+    it would exceed the arm limit, or `fact` is ANY, or merging it into a member
+    of its own kind yielded ANY because the nesting bound was reached.  A union
+    may not hold ANY as a member.  ANY absorbs every fact, so a union with an ANY
+    member is neither top nor a join of the arms its members name, and two such
+    unions are each below the other, so a fixed point cannot converge on them.
+    """
+    if fact.is_any():
+        return None
+
     if fact.is_union():
         for member in fact.members:
             result = _add_member(members, member, depth)
@@ -427,7 +421,11 @@ def _add_member(members: list[TypeFact], fact: TypeFact, depth: int = 0) -> list
 
     for index, existing in enumerate(members):
         if existing.kind == fact.kind:
-            members[index] = _merge_known(existing, fact, depth + 1)
+            merged = _merge_known(existing, fact, depth + 1)
+            if merged.is_any():
+                return None
+
+            members[index] = merged
             return members
 
     if len(members) >= _MAX_UNION_ARMS:

@@ -62,7 +62,11 @@ TypeFact = Bottom | Known(kind, struct_type?, enum_type?, container?) | Union{..
 absorbs. `Union` holds facts of different known kinds, is flattened, and is
 deduplicated. It is bounded at four members; a join that would exceed the bound
 falls back to `Any`, because a larger union no longer decides a guard and the
-join must stay cheap.
+join must stay cheap. A union never holds `Any` as a member: `Any` absorbs every
+fact, so a union holding it names nothing its other members say, and two unions
+differing only in which `Any` members they hold are each below the other, which
+no fixed point can converge on. A join that would need such a member — two
+members of the same kind whose merge exceeds the nesting bound — is `Any`.
 
 Two facts of the same `Known` kind join their container components rather than
 becoming `Any`:
@@ -103,13 +107,12 @@ The component is a may-description of what a container can hold.
 - A container component of `None` means no information about the contents. A
   join where either side has no component yields no component: the paths do not
   agree closely enough to say what the value holds.
-- **A union that contains `Any` contributes `Any` to a read of its contents.**
-  `Any` may be a container of any kind holding anything, so the named arms do
-  not describe the value. An element or entry read from such a union is `Any`;
-  in particular it is not enough to join the element facts of the arms that
-  happen to be containers. The same rule governs refinement: on the true edge
-  of a type test the union narrows to the tested kind without a more precise
-  arm, and on the false edge it stays `Any`.
+- **`Any` reaches a read as `Any`, never as a union arm.** `Any` may be a
+  container of any kind holding anything, so the named arms of a union do not
+  describe the value it stands for. Because a union cannot hold `Any` as a
+  member, an arm of a union is always a named kind: a read joins the element
+  facts of the arms that are containers, and `Any` in that position arises only
+  from the value itself being `Any`, which absorbs the join anyway.
 
 This is a *may* lattice in every position. The join is a union, never an
 intersection. The seed of a loop is not a veto; it is one of the values the
@@ -242,6 +245,11 @@ two are one decision because the element fact needs the union to describe a
   collection can be typed by joining what it stores.
 - The lattice has one join and one fixed point. No pass has to consult a second
   domain, and the reverted intersection/seed/back-edge problems do not arise.
+- Every join is monotone on the whole fact, including at the arm and nesting
+  bounds: a bound widens to `Any` rather than leaving a fact that cannot be
+  compared with another, so the worklist settled on the prelude's recursive
+  merge helper instead of exhausting its step budget and erasing the facts of
+  the whole program.
 
 ### Negative
 
@@ -249,10 +257,12 @@ two are one decision because the element fact needs the union to describe a
   so the work budget for constants and the four-arm union bound are part of the
   design rather than an implementation detail.
 - The static guard count can rise even while executed guards fall. A union
-  that contains `Any` now yields `Any` to an element read, so guards the old
-  analysis omitted unsoundly are restored; the field check in `csv-encode` is
-  the worked example. The target is executed instructions on paths a program
-  actually takes, not the number of checks in the listing.
+  of kinds cannot decide an element read the way one kind can, and a value the
+  analysis cannot name is `Any` and reads as `Any`, where the old analysis read
+  the element of the one kind it happened to name. Guards it omitted unsoundly
+  are restored; the field check in `csv-encode` is the worked example. The
+  target is executed instructions on paths a program actually takes, not the
+  number of checks in the listing.
 - A recursive function that maps a container into itself would build a fact
   whose element is the fact, one level per iteration. Container nesting is
   therefore bounded (six levels), and the guard-insertion fixed point has an

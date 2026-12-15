@@ -76,6 +76,7 @@ from menai.cfg.menai_cfg_type_fact import (
     BOTTOM,
     ContainerFact,
     TypeFact,
+    _MAX_FACT_DEPTH,
     fact_for_value,
     join,
     make_union,
@@ -88,6 +89,30 @@ def _build_cfg(source: str):
     """Compile source through the full CFG pass pipeline and return the CFG."""
     compiler = MenaiCompiler()
     return compiler.compile_to_cfg(source)
+
+
+def _nested(depth: int, fact: TypeFact) -> TypeFact:
+    """Return `fact` wrapped in `depth` levels of vector container facts."""
+    for _ in range(depth):
+        fact = TypeFact(kind='vector', container=ContainerFact(element=fact))
+
+    return fact
+
+
+def _holds_any_member(fact: TypeFact) -> bool:
+    """True if `fact` is a union, at any depth, that holds ANY as a member."""
+    if fact.is_union() and any(member.is_any() for member in fact.members):
+        return True
+
+    container = fact.container
+    if container is None:
+        return any(_holds_any_member(member) for member in fact.members)
+
+    return (
+        any(_holds_any_member(member) for member in fact.members)
+        or _holds_any_member(container.element)
+        or any(_holds_any_member(value) for _, value in container.entries)
+    )
 
 
 def _field_ops(cfg) -> list[tuple[str, list]]:
@@ -645,13 +670,11 @@ class TestTypeFactJoin:
     def test_a_true_edge_narrows_any_to_the_tested_kind(self):
         assert ANY.with_kind('integer') == TypeFact(kind='integer')
 
-    def test_a_true_edge_on_a_union_containing_any_is_tagless(self):
-        fact = make_union([ANY, TypeFact(kind='integer')])
-        assert fact.with_kind('string') == TypeFact(kind='string')
-
-    def test_a_false_edge_on_a_union_containing_any_stays_any(self):
-        fact = make_union([ANY, TypeFact(kind='integer')])
-        assert fact.without_kind('string') == ANY
+    def test_a_union_that_would_hold_any_is_any(self):
+        """ANY absorbs a union arm, so the union is ANY rather than a union."""
+        assert make_union([ANY, TypeFact(kind='integer')]) == ANY
+        assert make_union([TypeFact(kind='integer'), ANY]) == ANY
+        assert make_union([make_union([ANY, TypeFact(kind='integer')])]) == ANY
 
     def test_a_constant_vector_records_its_element_fact(self):
         fact = fact_for_value(MenaiVector(elements=(MenaiInteger(1), MenaiInteger(2))))
@@ -680,6 +703,42 @@ class TestTypeFactJoin:
         vec = MenaiStructType('vec', 2, ('x', 'y'))
         assert join(TypeFact(kind='struct', struct_type=point),
                     TypeFact(kind='struct', struct_type=vec)) == TypeFact(kind='struct')
+
+    def test_a_join_never_builds_a_union_holding_any(self):
+        """
+        A join never builds a union with an ANY member, at any nesting depth.
+
+        ANY absorbs every fact, so a union holding it describes nothing that its
+        other members name, and two unions that differ only in which ANY members
+        they hold are each below the other.  A fixed point over such facts does
+        not converge, so the join must produce ANY itself instead.
+        """
+        integer = TypeFact(kind='integer')
+        text = TypeFact(kind='string')
+        mixed = make_union([integer, text])
+        for depth in range(_MAX_FACT_DEPTH + 2):
+            for left, right in [
+                (integer, text),
+                (_nested(depth, integer), _nested(depth, text)),
+                (_nested(depth, integer), _nested(depth + 1, text)),
+                (_nested(depth, integer), integer),
+                (_nested(depth, integer), TypeFact(kind='vector')),
+                (_nested(depth, mixed), _nested(depth, integer)),
+                (_nested(depth, integer), _nested(depth, mixed)),
+                (_nested(depth, mixed), _nested(depth, make_union([text, integer]))),
+            ]:
+                assert not _holds_any_member(join(left, right))
+
+    def test_a_union_merge_at_the_nesting_bound_is_any(self):
+        """
+        Merging two members of the same kind at the nesting bound yields ANY.
+
+        The merged member cannot be described, so the union cannot be either;
+        keeping ANY as the member would leave a fact that joins to nothing.
+        """
+        left = TypeFact(kind='string')
+        right = TypeFact(kind='boolean')
+        assert make_union([left, right, left, right], _MAX_FACT_DEPTH - 1) == ANY
 
 
 SHADOWED_DICT_SRC = """
