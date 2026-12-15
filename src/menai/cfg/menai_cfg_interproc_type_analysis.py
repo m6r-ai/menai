@@ -20,7 +20,10 @@ Across functions the pass propagates the fact of each call argument into the
 corresponding parameter of the callee.  Because a caller's argument facts
 depend on the caller's parameter facts, which depend on the callers of the
 caller, this is iterated to a fixed point.  The fact lattice is finite and the
-join is monotone, so the fixed point is reached.
+join is monotone, bounds included, so the fixed point is reached.  A step budget
+keeps a fact that is nonetheless not settling from consuming the compilation: it
+widens the functions that are still changing, and those they recurse with, and
+leaves every other function at the facts it proved (see `_MAX_ANALYSIS_STEPS`).
 
 Call sites within a recursion cycle are handled specially.  A call inside a
 cycle has its arguments computed from the very parameters the call would be
@@ -168,10 +171,13 @@ from menai.menai_value import (
 _STRUCT_PRESERVING_OPS = {'struct-with'}
 
 # A safety valve for a fact that keeps growing instead of settling.  The
-# worklist normally converges; a recursive container that contains itself can
-# still add a level per visit faster than the depth bound can trim it.  On
-# exhaustion every function is saturated to ANY, which is conservative: the
-# analysis reports nothing as proven and guard insertion emits every check.
+# worklist normally converges; a fact that is not monotone in some quantity can
+# still change on every visit.  On exhaustion the functions that are still
+# changing, and the functions they recurse with, are saturated to ANY, which is
+# conservative: the analysis reports nothing as proven for those and guard
+# insertion emits every check there.  Saturation is absorbing, so the rest of
+# the program settles as it would have without the valve and keeps the facts it
+# proved: one non-convergent function costs itself and no more.
 _MAX_ANALYSIS_STEPS = 500
 
 # Builtins that read or write a struct field by symbol name.
@@ -390,7 +396,6 @@ class _FunctionInfo:
         self.param_callee_unknown: list[bool] = [False] * func.param_count()
         self.return_fact: TypeFact = BOTTOM
         self.value_facts: dict[int, TypeFact] = {}
-        self.const_facts: dict[int, TypeFact] = {}
         self.field_facts: dict[int, StructFieldFacts] = {}
         self.external_param_fields: list[StructFieldFacts | None] = [
             None
@@ -417,6 +422,29 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
         self._scc_of: dict[int, int] = {}
         self._grounded_sccs: set[int] = set()
         self._context: MenaiCFGContext | None = None
+        self._constant_facts: dict[int, tuple[MenaiValue, TypeFact]] = {}
+
+    def _constant_fact(self, value: MenaiValue) -> TypeFact:
+        """
+        Return the type fact of a constant value, computing it at most once.
+
+        Inlining copies a constant instruction into every function that reads it,
+        and the analysis revisits a function as its inputs change, so the same
+        constant value would otherwise be walked once per copy per visit.  The
+        walk is the expensive part of the analysis on a program whose literals
+        are large tables, so it is memoised by the value's identity.
+
+        The value is stored with its fact so that its address cannot be reused
+        while it is cached (ADR-0080).  The cache is emptied per module, so it
+        holds a module's literals for one compilation and no longer.
+        """
+        entry = self._constant_facts.get(id(value))
+        if entry is not None and entry[0] is value:
+            return entry[1]
+
+        fact = limit_fact_depth(fact_for_value(value))
+        self._constant_facts[id(value)] = (value, fact)
+        return fact
 
     def _optimize_module(
         self,
@@ -425,6 +453,7 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
     ) -> tuple[MenaiCFGFunction, bool]:
         """Run the interprocedural analysis and rewrite struct field access."""
         self._context = context
+        self._constant_facts = {}
         functions = collect_functions(root)
         parent_of = _parent_map(root)
         info_of: dict[int, _FunctionInfo] = {}
@@ -1238,12 +1267,28 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
 
         worklist = deque(id(info.func) for info in infos)
         queued = set(worklist)
+        moving: set[int] = set()
+        given_up: set[int] = set()
         steps = 0
         while worklist:
             steps += 1
             if steps > _MAX_ANALYSIS_STEPS:
-                self._saturate_all(infos)
-                return
+                candidates = moving - given_up
+                if not candidates:
+                    self._saturate_all(infos)
+                    return
+
+                # Each firing gives up on at least one function it had not given
+                # up on before, so the valve fires at most once per function.  The
+                # rest of the program gets a fresh budget and is re-processed once,
+                # because a saturated function's own values still derive from its
+                # constants.
+                given_up |= self._saturate_moving(infos, info_of, candidates)
+                queued.clear()
+                worklist = deque(id(info.func) for info in infos)
+                queued.update(worklist)
+                moving = set()
+                steps = 0
 
             func_id = worklist.popleft()
             queued.discard(func_id)
@@ -1251,13 +1296,21 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
 
             previous_facts = info.value_facts
             facts = self._intra_propagate_memoised(info, info_of)
+            callees = self._propagate_call_args(info, facts, info_of)
+            return_changed = self._propagate_return_fact(info, facts, info_of)
 
-            for callee_id in self._propagate_call_args(info, facts, info_of):
+            # A parameter fact moves while a caller is processed, so a function is
+            # still moving if this visit changed its values or its return fact.
+            moving.discard(func_id)
+            if facts != previous_facts or return_changed:
+                moving.add(func_id)
+
+            for callee_id in callees:
                 if callee_id not in queued:
                     worklist.append(callee_id)
                     queued.add(callee_id)
 
-            if self._propagate_return_fact(info, facts, info_of):
+            if return_changed:
                 for caller_id in callers_of[func_id]:
                     if caller_id not in queued:
                         worklist.append(caller_id)
@@ -1279,14 +1332,48 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
         consumer can rely on a fact that the analysis did not finish proving.
         """
         for info in infos:
-            info.param_facts = [ANY] * info.func.param_count()
-            info.return_fact = ANY
-            info.value_facts = {
-                value_id: ANY for value_id in _value_defs(info.func)
-            }
-            info.field_facts = {}
-            info.param_fields = [ANY_FIELDS] * info.func.param_count()
-            info.return_fields = ANY_FIELDS
+            _saturate(info)
+
+    def _saturate_moving(
+        self,
+        infos: list['_FunctionInfo'],
+        info_of: dict[int, '_FunctionInfo'],
+        moving: set[int],
+    ) -> set[int]:
+        """
+        Saturate the functions that are still changing, and their recursion
+        components; return the functions it widened.
+
+        `moving` holds the functions whose facts changed on their most recent
+        visit.  Those are the ones the worklist cannot settle, so they and the
+        functions they recurse with are widened to ANY.  Saturation is
+        absorbing: a caller joins its callee's return fact into its own, and a
+        join with ANY is ANY, so no caller can restore what was given up here.
+        Nothing else is widened, which is what keeps the cost of one
+        non-convergent function to that function rather than to the program.
+
+        A saturated function's own values still derive from its constants, so
+        it can look like it is moving again on the next round; returning the set
+        lets the caller count it as given up rather than widen it twice.
+        """
+        members: dict[int, set[int]] = {}
+        for info in infos:
+            members.setdefault(self._scc_of[id(info.func)], set()).add(id(info.func))
+
+        pending = list(moving)
+        saturated: set[int] = set()
+        while pending:
+            func_id = pending.pop()
+            if func_id in saturated:
+                continue
+
+            saturated.add(func_id)
+            pending.extend(members[self._scc_of[func_id]])
+
+        for func_id in saturated:
+            _saturate(info_of[func_id])
+
+        return saturated
 
     def _dependency_edges(
         self,
@@ -2089,12 +2176,7 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
     ) -> TypeFact:
         """Determine the result fact of a single instruction."""
         if isinstance(instr, MenaiCFGConstInstr):
-            cached = info.const_facts.get(instr.result.id)
-            if cached is None:
-                cached = limit_fact_depth(fact_for_value(instr.value))
-                info.const_facts[instr.result.id] = cached
-
-            return cached
+            return self._constant_fact(instr.value)
 
         if isinstance(instr, MenaiCFGMakeStructInstr):
             return TypeFact(kind='struct', struct_type=instr.struct_type)
@@ -3128,6 +3210,24 @@ def _flag_unknown_params(
             changed = True
 
     return changed
+
+
+def _saturate(info: '_FunctionInfo') -> None:
+    """
+    Replace one function's type and field facts with ANY.
+
+    ANY is the top of both lattices, so guard insertion emits a check at every
+    typed use and no consumer can rely on a fact the analysis did not finish
+    proving.
+    """
+    info.param_facts = [ANY] * info.func.param_count()
+    info.return_fact = ANY
+    info.value_facts = {
+        value_id: ANY for value_id in _value_defs(info.func)
+    }
+    info.field_facts = {}
+    info.param_fields = [ANY_FIELDS] * info.func.param_count()
+    info.return_fields = ANY_FIELDS
 
 
 def _value_defs(func: MenaiCFGFunction) -> dict[int, object]:

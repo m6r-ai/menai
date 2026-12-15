@@ -269,6 +269,16 @@ two are one decision because the element fact needs the union to describe a
   iteration limit that falls back to the analysis baseline. Exceeding either
   forfeits precision and emits more guards; it never changes a result, and it
   keeps compilation terminating.
+- The interprocedural propagation has a step budget as its own valve, because a
+  fact that is not monotone in some quantity can still change on every visit.
+  Exhausting it widens to `Any` the functions that are still changing and the
+  functions they recurse with, and leaves the rest of the program at the facts
+  it proved. Saturation is absorbing, so a caller cannot restore what was given
+  up and the valve fires at most once per function. Widening the whole program
+  instead — which is what the valve did before this was made local — costs a
+  program every proof it had, because of one function it could not analyse:
+  measured on the benchmark corpus, it turned six suites from a small gain into
+  a 3–18% regression each.
 - A join where one side has no container component loses the component. A
   branch that produces a container on one path and an untyped value on the
   other is still unknown after the join; that is conservative and expected.

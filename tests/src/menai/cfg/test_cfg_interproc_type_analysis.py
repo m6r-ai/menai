@@ -65,9 +65,11 @@ from menai.cfg.menai_cfg import (
     MenaiCFGStructGetIndexedInstr,
     MenaiCFGStructWithIndexedInstr,
 )
+from menai.cfg import menai_cfg_interproc_type_analysis as interproc
 from menai.cfg.menai_cfg_interproc_type_analysis import (
     MenaiCFGInterprocTypeAnalysis,
     _FunctionInfo,
+    _call_graph_sccs,
     _parent_map,
 )
 from menai.cfg.menai_cfg_optimization_pass import collect_functions
@@ -89,6 +91,22 @@ def _build_cfg(source: str):
     """Compile source through the full CFG pass pipeline and return the CFG."""
     compiler = MenaiCompiler()
     return compiler.compile_to_cfg(source)
+
+
+def _analysis_state(source: str):
+    """
+    Return (analysis, infos, info_of) for a program, without changing its facts.
+
+    The analysis object carries the call graph's recursion components, which is
+    what the step budget's valve reads.
+    """
+    cfg = _build_cfg(source)
+    infos = [_FunctionInfo(func) for func in collect_functions(cfg)]
+    info_of = {id(info.func): info for info in infos}
+    analysis = MenaiCFGInterprocTypeAnalysis()
+    analysis._scc_of = _call_graph_sccs(infos)
+
+    return analysis, infos, info_of
 
 
 def _nested(depth: int, fact: TypeFact) -> TypeFact:
@@ -739,6 +757,110 @@ class TestTypeFactJoin:
         left = TypeFact(kind='string')
         right = TypeFact(kind='boolean')
         assert make_union([left, right, left, right], _MAX_FACT_DEPTH - 1) == ANY
+
+
+MEMOISED_LITERAL_SRC = """
+(let ((row (vector 1 2 3))
+      (grid (vector (vector 1 2 3) (vector 4 5 6))))
+  (integer+ (vector-nth row 0) (vector-nth (vector-nth grid 1) 2)))
+"""
+
+
+RECURSIVE_HELPER_SRC = """
+(let ((fib (lambda (n)
+             (if (integer<=? n 1)
+                 n
+                 (integer+ (fib (integer- n 1)) (fib (integer- n 2)))))))
+  (fib 6))
+"""
+
+
+class TestConstantFactMemoisation:
+    """A constant value's fact is walked once per module, however often it is read."""
+
+    def test_one_walk_per_distinct_constant_value(self, monkeypatch):
+        """
+        The same literal reached from several functions is described once.
+
+        Inlining copies a constant instruction into every function that reads
+        it, and the analysis revisits a function as its inputs change, so
+        without the cache the walk repeats once per copy per visit.
+        """
+        walked = []
+        original = interproc.fact_for_value
+
+        def record(value):
+            walked.append(value)
+            return original(value)
+
+        monkeypatch.setattr(interproc, 'fact_for_value', record)
+        _build_cfg(MEMOISED_LITERAL_SRC)
+
+        assert walked, "the program's literals were never described"
+        assert len(walked) == len({id(value) for value in walked})
+
+    def test_the_same_value_is_described_once(self, monkeypatch):
+        """A value already described is not walked again."""
+        calls = []
+        original = interproc.fact_for_value
+
+        def record(value):
+            calls.append(value)
+            return original(value)
+
+        monkeypatch.setattr(interproc, 'fact_for_value', record)
+        analysis = MenaiCFGInterprocTypeAnalysis()
+        value = MenaiVector(elements=(MenaiInteger(1), MenaiInteger(2)))
+
+        assert analysis._constant_fact(value) == analysis._constant_fact(value)
+        assert calls == [value]
+
+
+class TestStepBudgetValve:
+    """The step budget widens only the functions that are still changing."""
+
+    def test_only_the_moving_function_is_saturated(self):
+        """
+        A function that has settled keeps its facts when another does not.
+
+        Widening every function would erase the type information of a program
+        because of one function it cannot analyse, which is what the valve cost
+        before it was local.
+        """
+        analysis, infos, info_of = _analysis_state(RECURSIVE_HELPER_SRC)
+        helper = next(info for info in infos if info.func.binding_name == 'fib')
+        other = [info for info in infos if info is not helper]
+        assert other
+
+        assert analysis._saturate_moving(infos, info_of, {id(helper.func)}) == {id(helper.func)}
+        assert helper.return_fact == ANY
+        assert all(info.return_fact == BOTTOM for info in other)
+
+    def test_the_whole_recursion_component_is_saturated(self):
+        """
+        A recursive function and the functions it recurses with are widened together.
+
+        They feed each other's facts, so widening one alone would leave the
+        other able to restore it.
+        """
+        analysis, infos, info_of = _analysis_state(RECURSIVE_HELPER_SRC)
+        helper = next(info for info in infos if info.func.binding_name == 'fib')
+
+        saturated = analysis._saturate_moving(infos, info_of, {id(helper.func)})
+
+        component = {func_id for func_id in (id(info.func) for info in infos)
+                     if analysis._scc_of[func_id] == analysis._scc_of[id(helper.func)]}
+        assert saturated == component
+
+    def test_an_exhausted_budget_still_compiles_and_runs(self, menai, monkeypatch):
+        """
+        Exhausting the budget only widens facts, so the program still runs.
+
+        A widened fact emits a guard where a proof is missing; it never changes
+        what the program computes.
+        """
+        monkeypatch.setattr(interproc, '_MAX_ANALYSIS_STEPS', 4)
+        assert menai.evaluate_and_format(RECURSIVE_HELPER_SRC) == "8"
 
 
 SHADOWED_DICT_SRC = """
