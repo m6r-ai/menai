@@ -1936,31 +1936,27 @@ menai_function_equal(MenaiValue *a, MenaiValue *b)
 /*
  * Integer construction.
  *
- * These return a MenaiValue * because the result is a fixnum whenever the value
- * is in range; only an out-of-range value becomes a boxed MenaiInteger, and that
- * box is a bignum.  A caller that needs a typed MenaiInteger * is therefore a
- * caller doing something wrong, because it can only be right for a value already
- * known to be out of range.
+ * A value that is in the fixnum range is built with menai_make_fixnum at the point
+ * of use, which is most of them: a byte, a codepoint, a length, an arity and a bit
+ * operation on two fixnums cannot leave the range.  Say that at the call site rather
+ * than routing the value through a constructor, which reads as an allocation that
+ * does not happen.
  *
- * The constructor is the single point that decides representation, so no value
- * ever exists in both forms.  Hashing, equality and the type predicates all rely
- * on that.
+ * These two are for a value that may not be a fixnum.  They return a MenaiValue *
+ * rather than a MenaiInteger * because the result may still be a fixnum: from_bigint
+ * demotes a value that turns out to be in range.  It is the single point that decides
+ * representation, so no value ever exists in both forms, and hashing, equality and
+ * the type predicates all rely on that.  A caller that needs a typed MenaiInteger *
+ * is therefore a caller doing something wrong, because it can only be right for a
+ * value already known to be out of range.
  */
 MenaiValue *alloc_menai_integer_from_long(MenaiVMState *vs, int64_t n);
+MenaiValue *alloc_menai_integer_from_bigint(MenaiVMState *vs, MenaiBigInt src);
 
 static inline void
 menai_integer_final(MenaiVMState *vs, MenaiInteger *self)
 {
     menai_bigint_final(vs, &self->big);
-}
-
-MenaiValue *alloc_menai_integer_from_long_long(MenaiVMState *vs, int64_t n);
-MenaiValue *alloc_menai_integer_from_bigint(MenaiVMState *vs, MenaiBigInt src);
-
-static inline MenaiValue *
-alloc_menai_integer_from_ssize_t(MenaiVMState *vs, ssize_t n)
-{
-    return alloc_menai_integer_from_long(vs, (int64_t)n);
 }
 
 static inline hash_t

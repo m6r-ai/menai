@@ -112,11 +112,29 @@ wrong answer silently rather than boxing. `long` is only for values that really 
 sized — a byte value, a radix that has been validated, a count compared against a small
 field — and a value on its way into one is range-checked, not cast.
 
-`alloc_menai_integer_from_*` returns a `MenaiValue *`, not a `MenaiInteger *`, because the
-result is usually a fixnum. They are the only place that chooses a representation, and they
-choose from the value alone. A second path that built an integer would produce two forms of
-one value and break hashing, equality and every dict keyed on it — which is also why
-`alloc_menai_integer_from_bigint` must test the fixnum range rather than "fits a long".
+An opcode builds a result that cannot leave the fixnum range with `menai_make_fixnum` at the
+point of use — a byte, a codepoint, a length, an index, an arity, and a bit operation or a
+right shift of fixnums are all cases. Do not route one of those through a constructor: it
+reads as an allocation that does not happen, and it invites a null check on a path that
+cannot fail.
+
+`alloc_menai_integer_from_long` and `alloc_menai_integer_from_bigint` are for a value that may
+not be a fixnum. They return a `MenaiValue *`, not a `MenaiInteger *`, because the result may
+still be one. `alloc_menai_integer_from_bigint` is the only place that chooses a
+representation, and it chooses from the value alone, which is also why it must test the fixnum
+range rather than "fits a long". A second path that built an integer would produce two forms of
+one value and break hashing, equality and every dict keyed on it.
+
+The caller does the range test, so `alloc_menai_integer_from_long` does not repeat it:
+an out-of-range value takes the boxing path and an in-range one never reaches it. It still
+builds the box through `alloc_menai_integer_from_bigint`, so a forgotten call-site test
+produces a canonical value rather than a second representation of one.
+
+Read the value out of the source *before* releasing the destination register, because the
+source may be that same register: for `(string-length s)` with a non-constant `s`, the
+compiler puts `s` in the destination, so reading `a->length` after the release reads a freed
+block and yields whatever the reused memory now holds. The value goes into a local first, and
+the store into `frame_regs[dest]` comes last.
 
 ### Floats follow the same pattern with a different window
 

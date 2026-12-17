@@ -3,9 +3,11 @@
  *
  * Integers have two representations: a fixnum immediate when the value is in
  * [MENAI_FIXNUM_MIN, MENAI_FIXNUM_MAX], and a boxed MenaiInteger holding a
- * MenaiBigInt otherwise.  The constructors below are the only place that chooses,
- * so a given value is always represented the same way and the immediate and boxed
- * paths for hashing and equality cannot disagree.
+ * MenaiBigInt otherwise.  A caller that knows its value is in the fixnum range
+ * builds it with menai_make_fixnum, which is most of them; the constructors below
+ * are for a value that may not be one.  alloc_menai_integer_from_bigint is what
+ * still decides, so a given value is always represented the same way and the
+ * immediate and boxed paths for hashing and equality cannot disagree.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -15,10 +17,14 @@
 MenaiValue *
 alloc_menai_integer_from_long(MenaiVMState *vs, int64_t n)
 {
-    if (menai_fixnum_in_range(n)) {
-        return menai_make_fixnum(n);
-    }
-
+    /*
+     * The caller has already established that n is outside the fixnum range, so
+     * this only has to build the boxed form.  It goes through
+     * alloc_menai_integer_from_bigint rather than filling a MenaiInteger directly,
+     * because that demotes an in-range value: a call site that forgets its range
+     * test then produces a canonical value rather than a second representation of
+     * one, and hashing and equality stay consistent.
+     */
     MenaiBigInt big;
     menai_bigint_init(&big);
     if (menai_bigint_from_int64(vs, n, &big) < 0) {
@@ -26,12 +32,6 @@ alloc_menai_integer_from_long(MenaiVMState *vs, int64_t n)
     }
 
     return alloc_menai_integer_from_bigint(vs, big);
-}
-
-MenaiValue *
-alloc_menai_integer_from_long_long(MenaiVMState *vs, int64_t n)
-{
-    return alloc_menai_integer_from_long(vs, n);
 }
 
 MenaiValue *

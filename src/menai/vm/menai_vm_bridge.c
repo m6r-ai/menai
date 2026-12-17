@@ -677,7 +677,12 @@ slow_integer_to_fast(MenaiVMState *vs, PyObject *src)
         }
 
         Py_DECREF(v);
-        return alloc_menai_integer_from_long(vs, lv);
+        int64_t n = (int64_t)lv;
+        if (menai_fixnum_in_range(n)) {
+            return menai_make_fixnum(n);
+        }
+
+        return alloc_menai_integer_from_long(vs, n);
     }
 
     int sign = 0;
