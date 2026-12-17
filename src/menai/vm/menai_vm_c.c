@@ -775,9 +775,37 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
     Frame *frame = &frames[1];
     int instr_count = 0;
     int cur_ip = 0;
+
+    /*
+     * The instruction pointer lives in this local, not in frame->ip.  A frame
+     * struct sits in the array below and is reachable through a pointer the
+     * compiler cannot prove does not alias the register file, so `instrs[...]`
+     * and `instrs[frame->ip++]` are a load and a store on the critical path of
+     * every instruction.  The local is written back to the frame only at the
+     * points that leave this instruction stream: a call, which suspends the
+     * frame, and a return, which resumes its caller's.
+     */
+    int ip = frame->ip;
     MenaiValue **frame_regs = frame->frame_regs;
     MenaiValue **constants_items = frame->constants_items;
     uint64_t *instrs = frame->instrs;
+
+    /*
+     * Profiling is a property of the run, not of an instruction.  It is enabled
+     * before execute_loop is entered and cannot change while it runs, but the
+     * compiler cannot know that: every opcode body hands `vs` to a function
+     * that may write it, so the flag would be reloaded from the VM state on
+     * every instruction, from a cache line that holds none of the hot state,
+     * since _profile sits behind its counter array.  Deciding once also
+     * removes the address arithmetic the counters need from every iteration.
+     *
+     * menai_vm_enable_profiling sets the profile and trace flags together and
+     * menai_vm_prepare_trace sizes both arrays, so one test governs both.  The
+     * loop relied on that pairing before the pointers were hoisted.
+     */
+    const int profiling = vs->_profile.enabled;
+    MenaiProfileData *prof = profiling ? &vs->_profile : NULL;
+    MenaiTraceData *trace_data = profiling ? &vs->_trace : NULL;
 
     while (1) {
         /* Cancellation check */
@@ -791,8 +819,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         }
 
         /* Fetch and decode instruction */
-        cur_ip = frame->ip;
-        uint64_t word = instrs[frame->ip++];
+        cur_ip = ip;
+        uint64_t word = instrs[ip++];
         int opcode = (int)((word >> OPCODE_SHIFT) & OPCODE_MASK);
         int dest = (int)((word >> DEST_SHIFT) & FIELD_MASK);
         int src0 = (int)((word >> SRC0_SHIFT) & FIELD_MASK);
@@ -850,16 +878,16 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         }
 #endif
 
-        if (vs->_profile.enabled) {
-            vs->_profile.opcode_counts[opcode]++;
-            vs->_profile.total_instructions++;
+        if (profiling) {
+            prof->opcode_counts[opcode]++;
+            prof->total_instructions++;
 
             /*
              * cur_ip is the index of the instruction just fetched, so
              * frame->instr_base + cur_ip is its global ordinal.  The trace
              * arrays are sized to the code tree by menai_vm_prepare_trace.
              */
-            vs->_trace.instr_counts[frame->instr_base + cur_ip]++;
+            trace_data->instr_counts[frame->instr_base + cur_ip]++;
         }
 
         switch (opcode) {
@@ -942,14 +970,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         }
 
         case OP_JUMP: {
-            frame->ip = src0;
+            ip = src0;
             break;
         }
 
         case OP_JUMP_IF_FALSE: {
             if (menai_is_false(frame_regs[src0])) {
                 int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
-                frame->ip = src1;
+                ip = src1;
             }
 
             break;
@@ -958,7 +986,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_JUMP_IF_TRUE: {
             if (menai_is_true(frame_regs[src0])) {
                 int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
-                frame->ip = src1;
+                ip = src1;
             }
 
             break;
@@ -972,12 +1000,12 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             if (menai_integer_to_int64(frame_regs[src0], &index) == 0) {
                 long long target = (long long)index - t->min;
                 if (target >= 0 && target < (long long)t->count) {
-                    frame->ip = t->targets[target];
+                    ip = t->targets[target];
                     break;
                 }
             }
 
-            frame->ip = t->default_target;
+            ip = t->default_target;
             break;
         }
 
@@ -988,7 +1016,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             long long target = (long long)e->variant_index - t->min;
 
             if (target >= 0 && target < (long long)t->count) {
-                frame->ip = t->targets[target];
+                ip = t->targets[target];
                 break;
             }
 
@@ -1004,7 +1032,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            frame->ip = t->default_target;
+            ip = t->default_target;
             break;
         }
 
@@ -1039,6 +1067,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             menai_value_release(vs, regs[frame->base + saved_return_dest]);
             regs[frame->base + saved_return_dest] = retval;
 
+            ip = frame->ip;
             frame_regs = frame->frame_regs;
             constants_items = frame->constants_items;
             instrs = frame->instrs;
@@ -1064,6 +1093,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 menai_value_release(vs, regs[frame->base + saved_return_dest]);
                 regs[frame->base + saved_return_dest] = retval;
 
+                ip = frame->ip;
                 frame_regs = frame->frame_regs;
                 constants_items = frame->constants_items;
                 instrs = frame->instrs;
@@ -1091,6 +1121,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 menai_value_release(vs, regs[frame->base + saved_return_dest]);
                 regs[frame->base + saved_return_dest] = retval;
 
+                ip = frame->ip;
                 frame_regs = frame->frame_regs;
                 constants_items = frame->constants_items;
                 instrs = frame->instrs;
@@ -1122,6 +1153,11 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                     regs = vs->regs;
                 }
 
+                /*
+                 * The caller is suspended here, so its position has to reach its
+                 * frame: this is the point a return to it resumes at.
+                 */
+                frame->ip = ip;
                 frame_depth++;
                 frame++;
                 vm_err = call_setup(vs, frame, callee_co, regs, callee_base, arity, dest, fraw->ncap, fraw->captures, &vm_arity_expected, &vm_arity_callee);
@@ -1133,6 +1169,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 }
 
                 /* call_setup will have changed our frame registers so update them. */
+                ip = frame->ip;
                 frame_regs = frame->frame_regs;
                 constants_items = frame->constants_items;
                 instrs = frame->instrs;
@@ -1283,6 +1320,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 }
 
                 menai_value_release(vs, raw);
+                ip = frame->ip;
                 frame_regs = frame->frame_regs;
                 constants_items = frame->constants_items;
                 instrs = frame->instrs;
@@ -1326,6 +1364,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 menai_value_release(vs, regs[caller->base + saved_return_dest]);
                 regs[caller->base + saved_return_dest] = (MenaiValue *)retval;
                 frame = caller;
+                ip = frame->ip;
                 frame_regs = frame->frame_regs;
                 constants_items = frame->constants_items;
                 instrs = frame->instrs;
@@ -1377,6 +1416,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 menai_value_release(vs, regs[caller->base + saved_return_dest]);
                 regs[caller->base + saved_return_dest] = (MenaiValue *)retval;
                 frame = caller;
+                ip = frame->ip;
                 frame_regs = frame->frame_regs;
                 constants_items = frame->constants_items;
                 instrs = frame->instrs;
@@ -1468,6 +1508,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
                 menai_pool_free(vs, apply_elems);
 
+                frame->ip = ip;
                 frame_depth++;
                 frame++;
                 vm_err = call_setup(vs, frame, callee_co, regs, callee_base, arity, dest, fraw->ncap, fraw->captures, &vm_arity_expected, &vm_arity_callee);
@@ -1479,6 +1520,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 }
 
                 /* call_setup will have changed our frame registers so update them. */
+                ip = frame->ip;
                 frame_regs = frame->frame_regs;
                 constants_items = frame->constants_items;
                 instrs = frame->instrs;
@@ -1670,6 +1712,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
                 menai_value_release(vs, raw_func);
                 menai_pool_free(vs, apply_elems);
+                ip = frame->ip;
                 frame_regs = frame->frame_regs;
                 constants_items = frame->constants_items;
                 instrs = frame->instrs;
@@ -1715,6 +1758,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 menai_value_release(vs, regs[caller->base + saved_return_dest]);
                 regs[caller->base + saved_return_dest] = (MenaiValue *)retval;
                 frame = caller;
+                ip = frame->ip;
                 frame_regs = frame->frame_regs;
                 constants_items = frame->constants_items;
                 instrs = frame->instrs;
@@ -1770,6 +1814,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 menai_value_release(vs, regs[caller->base + saved_return_dest]);
                 regs[caller->base + saved_return_dest] = (MenaiValue *)retval;
                 frame = caller;
+                ip = frame->ip;
                 frame_regs = frame->frame_regs;
                 constants_items = frame->constants_items;
                 instrs = frame->instrs;

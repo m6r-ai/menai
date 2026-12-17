@@ -86,6 +86,11 @@ New features:
 - `string-upcase` skips the expansion lookup for every codepoint below U+00DF, the
   smallest that has one: 1,000,000 uppercases of a 21-codepoint string go from 0.20 s
   to 0.16 s.
+- The VM dispatch loop keeps the instruction pointer in a register, writing it back only
+  across a call or a return.  The benchmark corpus drops 13%; `rubiks-list`'s `7-move` goes
+  from 41.5 ms to 36.6 ms.
+- The dispatch loop reads the profiling flag from a local.  Below the noise floor; kept
+  because it removes a load from every instruction.
 
 Bug fixes:
 

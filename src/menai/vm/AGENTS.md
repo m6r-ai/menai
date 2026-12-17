@@ -44,6 +44,29 @@ locale, not by `printf`/`strtod`; and a bound that changes what a program does i
 
 See [ADR-0082](../../../docs/adr/0082-determinism-is-a-language-property.md).
 
+## The dispatch loop keeps the instruction pointer in a local
+
+`execute_loop` runs the instruction pointer as a C local, `ip`, and writes it into `frame->ip`
+only where control leaves the instruction stream.  A frame struct sits in the `frames` array
+and its address escapes to `call_setup` and to the error path, so the compiler cannot prove
+`frame_regs` does not alias it: reading and advancing `frame->ip` in the loop is a load and a
+store on the critical path of every instruction.  Keeping it in a register is worth about 12%
+on a program that is call- and branch-heavy, and nothing measurable on a case that spends its
+time inside one opcode body.
+
+Two obligations follow, and both are silent when broken:
+
+- **A call stores it.** `OP_CALL` and `OP_APPLY` write `frame->ip = ip` before pushing the
+  callee, because that is the position a return to this frame resumes at.  A tail call does
+  not: it replaces the frame, and `call_setup` sets the new one's `ip` to 0.
+- **Every frame transition reloads it.** A push, a pop and a tail call each end with
+  `ip = frame->ip`, so an opcode added later that pushes or pops a frame must do the same.
+  Forgetting it does not fail loudly: the loop resumes the caller at whatever its frame last
+  held.
+
+Do not restore `frame->ip` as the loop's working copy for consistency with the other opcode
+loops.  They are not per-instruction.
+
 ## A `MenaiValue` must be tag-tested before it is dereferenced
 
 `#none`, the booleans, integers in the fixnum range and floats in the inline window are
