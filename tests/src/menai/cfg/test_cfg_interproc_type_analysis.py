@@ -52,6 +52,9 @@ Covers:
      flag when it is passed on to another function's parameter, however many
      call hops away.  A continuation fetched from a container may return #none,
      so a call through it is not resolved to its known subset alone.
+ 18. The analysis visits functions in an order the program defines, so a program
+     compiles to the same bytecode however many times it is compiled in one
+     process.
 """
 
 import pytest
@@ -874,8 +877,70 @@ class TestStepBudgetValve:
         A widened fact emits a guard where a proof is missing; it never changes
         what the program computes.
         """
-        monkeypatch.setattr(interproc, '_MAX_ANALYSIS_STEPS', 4)
+        monkeypatch.setattr(interproc, '_MAX_ANALYSIS_STEPS_PER_FUNCTION', 0)
         assert menai.evaluate_and_format(RECURSIVE_HELPER_SRC) == "8"
+
+
+SHARED_CALLEE_SRC = """
+(let ((leaf (lambda (n) (if (integer=? n 0) 0 (leaf (integer- n 1)))))
+      (c1 (lambda (n) (if (integer=? n 0) (leaf n) (c1 (integer- n 1)))))
+      (c2 (lambda (n) (if (integer=? n 0) (leaf n) (c2 (integer- n 1)))))
+      (c3 (lambda (n) (if (integer=? n 0) (leaf n) (c3 (integer- n 1)))))
+      (c4 (lambda (n) (if (integer=? n 0) (leaf n) (c4 (integer- n 1))))))
+  (integer+ (c1 3) (integer+ (c2 3) (integer+ (c3 3) (c4 3)))))
+"""
+
+
+def _visit_order(source: str) -> list[tuple[str, int]]:
+    """Compile a program and return the functions the analysis visited, in order."""
+    visited: list[tuple[str, int]] = []
+    original = MenaiCFGInterprocTypeAnalysis._intra_propagate_memoised
+
+    def record(self, info, info_of):
+        visited.append((info.func.binding_name, info.func.source_line))
+        return original(self, info, info_of)
+
+    MenaiCFGInterprocTypeAnalysis._intra_propagate_memoised = record
+    try:
+        MenaiCompiler().compile(source)
+    finally:
+        MenaiCFGInterprocTypeAnalysis._intra_propagate_memoised = original
+
+    return visited
+
+
+class TestDeterministicWorklistOrder:
+    """
+    The analysis visits functions in an order the program defines.
+
+    Functions are identified internally by `id()`, so a worklist built from a
+    set of them runs in the order the allocator handed out addresses.  While the
+    analysis converges that is invisible, but where the step budget runs out it
+    decides which functions are still changing and are therefore widened to ANY,
+    and so which guards the program is compiled with.  The same source would then
+    compile to different bytecode in different processes.
+
+    `SHARED_CALLEE_SRC` has four callers of one function, so the four are queued
+    together when its return fact moves, and an address-ordered worklist puts
+    them in a different order on every compilation.
+    """
+
+    def test_repeated_compilation_visits_the_functions_in_the_same_order(self):
+        """Two compilations of one program visit its functions in the same order."""
+        first = _visit_order(SHARED_CALLEE_SRC)
+        second = _visit_order(SHARED_CALLEE_SRC)
+
+        assert first == second
+
+    def test_repeated_compilation_emits_identical_code(self):
+        """Two compilations of one program emit the same bytecode."""
+        menai = Menai()
+        first = menai.compile(SHARED_CALLEE_SRC)
+        for _ in range(20):
+            again = menai.compile(SHARED_CALLEE_SRC)
+            assert again.instructions == first.instructions
+            assert again.constants == first.constants
+            assert again.code_objects == first.code_objects
 
 
 SHADOWED_DICT_SRC = """

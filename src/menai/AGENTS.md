@@ -230,6 +230,17 @@ guard inserted where none is needed, or omitted where one is, and the emitted co
 being a function of its input.
 See [ADR-0080](../../docs/adr/0080-cache-keys-derive-from-data.md).
 
+The same reasoning applies to an *order*. A pass that runs a worklist over program objects,
+and especially one that stops at a budget, decides by the order it visits them: where a budget
+expires is a point in the sequence, so what the pass gives up on, or leaves unproven, follows
+from that sequence. Program objects are identified by `id()`, so a collection of ids may be a
+key, a membership test or a counter, but it must never be the order a schedule runs in — a set
+of ids iterates by address, which is a property of the process, not of the program. Derive the
+order from the program's structure instead — for functions, their position in
+`collect_functions` — and state a budget in a quantity that scales with the program rather than
+as a flat count a larger program outgrows.
+See [ADR-0090](../../docs/adr/0090-a-schedule-is-derived-from-the-program.md).
+
 The interprocedural analysis' lattice is BOTTOM (no information), a known kind, and ANY
 (conflicting kinds), and the three must stay distinct. BOTTOM is the fixed-point identity, so
 it is not "unknown": a call site with an unknown argument type must degrade the parameter it

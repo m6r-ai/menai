@@ -23,7 +23,8 @@ caller, this is iterated to a fixed point.  The fact lattice is finite and the
 join is monotone, bounds included, so the fixed point is reached.  A step budget
 keeps a fact that is nonetheless not settling from consuming the compilation: it
 widens the functions that are still changing, and those they recurse with, and
-leaves every other function at the facts it proved (see `_MAX_ANALYSIS_STEPS`).
+leaves every other function at the facts it proved (see
+`_MAX_ANALYSIS_STEPS_PER_FUNCTION`).
 
 Call sites within a recursion cycle are handled specially.  A call inside a
 cycle has its arguments computed from the very parameters the call would be
@@ -79,6 +80,23 @@ the known set does.  A parameter flag and the value-level flag of the argument
 that sets it are mutually dependent, so the two are iterated to a joint fixed
 point before any fact is computed.
 
+Determinism
+-----------
+The facts are a pure function of the program.  That is a requirement, not a
+nicety: a fact decides whether a guard is emitted, so a result that depended on
+anything but the source would make the emitted bytecode depend on the run
+(ADR-0080).
+
+The worklist therefore runs in an order the program itself defines.  Functions
+are identified internally by `id()`, which is what makes a set of them an
+unordered collection whose iteration order is a property of the allocator, so
+every place that turns a set of function ids into a schedule orders it by the
+function's position in `collect_functions` instead (`_in_program_order`).  This
+matters most when the step budget runs out: which functions are still changing
+at that moment — and so which ones the valve widens — is a property of the
+order they were visited in, so an order derived from addresses would make the
+truncated analysis settle on a different set of facts in every process.
+
 Rewriting
 ---------
 After the fixed point, for every function the pass rewrites struct field access
@@ -102,6 +120,7 @@ The pass mutates the CFG in place and returns the same root function.
 """
 
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import replace
 
 from menai.cfg.menai_cfg import (
@@ -178,7 +197,15 @@ _STRUCT_PRESERVING_OPS = {'struct-with'}
 # insertion emits every check there.  Saturation is absorbing, so the rest of
 # the program settles as it would have without the valve and keeps the facts it
 # proved: one non-convergent function costs itself and no more.
-_MAX_ANALYSIS_STEPS = 500
+#
+# The budget is a number of visits per function rather than a flat count,
+# because what the valve is looking for is a function that will not settle, and
+# how many visits a program legitimately needs grows with how many functions it
+# has: each one is revisited when an input it depends on moves.  Every module of
+# the standard library's own suite settles within four visits per function, so
+# this leaves a wide margin and the valve stays a genuine last resort instead of
+# firing on ordinary programs.
+_MAX_ANALYSIS_STEPS_PER_FUNCTION = 16
 
 # Builtins that read or write a struct field by symbol name.
 _FIELD_BY_SYMBOL_OPS = {'struct-get', 'struct-with'}
@@ -420,9 +447,22 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
     def __init__(self) -> None:
         """Initialise the per-compilation strongly-connected-component map."""
         self._scc_of: dict[int, int] = {}
+        self._order: dict[int, int] = {}
         self._grounded_sccs: set[int] = set()
         self._context: MenaiCFGContext | None = None
         self._constant_facts: dict[int, tuple[MenaiValue, TypeFact]] = {}
+
+    def _in_program_order(self, func_ids: Iterable[int]) -> list[int]:
+        """
+        Return function ids in the order the program declares their functions.
+
+        A worklist built from a set of ids would otherwise run in the order the
+        allocator handed out addresses, and the facts it settles on are only a
+        function of the program if the order it visits functions in is one too.
+        The position in `collect_functions` is structural: it is the same for
+        every compilation of the same program.
+        """
+        return sorted(func_ids, key=self._order.__getitem__)
 
     def _constant_fact(self, value: MenaiValue) -> TypeFact:
         """
@@ -472,6 +512,7 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
             )
 
         infos = list(info_of.values())
+        self._order = {id(info.func): position for position, info in enumerate(infos)}
 
         self._resolve_all_callees(root, functions, info_of)
         self._propagate_unknown_flags(infos, info_of)
@@ -1274,11 +1315,12 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
         queued = set(worklist)
         moving: set[int] = set()
         given_up: set[int] = set()
+        budget = _MAX_ANALYSIS_STEPS_PER_FUNCTION * len(infos)
         steps = 0
         while worklist:
             steps += 1
-            if steps > _MAX_ANALYSIS_STEPS:
-                candidates = moving - given_up
+            if steps > budget:
+                candidates = self._in_program_order(moving - given_up)
                 if not candidates:
                     self._saturate_all(infos)
                     return
@@ -1310,19 +1352,19 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
             if facts != previous_facts or return_changed:
                 moving.add(func_id)
 
-            for callee_id in callees:
+            for callee_id in self._in_program_order(callees):
                 if callee_id not in queued:
                     worklist.append(callee_id)
                     queued.add(callee_id)
 
             if return_changed:
-                for caller_id in callers_of[func_id]:
+                for caller_id in self._in_program_order(callers_of[func_id]):
                     if caller_id not in queued:
                         worklist.append(caller_id)
                         queued.add(caller_id)
 
             if facts != previous_facts:
-                for child_id in children_of[func_id]:
+                for child_id in self._in_program_order(children_of[func_id]):
                     if child_id not in queued:
                         worklist.append(child_id)
                         queued.add(child_id)
@@ -1343,7 +1385,7 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
         self,
         infos: list['_FunctionInfo'],
         info_of: dict[int, '_FunctionInfo'],
-        moving: set[int],
+        moving: Iterable[int],
     ) -> set[int]:
         """
         Saturate the functions that are still changing, and their recursion
@@ -1639,13 +1681,13 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
             facts_changed = self._compute_field_facts(info, info_of)
             args_changed = self._propagate_field_args(info, info_of)
 
-            for target_id in args_changed:
+            for target_id in self._in_program_order(args_changed):
                 if target_id not in queued:
                     worklist.append(target_id)
                     queued.add(target_id)
 
             if facts_changed:
-                for caller_id in callers_of[func_id]:
+                for caller_id in self._in_program_order(callers_of[func_id]):
                     if caller_id not in queued:
                         worklist.append(caller_id)
                         queued.add(caller_id)
