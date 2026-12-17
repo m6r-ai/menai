@@ -141,10 +141,18 @@ the store into `frame_regs[dest]` comes last.
 A float is inline when its exponent is inside `[MENAI_FLOAT_EXP_BASE, MENAI_FLOAT_EXP_MAX]`
 and boxed otherwise; zero, denormals, NaN, the infinities and magnitudes outside the window are
 the boxed cases. Read a float through `menai_float_value(v)`, never
-`((MenaiFloat *)v)->value`. `menai_float_is_inline(v)` is the range test, and
-`alloc_menai_float` is the only constructor and the only thing that may choose the form. The
-inline encoding keeps the full 52-bit mantissa and uses an *offset* exponent window, because an
-aligned 256-exponent block could not cover both 1.5 and 3.0.
+`((MenaiFloat *)v)->value`. `menai_float_is_inline(v)` is the range test. The inline encoding
+keeps the full 52-bit mantissa and uses an *offset* exponent window, because an aligned
+256-exponent block could not cover both 1.5 and 3.0.
+
+An opcode tests its result and builds the immediate with `menai_make_inline_float`;
+`alloc_menai_float` only boxes, and is called when the value is outside the window. Unlike a
+fixnum, the test can almost never be dropped, because zero, denormals, NaN, the infinities and
+both ends of the range are all ordinary results of the arithmetic. `frexp`'s mantissa is the
+one exception: it is in [0.5, 1) by definition. A float written from Python — a literal in the
+constant pool — goes through the same test in the bridge, so a literal and the same value
+computed agree; if they did not, `menai_value_equal` would call them different values, since
+it compares two immediates by word identity and an immediate never equals a boxed value.
 
 `menai_hash_double` collapses both zeros to one bucket, because IEEE equality says
 `0.0 == -0.0` and a dict or set must not miss a key that compares equal; the sign survives in

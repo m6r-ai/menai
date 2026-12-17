@@ -3109,6 +3109,12 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 }
             }
 
+            if (MENAI_LIKELY(menai_float_is_inline(d))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(d);
+                break;
+            }
+
             MenaiValue *r = alloc_menai_float(vs, d);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
@@ -3237,7 +3243,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_NEG: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, -menai_float_value(a));
+            double value = -menai_float_value(a);
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3250,7 +3263,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_ABS: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, fabs(menai_float_value(a)));
+            double value = fabs(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3265,7 +3285,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            MenaiValue *r = alloc_menai_float(vs, menai_float_value(a) + menai_float_value(b));
+            double value = menai_float_value(a) + menai_float_value(b);
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3280,7 +3307,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            MenaiValue *r = alloc_menai_float(vs, menai_float_value(a) - menai_float_value(b));
+            double value = menai_float_value(a) - menai_float_value(b);
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3295,7 +3329,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            MenaiValue *r = alloc_menai_float(vs, menai_float_value(a) * menai_float_value(b));
+            double value = menai_float_value(a) * menai_float_value(b);
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3316,7 +3357,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            MenaiValue *r = alloc_menai_float(vs, menai_float_value(a) / bv);
+            double value = menai_float_value(a) / bv;
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3337,7 +3385,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            MenaiValue *r = alloc_menai_float(vs, floor(menai_float_value(a) / bv));
+            double value = floor(menai_float_value(a) / bv);
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3358,7 +3413,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            MenaiValue *r = alloc_menai_float(vs, fmod(menai_float_value(a), bv));
+            double value = fmod(menai_float_value(a), bv);
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3371,7 +3433,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_EXP: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, exp(menai_float_value(a)));
+            double value = exp(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3386,7 +3455,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            MenaiValue *r = alloc_menai_float(vs, pow(menai_float_value(a), menai_float_value(b)));
+            double value = pow(menai_float_value(a), menai_float_value(b));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3405,7 +3481,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            MenaiValue *r = alloc_menai_float(vs, v == 0.0 ? -INFINITY : log(v));
+            double value = v == 0.0 ? -INFINITY : log(v);
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3424,7 +3507,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            MenaiValue *r = alloc_menai_float(vs, v == 0.0 ? -INFINITY : log10(v));
+            double value = v == 0.0 ? -INFINITY : log10(v);
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3443,7 +3533,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            MenaiValue *r = alloc_menai_float(vs, v == 0.0 ? -INFINITY : log2(v));
+            double value = v == 0.0 ? -INFINITY : log2(v);
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3470,7 +3567,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            MenaiValue *r = alloc_menai_float(vs, av == 0.0 ? -INFINITY : log(av) / log(bv));
+            double value = av == 0.0 ? -INFINITY : log(av) / log(bv);
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3483,7 +3587,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_SIN: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, sin(menai_float_value(a)));
+            double value = sin(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3496,7 +3607,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_COS: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, cos(menai_float_value(a)));
+            double value = cos(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3509,7 +3627,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_TAN: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, tan(menai_float_value(a)));
+            double value = tan(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3528,7 +3653,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            MenaiValue *r = alloc_menai_float(vs, sqrt(v));
+            double value = sqrt(v);
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3541,7 +3673,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_FLOOR: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, floor(menai_float_value(a)));
+            double value = floor(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3554,7 +3693,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_CEIL: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, ceil(menai_float_value(a)));
+            double value = ceil(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3567,7 +3713,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_ROUND: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, round(menai_float_value(a)));
+            double value = round(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3584,7 +3737,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             double av = menai_float_value(a);
             double bv = menai_float_value(b);
-            MenaiValue *r = alloc_menai_float(vs, av <= bv ? av : bv);
+            double value = av <= bv ? av : bv;
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3601,7 +3761,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             double av = menai_float_value(a);
             double bv = menai_float_value(b);
-            MenaiValue *r = alloc_menai_float(vs, av >= bv ? av : bv);
+            double value = av >= bv ? av : bv;
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3616,7 +3783,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            MenaiValue *r = alloc_menai_float(vs, atan2(menai_float_value(a), menai_float_value(b)));
+            double value = atan2(menai_float_value(a), menai_float_value(b));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3629,7 +3803,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_COSH: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, cosh(menai_float_value(a)));
+            double value = cosh(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3642,7 +3823,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_SINH: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, sinh(menai_float_value(a)));
+            double value = sinh(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3655,7 +3843,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_TANH: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, tanh(menai_float_value(a)));
+            double value = tanh(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3674,7 +3869,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            MenaiValue *r = alloc_menai_float(vs, asin(v));
+            double value = asin(v);
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3693,7 +3895,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            MenaiValue *r = alloc_menai_float(vs, acos(v));
+            double value = acos(v);
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3706,7 +3915,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_ATAN: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, atan(menai_float_value(a)));
+            double value = atan(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3721,7 +3937,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            MenaiValue *r = alloc_menai_float(vs, hypot(menai_float_value(a), menai_float_value(b)));
+            double value = hypot(menai_float_value(a), menai_float_value(b));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3734,7 +3957,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_EXP2: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, exp2(menai_float_value(a)));
+            double value = exp2(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3747,7 +3977,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_CBRT: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, cbrt(menai_float_value(a)));
+            double value = cbrt(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3760,7 +3997,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_EXPM1: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, expm1(menai_float_value(a)));
+            double value = expm1(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3779,7 +4023,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 goto error;
             }
 
-            MenaiValue *r = alloc_menai_float(vs, v == -1.0 ? -INFINITY : log1p(v));
+            double value = v == -1.0 ? -INFINITY : log1p(v);
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3792,7 +4043,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
         case OP_FLOAT_TRUNC: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            MenaiValue *r = alloc_menai_float(vs, trunc(menai_float_value(a)));
+            double value = trunc(menai_float_value(a));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3807,7 +4065,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            MenaiValue *r = alloc_menai_float(vs, copysign(menai_float_value(a), menai_float_value(b)));
+            double value = copysign(menai_float_value(a), menai_float_value(b));
+            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(value);
+                break;
+            }
+
+            MenaiValue *r = alloc_menai_float(vs, value);
             if (MENAI_UNLIKELY(!r)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -3841,17 +4106,27 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             double whole;
             double frac = modf(menai_float_value(a), &whole);
 
-            MenaiValue *r_frac = alloc_menai_float(vs, frac);
-            if (MENAI_UNLIKELY(!r_frac)) {
-                vm_err = MENAI_ERR_NOMEM;
-                goto error;
+            MenaiValue *r_frac;
+            if (MENAI_LIKELY(menai_float_is_inline(frac))) {
+                r_frac = menai_make_inline_float(frac);
+            } else {
+                r_frac = alloc_menai_float(vs, frac);
+                if (MENAI_UNLIKELY(!r_frac)) {
+                    vm_err = MENAI_ERR_NOMEM;
+                    goto error;
+                }
             }
 
-            MenaiValue *r_whole = alloc_menai_float(vs, whole);
-            if (MENAI_UNLIKELY(!r_whole)) {
-                menai_value_release(vs, (MenaiValue *)r_frac);
-                vm_err = MENAI_ERR_NOMEM;
-                goto error;
+            MenaiValue *r_whole;
+            if (MENAI_LIKELY(menai_float_is_inline(whole))) {
+                r_whole = menai_make_inline_float(whole);
+            } else {
+                r_whole = alloc_menai_float(vs, whole);
+                if (MENAI_UNLIKELY(!r_whole)) {
+                    menai_value_release(vs, (MenaiValue *)r_frac);
+                    vm_err = MENAI_ERR_NOMEM;
+                    goto error;
+                }
             }
 
             MenaiList *head = alloc_menai_list(vs);
@@ -3891,11 +4166,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             int exponent = 0;
             double mantissa = frexp(menai_float_value(a), &exponent);
 
-            MenaiValue *r_mantissa = alloc_menai_float(vs, mantissa);
-            if (MENAI_UNLIKELY(!r_mantissa)) {
-                vm_err = MENAI_ERR_NOMEM;
-                goto error;
-            }
+            /* |mantissa| is in [0.5, 1), which is always inside the inline window. */
+            MenaiValue *r_mantissa = menai_make_inline_float(mantissa);
 
             /* frexp's exponent is in [-1073, 1024], so it is always a fixnum. */
             MenaiValue *r_exponent = menai_make_fixnum(exponent);
@@ -3953,6 +4225,12 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
              */
             int exp = exp_l > INT_MAX ? INT_MAX : (exp_l < INT_MIN ? INT_MIN : (int)exp_l);
             double result = ldexp(menai_float_value(a), exp);
+
+            if (MENAI_LIKELY(menai_float_is_inline(result))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(result);
+                break;
+            }
 
             MenaiValue *r = alloc_menai_float(vs, result);
             if (MENAI_UNLIKELY(!r)) {
@@ -4634,6 +4912,12 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 MenaiValue *val = menai_none();
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = val;
+                break;
+            }
+
+            if (MENAI_LIKELY(menai_float_is_inline(dv))) {
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = menai_make_inline_float(dv);
                 break;
             }
 
@@ -5573,14 +5857,20 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 \
             ctype fval; \
             memcpy(&fval, &bits, sizeof(ctype)); \
-            MenaiValue *r = alloc_menai_float(vs, (double)fval); \
-            if (MENAI_UNLIKELY(!r)) { \
-                vm_err = MENAI_ERR_NOMEM; \
-                goto error; \
-            } \
+            double value = (double)fval; \
+            if (MENAI_LIKELY(menai_float_is_inline(value))) { \
+                menai_value_release(vs, frame_regs[dest]); \
+                frame_regs[dest] = menai_make_inline_float(value); \
+            } else { \
+                MenaiValue *r = alloc_menai_float(vs, value); \
+                if (MENAI_UNLIKELY(!r)) { \
+                    vm_err = MENAI_ERR_NOMEM; \
+                    goto error; \
+                } \
 \
-            menai_value_release(vs, frame_regs[dest]); \
-            frame_regs[dest] = (MenaiValue *)r; \
+                menai_value_release(vs, frame_regs[dest]); \
+                frame_regs[dest] = (MenaiValue *)r; \
+            } \
             break; \
         }
 

@@ -1764,6 +1764,11 @@ menai_dict_equal(MenaiDict *a, MenaiDict *b)
     return 1;
 }
 
+/*
+ * Boxed float construction.  Only for a value outside the inline window: a caller tests
+ * menai_float_is_inline itself and builds the immediate with menai_make_inline_float,
+ * so a value is never represented both ways.  See the inline-float comment below.
+ */
 MenaiValue *alloc_menai_float(MenaiVMState *vs, double value);
 
 /*
@@ -1784,6 +1789,12 @@ MenaiValue *alloc_menai_float(MenaiVMState *vs, double value);
  * eight exponent bits would only allow windows starting at a multiple of 256, and
  * then no single window holds both 1.5 and 3.0.  The base offset costs the same
  * bits and one subtraction.
+ *
+ * An opcode tests menai_float_is_inline on its result and builds the immediate with
+ * menai_make_inline_float, so the common case allocates nothing.  The test cannot be
+ * skipped except where the result is bounded — frexp's mantissa is in [0.5, 1) —
+ * because zero, denormals, NaN, the infinities and both ends of the range are all
+ * ordinary results.
  */
 #define MENAI_FLOAT_EXP_BITS 8
 #define MENAI_FLOAT_MANT_BITS 52

@@ -780,7 +780,11 @@ slow_float_to_fast(MenaiVMState *vs, PyObject *src)
         return NULL;
     }
 
-    return (MenaiValue *)alloc_menai_float(vs, d);
+    if (menai_float_is_inline(d)) {
+        return menai_make_inline_float(d);
+    }
+
+    return alloc_menai_float(vs, d);
 }
 
 static inline MenaiValue *
