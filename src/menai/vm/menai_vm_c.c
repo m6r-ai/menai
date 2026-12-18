@@ -461,7 +461,6 @@ typedef struct {
     MenaiCodeObject **children;      /* borrowed from code_obj->children */
     ssize_t nchildren;               /* borrowed from code_obj->nchildren */
     uint64_t *instrs;                /* borrowed from code_obj->instrs */
-    int code_len;
     int local_count;
     int ip;
     int base;
@@ -705,7 +704,6 @@ call_setup(MenaiVMState *vs, Frame *new_frame, MenaiCodeObject *co, MenaiValue *
     new_frame->children = co->children;
     new_frame->nchildren = co->nchildren;
     new_frame->instrs = co->instrs;
-    new_frame->code_len = co->code_len;
     new_frame->local_count = co->local_count;
     new_frame->ip = 0;
     new_frame->base = callee_base;
