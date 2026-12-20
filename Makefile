@@ -223,3 +223,30 @@ clean:
 realclean: clean
 	find src -name "*.pyc" -delete
 	find src -name "__pycache__" -type d -exec rm -rf {} +
+
+#
+# The artefact codec of ADR-0092 is checked against the compiler's own output:
+# write one artefact per corpus program, build the standalone checker from the
+# VM core (which is free of CPython without the bridge), and require every
+# artefact to decode, validate and re-encode to the same bytes.
+#
+ARTIFACT_CORE_SOURCES := $(filter-out src/menai/vm/menai_vm_bridge.c,$(wildcard src/menai/vm/menai_vm_*.c))
+FUZZ_ITERATIONS ?= 50
+
+.PHONY: artifact-check
+
+artifact-check: $(GEN_OPCODE_HEADER)
+	@rm -rf build/artifacts
+	@mkdir -p build/artifacts
+	$(PYTHON) -m tools.corpus_walk --artefacts build/artifacts > /dev/null
+	$(CC) -std=c11 -O2 -I src/menai/vm -o build/artifact_check $(ARTIFACT_CORE_SOURCES) tools/artifact_check.c
+	build/artifact_check build/artifacts/*.mnar
+
+.PHONY: artifact-fuzz
+
+artifact-fuzz: $(GEN_OPCODE_HEADER)
+	@rm -rf build/artifacts
+	@mkdir -p build/artifacts
+	$(PYTHON) -m tools.corpus_walk --artefacts build/artifacts > /dev/null
+	$(CC) -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I src/menai/vm -o build/artifact_fuzz $(ARTIFACT_CORE_SOURCES) tools/artifact_fuzz.c
+	ASAN_OPTIONS=detect_leaks=0 build/artifact_fuzz $(FUZZ_ITERATIONS) build/artifacts/*.mnar

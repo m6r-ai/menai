@@ -332,6 +332,21 @@ def main() -> None:
     lines.append("};")
     lines.append("")
 
+    # Opcode names in numeric order.  The artefact opcode-ABI digest is the
+    # CRC-32 over these names, each followed by a NUL byte, so a reader
+    # computes it from this table rather than keeping a second copy of the
+    # names somewhere else.
+    lines.append("/*")
+    lines.append(" * Per-opcode name in numeric order.  The artefact opcode digest is the")
+    lines.append(" * CRC-32 over these names, each followed by a single NUL byte.")
+    lines.append(" */")
+    lines.append("static const char *const MENAI_OPCODE_NAMES[MENAI_OPCODE_COUNT] = {")
+    for name, value, _arg_count, _const_mask, _types in matches:
+        lines.append(f'    [{value}] = "{name}",')
+
+    lines.append("};")
+    lines.append("")
+
     # Operand count: the number of source positions the opcode encodes, so a
     # reader of the operand-type table knows which positions are meaningful.
     lines.append("/*")

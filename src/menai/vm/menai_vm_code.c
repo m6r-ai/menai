@@ -46,6 +46,12 @@ menai_code_object_final(MenaiVMState *vs, MenaiCodeObject *co)
 
     free(co->param_names);
 
+    for (ssize_t i = 0; i < co->ncapture_names; i++) {
+        free(co->capture_names[i]);
+    }
+
+    free(co->capture_names);
+
     for (ssize_t i = 0; i < co->nchildren; i++) {
         menai_code_object_release(vs, co->children[i]);
     }

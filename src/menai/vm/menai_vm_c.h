@@ -687,6 +687,8 @@ struct MenaiCodeObject {
 
     char **param_names;                  /* parameter name strings, parallel to param_count */
     ssize_t nparam_names;                /* number of elements in param_names */
+    char **capture_names;                /* capture name strings, parallel to ncap */
+    ssize_t ncapture_names;              /* number of elements in capture_names */
 
     char *name;                          /* function name for error messages, or NULL */
     int source_line;                     /* source line where this function is defined, or 0 */
