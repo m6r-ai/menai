@@ -27,6 +27,61 @@ _ROOT = Path(__file__).resolve().parent.parent
 _VM_SOURCE = _ROOT / "src" / "menai" / "vm" / "menai_vm_c.c"
 _OUTPUT = _ROOT / "docs" / "opcode_assumptions.md"
 
+_REVIEW = """
+## Review — the 46 shape-review rows
+
+Read every one of the 46 arms in `menai_vm_c.c`. All are safe by construction: they read only
+fields whose validity follows from the declared operand type, and where a length takes part
+in an access it is checked against the container's own length first. Grouped by what the arm
+does:
+
+* **Compare and equality** (`STRING_EQ_P`/`NEQ_P`/`LT_P`/`GT_P`/`LTE_P`/`GTE_P`,
+  `DICT_EQ_P`/`NEQ_P`, `LIST_EQ_P`/`NEQ_P`, `SET_EQ_P`/`NEQ_P`, `STRUCT_EQ_P`/`NEQ_P`,
+  `BYTES_EQ_P`/`NEQ_P`/`LT_P`/`GT_P`/`LTE_P`/`GTE_P`, `VECTOR_EQ_P`/`NEQ_P`,
+  `ENUM_EQ_P`/`NEQ_P`) dispatch to the type's own equality or comparison helper, which
+  reads only the object's own fields.
+
+* **Length and emptiness** (`STRING_LENGTH`, `DICT_LENGTH`, `LIST_LENGTH`, `LIST_NULL_P`,
+  `SET_LENGTH`, `BYTES_LENGTH`, `VECTOR_LENGTH`, `VECTOR_EMPTY_P`) read `->length` and
+  nothing else.
+
+* **Type accessors** (`STRUCT_TYPE`, `ENUM_TYPE`, `STRUCT_IS_INSTANCE_P`,
+  `ENUM_IS_INSTANCE_P`) read the object's own type pointer or tag, which is non-NULL for
+  any value the declaration admits.
+
+* **Membership and search** (`LIST_MEMBER_P`, `LIST_INDEX`, `VECTOR_MEMBER_P`,
+  `VECTOR_INDEX`, `STRING_INDEX`, `BYTES_INDEX`) walk the container's own length or its
+  chain to the empty sentinel, and return `#none` when there is no match. `BYTES_INDEX`
+  compares only while `nlen <= hlen`, and returns 0 for an empty needle.
+
+* **Length-bounded comparison** (`STRING_PREFIX_P`, `STRING_SUFFIX_P`) compare the prefix
+  or suffix length against the string's length before the `memcmp`, and the `memcmp` count
+  is `length * sizeof(uint32_t)`, within the array either way.
+
+* **Set containment** (`SET_SUBSET_P`) length-guards the subset walk and looks the member
+  up in the superset's hash table, which was built with the set.
+
+* **`BYTES_CRC32`** hashes `->data` for `->length` bytes.
+
+No row needs a runtime check it does not have, and none is a hole.
+
+The 12 candidate holes are all `*_P` predicates. Each applies only an `IS_MENAI_*` tag
+test, which is tag-aware and cannot dereference an immediate, so declaring no requirement
+is correct: a predicate must accept a value of any type.
+
+## Review — opcodes with no literal case arm
+
+The 79 opcodes with no `case OP_...:` line are the bytes multi-byte access family
+(`BYTES_NTH_*`, `BYTES_APPEND_*`, `BYTES_WITH_*`) and the `ASSERT_*` family. They are
+expanded from macros inside the switch — `BYTES_NTH_MULTI`, `BYTES_WITH_MULTI`,
+`DEFINE_ASSERT_OP` — so this tool's regex does not see them.
+
+Read by hand: the bytes arms check the offset against the buffer's length and raise
+`MENAI_ERR_OFFSET_OUT_OF_BOUNDS`, and the assert arms test the operand's tag and raise
+`MENAI_ERR_TYPE_MISMATCH`, so both families discharge their assumptions at run time.
+Teaching the tool to expand the macros is left as follow-up.
+"""
+
 
 def case_arms(source: str) -> dict[str, str]:
     """Return the text of each `case OP_NAME:` arm, the longest when a name repeats."""
@@ -127,7 +182,7 @@ def main(argv: list[str]) -> int:
                 f"{'**yes**' if row['shape_review'] else ''} |"
             )
 
-        _OUTPUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        _OUTPUT.write_text("\n".join(lines) + "\n" + _REVIEW.lstrip("\n"), encoding="utf-8")
         print(f"wrote {_OUTPUT.relative_to(_ROOT)}")
 
     return 0
