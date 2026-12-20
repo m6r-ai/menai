@@ -440,3 +440,24 @@ Search the whole repository (excluding `.git`, `venv`, and build artefacts), not
 `src/menai/stdlib/` and `docs/`. Both the old module name and the old export name must be
 swept, and the test-file naming convention (`<module>.test.menai`) must be applied to any
 renamed test file.
+
+### Bytecode is trusted by provenance, not by its own structure
+
+The release VM casts the operands it is given without testing them, so it is memory-safe only
+for bytecode produced by the matching compiler. The compiler is therefore trusted for
+correctness everywhere, and trusted for *safety* wherever nothing checks its output. See
+[ADR-0091](docs/adr/0091-the-vm-is-the-embedding-boundary.md), which records that boundary
+and the two deployment shapes. What follows holds across packages:
+
+- Anything that hands a code object to the VM states which side of the boundary it is on:
+  the compiler's own output, or an artefact that arrived from somewhere else.
+- An artefact that arrived from somewhere else needs a distinct loader entry point and the
+  checked configuration, which raises instead of reinterpreting. It is never enough to accept
+  the bytes because a digest matched; the digest says which bytes, not that they are sound.
+- The version tuple a code object carries — language version, opcode ABI, compiler — is
+  checked at load and never assumed. A release build may compile the loader out entirely.
+- The prelude, the standard library and the module set are trust inputs, not configuration.
+  Resolution is first-match-wins, so a host that pins a program pins its modules explicitly and
+  compares them, rather than resolving against whatever the search path offers.
+- A host shipping a fixed image runs the operand oracle over the exact artefact it ships, in
+  the build that produced it, so that the claim is about those bytes rather than about a corpus.

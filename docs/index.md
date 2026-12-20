@@ -52,3 +52,4 @@ and its result, like this:
 6. [Modules](modules.md) — the module system, `.menai` files, import semantics
 7. [Testing](testing.md) — `.test.menai` suites, node-lists, assertions
 8. [Examples](examples.md) — complete programs with explanation
+9. [Compiled artefact format](artefact_format.md) — the encoding a compiled program crosses a host boundary in (normative)

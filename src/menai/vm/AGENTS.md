@@ -405,6 +405,32 @@ not leave a stale pointer.
 
 See [ADR-0048](../../../docs/adr/0048-vm-errors-carry-structured-diagnostic-context.md).
 
+## The operand contract is the safety boundary
+
+The release configuration is memory-safe only for bytecode produced by the matching
+compiler: a release opcode casts what it is given without testing it, so a wrong operand is
+a wrong type read, not a wrong answer. See
+[ADR-0091](../../../docs/adr/0091-the-vm-is-the-embedding-boundary.md).
+
+Every memory-safety assumption an opcode makes must therefore be discharged by one of three
+means, and an assumption discharged by none of them is a defect rather than an
+optimisation:
+
+- **declared** in the operand contract, which makes it checkable at the point of use and
+  checked by the debug build;
+- **proven** by `menai_validate` before execution, which is where bounds that a declaration
+  cannot express belong;
+- **checked and raised** in the opcode body, which is what a shape-dependent read does.
+
+A declaration is a tag class, not a shape. Declaring `struct` licenses the fact that the
+value is a struct, not that `items[i]` is in range, not that its `struct_type` is the one the
+instruction names, and not that a string is long enough for an index the same instruction
+carries. Pin the shape in the body, or prove it in validation.
+
+The checked configuration raises a Menai error and leaves the reference graph consistent; it
+is a delivery mode, not a debug mode. The `MENAI_DEBUG_*` configurations are oracles for this
+project's own compiler bugs and may abort. Do not blur the two when adding a switch.
+
 ## Debug build flags
 
 The C VM supports compile-time debug features via preprocessor defines:
