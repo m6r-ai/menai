@@ -92,6 +92,16 @@ class Menai:
         self.vm.clear_cancellation()
         return self.vm.execute(code)
 
+    def load_artifact(self, data: bytes) -> CodeObject:
+        """
+        Decode a compiled artefact into a CodeObject.
+
+        The artefact is the canonical encoding specified in docs/artefact_format.md.
+        The result is an ordinary CodeObject and can be passed to `execute_raw`;
+        it raises MenaiError when the bytes are not a well-formed artefact.
+        """
+        return self.vm.decode_artifact(data)
+
     def evaluate_raw(self, expression: str) -> 'MenaiValue':
         """
         Compile and evaluate a Menai expression, returning the raw MenaiValue.

@@ -17,6 +17,7 @@
 #endif
 
 #include "menai_vm_c.h"
+#include "menai_vm_artifact.h"
 
 /*
  * Portable monotonic timer returning elapsed nanoseconds.
@@ -163,6 +164,8 @@ static PyTypeObject *Slow_ListType = NULL;
 static PyTypeObject *Slow_DictType = NULL;
 static PyTypeObject *Slow_SetType = NULL;
 static PyTypeObject *Slow_FunctionType = NULL;
+static PyTypeObject *Slow_CodeObjectType = NULL;
+static PyObject *Slow_ArrayType = NULL;
 static PyTypeObject *Slow_StructTypeType = NULL;
 static PyTypeObject *Slow_StructType = NULL;
 static PyTypeObject *Slow_BytesType = NULL;
@@ -335,13 +338,40 @@ menai_code_object_from_python_rec(MenaiVMState *vs, PyObject *py_code, int *next
         goto fail;
     }
 
-    co->ncap = PySequence_Size(fv);
-    if (co->ncap < 0) {
-        Py_DECREF(fv);
+    PyObject *fv_seq = PySequence_Fast(fv, "free_vars must be a sequence");
+    Py_DECREF(fv);
+    if (!fv_seq) {
         goto fail;
     }
 
-    Py_DECREF(fv);
+    co->ncap = PySequence_Fast_GET_SIZE(fv_seq);
+    if (co->ncap > 0) {
+        co->capture_names = (char **)calloc((size_t)co->ncap, sizeof(char *));
+        if (!co->capture_names) {
+            Py_DECREF(fv_seq);
+            PyErr_NoMemory();
+            goto fail;
+        }
+
+        for (ssize_t i = 0; i < co->ncap; i++) {
+            const char *s = PyUnicode_AsUTF8(PySequence_Fast_GET_ITEM(fv_seq, i));
+            if (!s) {
+                Py_DECREF(fv_seq);
+                goto fail;
+            }
+
+            co->capture_names[i] = strdup(s);
+            if (!co->capture_names[i]) {
+                Py_DECREF(fv_seq);
+                PyErr_NoMemory();
+                goto fail;
+            }
+
+            co->ncapture_names = i + 1;
+        }
+    }
+
+    Py_DECREF(fv_seq);
 
     /* param_names — strdup each parameter name string */
     PyObject *py_param_names = PyObject_GetAttrString(py_code, "param_names");
@@ -2490,6 +2520,30 @@ menai_vm_bridge_init(void)
     Py_DECREF(slow_mod);
     slow_mod = NULL;
 
+    PyObject *bytecode_mod = PyImport_ImportModule("menai.bytecode.menai_bytecode");
+    if (!bytecode_mod) {
+        return 0;
+    }
+
+    PyObject *code_object_type = PyObject_GetAttrString(bytecode_mod, "CodeObject");
+    Py_DECREF(bytecode_mod);
+    if (!code_object_type) {
+        return 0;
+    }
+
+    Slow_CodeObjectType = (PyTypeObject *)code_object_type;
+
+    PyObject *array_mod = PyImport_ImportModule("array");
+    if (!array_mod) {
+        return 0;
+    }
+
+    Slow_ArrayType = PyObject_GetAttrString(array_mod, "array");
+    Py_DECREF(array_mod);
+    if (!Slow_ArrayType) {
+        return 0;
+    }
+
     return 1;
 
 fail:
@@ -2958,6 +3012,397 @@ menai_vm_c_validate(PyObject *self, PyObject *args)
 }
 
 /*
+ * bridge_value_to_python_value — convert one native value to its Python
+ * equivalent, resolving a function constant's code object through the memo so
+ * that a code object reachable both as a child and as a constant is the same
+ * Python object.
+ */
+static PyObject *
+bridge_value_to_python_value(MenaiVMState *vs, MenaiValue *val, PyObject *memo);
+
+static PyObject *
+bridge_code_object_to_python(MenaiVMState *vs, MenaiCodeObject *co, PyObject *memo)
+{
+    PyObject *key = PyLong_FromVoidPtr((void *)co);
+    if (!key) {
+        return NULL;
+    }
+
+    PyObject *existing = PyDict_GetItemWithError(memo, key);
+    if (existing) {
+        Py_INCREF(existing);
+        Py_DECREF(key);
+        return existing;
+    }
+
+    if (PyErr_Occurred()) {
+        Py_DECREF(key);
+        return NULL;
+    }
+
+    PyObject *words = PyList_New(co->code_len);
+    if (!words) {
+        Py_DECREF(key);
+        return NULL;
+    }
+
+    for (int i = 0; i < co->code_len; i++) {
+        PyObject *word = PyLong_FromUnsignedLongLong(co->instrs[i]);
+        if (!word) {
+            Py_DECREF(words);
+            Py_DECREF(key);
+            return NULL;
+        }
+
+        PyList_SET_ITEM(words, i, word);
+    }
+
+    PyObject *typecode = PyUnicode_FromString("Q");
+    PyObject *instructions = typecode
+        ? PyObject_CallFunctionObjArgs(Slow_ArrayType, typecode, words, NULL)
+        : NULL;
+    Py_XDECREF(typecode);
+    Py_DECREF(words);
+
+    if (!instructions) {
+        Py_DECREF(key);
+        return NULL;
+    }
+
+    PyObject *jump_tables = PyTuple_New(co->njt);
+    if (!jump_tables) {
+        Py_DECREF(instructions);
+        Py_DECREF(key);
+        return NULL;
+    }
+
+    for (int i = 0; i < co->njt; i++) {
+        MenaiJumpTable *table = &co->jump_tables[i];
+        PyObject *targets = PyList_New(table->count);
+        if (!targets) {
+            Py_DECREF(jump_tables);
+            Py_DECREF(instructions);
+            Py_DECREF(key);
+            return NULL;
+        }
+
+        for (int j = 0; j < table->count; j++) {
+            PyObject *target = PyLong_FromLong(table->targets[j]);
+            if (!target) {
+                Py_DECREF(targets);
+                Py_DECREF(jump_tables);
+                Py_DECREF(instructions);
+                Py_DECREF(key);
+                return NULL;
+            }
+
+            PyList_SET_ITEM(targets, j, target);
+        }
+
+        PyObject *entry = Py_BuildValue("(LLN)", (long long)table->min,
+                                        (long long)table->default_target, targets);
+        if (!entry) {
+            Py_DECREF(jump_tables);
+            Py_DECREF(instructions);
+            Py_DECREF(key);
+            return NULL;
+        }
+
+        PyTuple_SET_ITEM(jump_tables, i, entry);
+    }
+
+    ssize_t nfv = co->ncapture_names > 0 ? co->ncapture_names : co->ncap;
+    PyObject *free_vars = PyTuple_New(nfv);
+    PyObject *param_names = PyTuple_New(co->nparam_names);
+    if (!free_vars || !param_names) {
+        Py_XDECREF(free_vars);
+        Py_XDECREF(param_names);
+        Py_DECREF(jump_tables);
+        Py_DECREF(instructions);
+        Py_DECREF(key);
+        return NULL;
+    }
+
+    for (ssize_t i = 0; i < nfv; i++) {
+        const char *name = i < co->ncapture_names ? co->capture_names[i] : "";
+        PyObject *item = PyUnicode_FromString(name);
+        if (!item) {
+            Py_DECREF(free_vars);
+            Py_DECREF(param_names);
+            Py_DECREF(jump_tables);
+            Py_DECREF(instructions);
+            Py_DECREF(key);
+            return NULL;
+        }
+
+        PyTuple_SET_ITEM(free_vars, i, item);
+    }
+
+    for (ssize_t i = 0; i < co->nparam_names; i++) {
+        PyObject *item = PyUnicode_FromString(co->param_names[i]);
+        if (!item) {
+            Py_DECREF(free_vars);
+            Py_DECREF(param_names);
+            Py_DECREF(jump_tables);
+            Py_DECREF(instructions);
+            Py_DECREF(key);
+            return NULL;
+        }
+
+        PyTuple_SET_ITEM(param_names, i, item);
+    }
+
+    PyObject *empty = PyTuple_New(0);
+    PyObject *param_count = PyLong_FromLong(co->param_count);
+    PyObject *local_count = PyLong_FromLong(co->local_count);
+    PyObject *outgoing = PyLong_FromLong(co->outgoing_arg_slots);
+    PyObject *variadic = co->is_variadic ? Py_True : Py_False;
+    PyObject *name = PyUnicode_FromString(co->name ? co->name : "<module>");
+    PyObject *source_line = PyLong_FromLong(co->source_line);
+    PyObject *source_file = PyUnicode_FromString(co->source_file ? co->source_file : "");
+    if (!empty || !param_count || !local_count || !outgoing || !name || !source_line || !source_file) {
+        Py_XDECREF(empty);
+        Py_XDECREF(param_count);
+        Py_XDECREF(local_count);
+        Py_XDECREF(outgoing);
+        Py_XDECREF(name);
+        Py_XDECREF(source_line);
+        Py_XDECREF(source_file);
+        Py_DECREF(free_vars);
+        Py_DECREF(param_names);
+        Py_DECREF(jump_tables);
+        Py_DECREF(instructions);
+        Py_DECREF(key);
+        return NULL;
+    }
+
+    PyObject *result = PyObject_CallFunctionObjArgs(
+        (PyObject *)Slow_CodeObjectType,
+        instructions, empty, empty, jump_tables, free_vars, param_names,
+        param_count, local_count, outgoing, variadic,
+        name, source_line, source_file, NULL);
+
+    Py_DECREF(empty);
+    Py_DECREF(param_count);
+    Py_DECREF(local_count);
+    Py_DECREF(outgoing);
+    Py_DECREF(name);
+    Py_DECREF(source_line);
+    Py_DECREF(source_file);
+    Py_DECREF(free_vars);
+    Py_DECREF(param_names);
+    Py_DECREF(jump_tables);
+    Py_DECREF(instructions);
+
+    if (!result) {
+        Py_DECREF(key);
+        return NULL;
+    }
+
+    if (PyDict_SetItem(memo, key, result) < 0) {
+        Py_DECREF(result);
+        Py_DECREF(key);
+        return NULL;
+    }
+
+    Py_DECREF(key);
+
+    if (co->nchildren > 0) {
+        PyObject *children = PyTuple_New(co->nchildren);
+        if (!children) {
+            Py_DECREF(result);
+            return NULL;
+        }
+
+        for (ssize_t i = 0; i < co->nchildren; i++) {
+            PyObject *child = bridge_code_object_to_python(vs, co->children[i], memo);
+            if (!child) {
+                Py_DECREF(children);
+                Py_DECREF(result);
+                return NULL;
+            }
+
+            PyTuple_SET_ITEM(children, i, child);
+        }
+
+        if (PyObject_SetAttrString(result, "code_objects", children) < 0) {
+            Py_DECREF(children);
+            Py_DECREF(result);
+            return NULL;
+        }
+
+        Py_DECREF(children);
+    }
+
+    if (co->nconst > 0) {
+        PyObject *constants = PyTuple_New(co->nconst);
+        if (!constants) {
+            Py_DECREF(result);
+            return NULL;
+        }
+
+        for (ssize_t i = 0; i < co->nconst; i++) {
+            PyObject *value = bridge_value_to_python_value(vs, co->constants[i], memo);
+            if (!value) {
+                Py_DECREF(constants);
+                Py_DECREF(result);
+                return NULL;
+            }
+
+            PyTuple_SET_ITEM(constants, i, value);
+        }
+
+        if (PyObject_SetAttrString(result, "constants", constants) < 0) {
+            Py_DECREF(constants);
+            Py_DECREF(result);
+            return NULL;
+        }
+
+        Py_DECREF(constants);
+    }
+
+    return result;
+}
+
+static PyObject *
+bridge_value_to_python_value(MenaiVMState *vs, MenaiValue *val, PyObject *memo)
+{
+    if (IS_MENAI_FUNCTION(val)) {
+        MenaiFunction *fn = (MenaiFunction *)val;
+        MenaiCodeObject *co = fn->bytecode;
+
+        PyObject *py_code = bridge_code_object_to_python(vs, co, memo);
+        if (!py_code) {
+            return NULL;
+        }
+
+        PyObject *params = PyTuple_New(co->nparam_names);
+        if (!params) {
+            Py_DECREF(py_code);
+            return NULL;
+        }
+
+        for (ssize_t i = 0; i < co->nparam_names; i++) {
+            PyObject *p = PyUnicode_FromString(co->param_names[i]);
+            if (!p) {
+                Py_DECREF(params);
+                Py_DECREF(py_code);
+                return NULL;
+            }
+
+            PyTuple_SET_ITEM(params, i, p);
+        }
+
+        PyObject *py_name = co->name ? PyUnicode_FromString(co->name)
+                                     : (Py_INCREF(Py_None), Py_None);
+        PyObject *caps = PyList_New(0);
+        if (!py_name || !caps) {
+            Py_XDECREF(py_name);
+            Py_XDECREF(caps);
+            Py_DECREF(params);
+            Py_DECREF(py_code);
+            return NULL;
+        }
+
+        PyObject *result = PyObject_CallFunctionObjArgs(
+            (PyObject *)Slow_FunctionType, params, py_name, py_code, caps,
+            co->is_variadic ? Py_True : Py_False, NULL);
+
+        Py_DECREF(params);
+        Py_DECREF(py_name);
+        Py_DECREF(caps);
+        Py_DECREF(py_code);
+        return result;
+    }
+
+    return menai_value_to_slow_value(vs, val);
+}
+
+/*
+ * menai_vm_c_decode_artifact — decode artefact bytes into a Python CodeObject.
+ */
+static PyObject *
+menai_vm_c_decode_artifact(PyObject *self, PyObject *args)
+{
+    Py_buffer view;
+    PyObject *state_capsule;
+
+    if (!PyArg_ParseTuple(args, "y*O", &view, &state_capsule)) {
+        return NULL;
+    }
+
+    MenaiVMState *vs = (MenaiVMState *)PyCapsule_GetPointer(state_capsule, "menai_vm_state");
+    if (!vs) {
+        PyBuffer_Release(&view);
+        return NULL;
+    }
+
+    MenaiArtifactError error;
+    error.message[0] = '\0';
+    MenaiCodeObject *code = NULL;
+    int status = menai_artifact_decode(vs, (const uint8_t *)view.buf, (size_t)view.len,
+                                       &code, &error);
+    PyBuffer_Release(&view);
+
+    if (status < 0) {
+        PyErr_Format(PyExc_ValueError, "artefact decode failed: %s", error.message);
+        return NULL;
+    }
+
+    PyObject *memo = PyDict_New();
+    if (!memo) {
+        menai_code_object_release(vs, code);
+        return NULL;
+    }
+
+    PyObject *result = bridge_code_object_to_python(vs, code, memo);
+    Py_DECREF(memo);
+    menai_code_object_release(vs, code);
+    return result;
+}
+
+/*
+ * menai_vm_c_encode_artifact — encode a Python CodeObject to artefact bytes.
+ */
+static PyObject *
+menai_vm_c_encode_artifact(PyObject *self, PyObject *args)
+{
+    PyObject *py_code;
+    PyObject *state_capsule;
+    int diagnostics = 1;
+
+    if (!PyArg_ParseTuple(args, "OO|p", &py_code, &state_capsule, &diagnostics)) {
+        return NULL;
+    }
+
+    MenaiVMState *vs = (MenaiVMState *)PyCapsule_GetPointer(state_capsule, "menai_vm_state");
+    if (!vs) {
+        return NULL;
+    }
+
+    MenaiCodeObject *native = menai_code_object_from_python(vs, py_code);
+    if (!native) {
+        return NULL;
+    }
+
+    MenaiArtifactError error;
+    error.message[0] = '\0';
+    uint8_t *data = NULL;
+    size_t length = 0;
+    int status = menai_artifact_encode(vs, native, &data, &length, diagnostics, &error);
+    menai_code_object_release(vs, native);
+
+    if (status < 0) {
+        PyErr_Format(PyExc_ValueError, "artefact encode failed: %s", error.message);
+        return NULL;
+    }
+
+    PyObject *result = PyBytes_FromStringAndSize((const char *)data, (Py_ssize_t)length);
+    free(data);
+    return result;
+}
+
+/*
  * Module definition
  */
 static PyMethodDef menai_vm_c_methods[] = {
@@ -3050,6 +3495,18 @@ static PyMethodDef menai_vm_c_methods[] = {
         menai_vm_c_fold_trim_right,
         METH_VARARGS,
         "Compile-time fold: string-trim-right using C VM whitespace tables."
+    },
+    {
+        "decode_artifact",
+        menai_vm_c_decode_artifact,
+        METH_VARARGS,
+        "Decode Menai artefact bytes into a CodeObject."
+    },
+    {
+        "encode_artifact",
+        menai_vm_c_encode_artifact,
+        METH_VARARGS,
+        "Encode a CodeObject into its canonical artefact bytes."
     },
     { NULL, NULL, 0, NULL }
 };

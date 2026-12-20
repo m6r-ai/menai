@@ -18,6 +18,8 @@ from menai.vm.menai_vm_c import enable_profiling as _c_vm_enable_profiling  # ty
 from menai.vm.menai_vm_c import get_profile_data as _c_vm_get_profile_data  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import get_timing_data as _c_vm_get_timing_data  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import get_trace_data as _c_vm_get_trace_data  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import decode_artifact as _c_vm_decode_artifact  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import encode_artifact as _c_vm_encode_artifact  # type: ignore[import-not-found]
 
 
 class MenaiVM:
@@ -118,3 +120,13 @@ class MenaiVM:
             "execute_ns" — nanoseconds in VM execution.
         """
         return cast(dict[str, int], _c_vm_get_timing_data(self._state))
+
+    def decode_artifact(self, data: bytes) -> CodeObject:
+        """Decode compiled-artefact bytes into a CodeObject."""
+        return cast(Callable[..., CodeObject], _c_vm_decode_artifact)(data, self._state)
+
+    def encode_artifact(self, code: CodeObject, diagnostics: bool = True) -> bytes:
+        """Encode a CodeObject into its canonical artefact bytes."""
+        return cast(
+            Callable[..., bytes], _c_vm_encode_artifact
+        )(code, self._state, diagnostics)
