@@ -8,18 +8,60 @@
  * they have no per-instance state at all.
  *
  * menai_vm_state_free drains the pool free-lists and frees the struct itself.
+ *
+ * menai_vm_state_alloc_with takes the allocation vtable the host supplies
+ * (ADR-0091 D6); menai_vm_state_alloc uses the C library's malloc, realloc
+ * and free.
  */
 #include <stdlib.h>
+#include <string.h>
 
 #include "menai_vm_c.h"
 
-MenaiVMState *
-menai_vm_state_alloc(void)
+static void *
+default_allocate(void *context, size_t size)
 {
-    MenaiVMState *vs = (MenaiVMState *)calloc(1, sizeof(MenaiVMState));
+    (void)context;
+    return malloc(size);
+}
+
+static void *
+default_resize(void *context, void *pointer, size_t size)
+{
+    (void)context;
+    return realloc(pointer, size);
+}
+
+static void
+default_release(void *context, void *pointer)
+{
+    (void)context;
+    free(pointer);
+}
+
+MenaiVMState *
+menai_vm_state_alloc_with(const MenaiAllocator *allocator)
+{
+    static const MenaiAllocator default_allocator = {
+        default_allocate, default_resize, default_release, NULL,
+    };
+
+    if (allocator == NULL) {
+        allocator = &default_allocator;
+    }
+
+    if (allocator->allocate == NULL || allocator->resize == NULL ||
+            allocator->release == NULL) {
+        return NULL;
+    }
+
+    MenaiVMState *vs = allocator->allocate(allocator->context, sizeof(MenaiVMState));
     if (vs == NULL) {
         return NULL;
     }
+
+    memset(vs, 0, sizeof *vs);
+    vs->allocator = *allocator;
 
     /*
      * Set the allocation budget before the first allocation, so that the
@@ -61,6 +103,12 @@ menai_vm_state_alloc(void)
     return vs;
 }
 
+MenaiVMState *
+menai_vm_state_alloc(void)
+{
+    return menai_vm_state_alloc_with(NULL);
+}
+
 void
 menai_vm_state_free(MenaiVMState *vs)
 {
@@ -72,8 +120,8 @@ menai_vm_state_free(MenaiVMState *vs)
     menai_closure_gc_collect(vs, NULL);
     menai_closure_registry_free(vs);
 
-    free(vs->_trace.instr_counts);
-    free(vs->_trace.call_counts);
+    vs->allocator.release(vs->allocator.context, vs->_trace.instr_counts);
+    vs->allocator.release(vs->allocator.context, vs->_trace.call_counts);
 
     if (vs->empty_vector) {
         menai_value_free(vs, (MenaiValue *)vs->empty_vector);
@@ -101,11 +149,12 @@ menai_vm_state_free(MenaiVMState *vs)
         void *ptr = pool_bucket->head;
         while (ptr) {
             void *next = *(void **)ptr;
-            /* ptr is the user-visible area; the raw malloc block is behind the header */
-            free((char *)ptr - sizeof(MenaiPoolHeader));
+            /* ptr is the user-visible area; the raw block is behind the header */
+            vs->allocator.release(vs->allocator.context, (char *)ptr - sizeof(MenaiPoolHeader));
             ptr = next;
         }
     }
 
-    free(vs);
+    MenaiAllocator allocator = vs->allocator;
+    allocator.release(allocator.context, vs);
 }

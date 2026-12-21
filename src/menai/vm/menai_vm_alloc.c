@@ -291,7 +291,7 @@ menai_pool_alloc(MenaiVMState *vs, size_t size)
             return NULL;
         }
 
-        char *raw = (char *)malloc(block);
+        char *raw = (char *)vs->allocator.allocate(vs->allocator.context, block);
         if (!raw) {
             return NULL;
         }
@@ -318,7 +318,7 @@ menai_pool_alloc(MenaiVMState *vs, size_t size)
             return NULL;
         }
 
-        char *raw = (char *)malloc(block);
+        char *raw = (char *)vs->allocator.allocate(vs->allocator.context, block);
         if (!raw) {
             return NULL;
         }
@@ -351,7 +351,7 @@ menai_pool_free(MenaiVMState *vs, void *ptr)
 
     if (bucket < 0) {
         vs->_bytes_in_use -= menai_pool_block_size(hdr);
-        free(hdr);
+        vs->allocator.release(vs->allocator.context, hdr);
         return;
     }
 
@@ -417,5 +417,5 @@ menai_pool_free(MenaiVMState *vs, void *ptr)
     }
 
     vs->_bytes_in_use -= menai_pool_block_size(hdr);
-    free(hdr);
+    vs->allocator.release(vs->allocator.context, hdr);
 }

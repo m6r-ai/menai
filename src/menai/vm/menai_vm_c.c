@@ -172,10 +172,11 @@ menai_vm_prepare_trace(MenaiVMState *vs, MenaiCodeObject *code)
     menai_code_object_count(code, &n_instr, &n_code);
 
     if (n_instr != vs->_trace.n_instr) {
-        free(vs->_trace.instr_counts);
+        vs->allocator.release(vs->allocator.context, vs->_trace.instr_counts);
         vs->_trace.instr_counts = NULL;
         if (n_instr > 0) {
-            vs->_trace.instr_counts = (uint64_t *)calloc(n_instr, sizeof(uint64_t));
+            vs->_trace.instr_counts = (uint64_t *)vs->allocator.allocate(
+                vs->allocator.context, n_instr * sizeof(uint64_t));
             if (!vs->_trace.instr_counts) {
                 vs->_trace.n_instr = 0;
                 return MENAI_ERR_NOMEM;
@@ -186,10 +187,11 @@ menai_vm_prepare_trace(MenaiVMState *vs, MenaiCodeObject *code)
     }
 
     if (n_code != vs->_trace.n_code) {
-        free(vs->_trace.call_counts);
+        vs->allocator.release(vs->allocator.context, vs->_trace.call_counts);
         vs->_trace.call_counts = NULL;
         if (n_code > 0) {
-            vs->_trace.call_counts = (uint64_t *)calloc(n_code, sizeof(uint64_t));
+            vs->_trace.call_counts = (uint64_t *)vs->allocator.allocate(
+                vs->allocator.context, n_code * sizeof(uint64_t));
             if (!vs->_trace.call_counts) {
                 vs->_trace.n_code = 0;
                 return MENAI_ERR_NOMEM;

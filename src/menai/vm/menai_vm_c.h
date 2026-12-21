@@ -12,6 +12,8 @@
 #include <assert.h>
 #include <string.h>
 
+#include "menai_vm.h"
+
 #ifdef MENAI_DEBUG_MAGIC
 #include <stdio.h>
 #include <stdlib.h>
@@ -1271,6 +1273,9 @@ typedef struct MenaiVMState {
     size_t _bytes_in_use;
     size_t _byte_budget;
 
+    /* The allocator this state was created with (default: the C library's). */
+    MenaiAllocator allocator;
+
     /*
      * Register file for the current execution.  Set by menai_vm_execute_native
      * before calling execute_loop and cleared on return.  When the registry
@@ -1324,6 +1329,7 @@ typedef struct MenaiVMState {
 } MenaiVMState;
 
 MenaiVMState *menai_vm_state_alloc(void);
+MenaiVMState *menai_vm_state_alloc_with(const MenaiAllocator *allocator);
 void menai_vm_state_free(MenaiVMState *vs);
 
 #ifdef MENAI_DEBUG_LEAKS

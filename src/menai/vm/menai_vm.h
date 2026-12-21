@@ -28,11 +28,26 @@ typedef struct MenaiCodeObject MenaiCodeObject;
 typedef struct MenaiValue MenaiValue;
 
 /*
+ * MenaiAllocator — the allocation vtable a host may supply when it creates a
+ * state.  Every block the VM obtains for its own state goes through it, so an
+ * embedder with no libc supplies its own (ADR-0091 D6).  `allocate` and
+ * `resize` return NULL on failure, `release` accepts NULL, and `context` is
+ * passed back unchanged to every call.
+ */
+typedef struct {
+    void *(*allocate)(void *context, size_t size);
+    void *(*resize)(void *context, void *pointer, size_t size);
+    void (*release)(void *context, void *pointer);
+    void *context;
+} MenaiAllocator;
+
+/*
  * State lifetime.  One state is one VM instance: it owns the register file,
  * the allocation budget and the error slot, and states are independent of one
  * another.
  */
 MenaiVMState *menai_vm_state_alloc(void);
+MenaiVMState *menai_vm_state_alloc_with(const MenaiAllocator *allocator);
 void menai_vm_state_free(MenaiVMState *vs);
 
 /*

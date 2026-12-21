@@ -603,7 +603,7 @@ menai_closure_gc_collect_during(MenaiVMState *vs)
 void
 menai_closure_registry_free(MenaiVMState *vs)
 {
-    free(vs->_closure_registry);
+    vs->allocator.release(vs->allocator.context, vs->_closure_registry);
     vs->_closure_registry = NULL;
     vs->_closure_registry_count = 0;
     vs->_closure_registry_capacity = 0;

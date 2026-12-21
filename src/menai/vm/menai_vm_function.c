@@ -50,7 +50,8 @@ alloc_menai_function(MenaiVMState *vs, MenaiCodeObject *co)
             new_cap = 64;
         }
 
-        MenaiFunction **new_reg = (MenaiFunction **)realloc(vs->_closure_registry, (size_t)new_cap * sizeof(MenaiFunction *));
+        MenaiFunction **new_reg = (MenaiFunction **)vs->allocator.resize(
+            vs->allocator.context, vs->_closure_registry, (size_t)new_cap * sizeof(MenaiFunction *));
         if (new_reg != NULL) {
             vs->_closure_registry = new_reg;
             vs->_closure_registry_capacity = new_cap;
