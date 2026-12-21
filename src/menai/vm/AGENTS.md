@@ -428,8 +428,10 @@ instruction names, and not that a string is long enough for an index the same in
 carries. Pin the shape in the body, or prove it in validation.
 
 The checked configuration raises a Menai error and leaves the reference graph consistent; it
-is a delivery mode, not a debug mode. The `MENAI_DEBUG_*` configurations are oracles for this
-project's own compiler bugs and may abort. Do not blur the two when adding a switch.
+is a delivery mode, not a debug mode. It is built with `make build-checked` (`MENAI_CHECKED`)
+and is the operand-type check of a `MENAI_DEBUG_TYPES` build without the debug oracles. The
+`MENAI_DEBUG_*` configurations are oracles for this project's own compiler bugs and may abort.
+Do not blur the two when adding a switch.
 
 ## Debug build flags
 
@@ -463,6 +465,12 @@ The C VM supports compile-time debug features via preprocessor defines:
   position is checked whose read a path can skip. That is the one place the debug checks
   differ from ADR-0083's placement rule for a release build's checks, and the difference is
   invisible: neither a result nor an error a correct program produces depends on it.
+
+- `MENAI_CHECKED` — the checked configuration: the `MENAI_DEBUG_TYPES` check in a build that
+  may ship. A mismatch raises `MENAI_ERR_TYPE_MISMATCH` through the VM's ordinary error path,
+  before the opcode has retained or released anything, so the reference graph is unchanged.
+  Build with `make build-checked`; run the suite against it with `make test-checked`.
+
 
 The `MENAI_DEBUG_GC` signals are what distinguish a lifetime bug from a functional one when a
 `MenaiVMState` is reused across many `execute()` calls — the configuration that exposes

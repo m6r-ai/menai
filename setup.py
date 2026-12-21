@@ -99,6 +99,8 @@ extensions = [
             else [_posix_optimisation_level(), "-std=c11", "-Werror"]
         ),
         define_macros=(
+            [("MENAI_CHECKED", "1")] if os.environ.get("MENAI_CHECKED") else []
+        ) + (
             [("MENAI_DEBUG_LEAKS", "1")] if os.environ.get("MENAI_DEBUG_LEAKS") else []
         ) + (
             [("MENAI_DEBUG_MAGIC", "1")] if os.environ.get("MENAI_DEBUG_MAGIC") else []

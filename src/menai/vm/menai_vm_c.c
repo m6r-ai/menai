@@ -21,6 +21,19 @@
 #include "menai_vm_opcodes.h"
 
 /*
+ * The checked configuration — the delivery mode of ADR-0091 D4.
+ *
+ * It is the operand-type check of a MENAI_DEBUG_TYPES build without the
+ * debug oracles: a mismatch raises MENAI_ERR_TYPE_MISMATCH through the VM's
+ * ordinary error path, before the opcode has retained or released anything,
+ * so the reference graph is left as it was.  A build of this configuration
+ * may ship; a debug build may not.
+ */
+#if defined(MENAI_CHECKED) && !defined(MENAI_DEBUG_TYPES)
+#define MENAI_DEBUG_TYPES 1
+#endif
+
+/*
  * Portable overflow-detecting arithmetic for the fixnum fast paths.
  *
  * The operands and the result are int64_t rather than long because the fixnum

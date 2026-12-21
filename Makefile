@@ -58,6 +58,7 @@ CONFIG_PREFIX := $(CONFIG_STAMP_DIR)/menai-config-
 CONFIG_STAMP := $(CONFIG_PREFIX)release
 DEBUG_CONFIG_STAMPS := \
 	$(CONFIG_PREFIX)types \
+	$(CONFIG_PREFIX)checked \
 	$(CONFIG_PREFIX)leaks \
 	$(CONFIG_PREFIX)magic \
 	$(CONFIG_PREFIX)debug \
@@ -145,6 +146,22 @@ build-types: $(GEN_OPCODE_HEADER)
 	@touch $(CONFIG_PREFIX)types
 
 #
+# Build the checked configuration (MENAI_CHECKED): the operand-type checks of
+# a MENAI_DEBUG_TYPES build in a build that may ship.  A mismatch raises a
+# Menai error rather than aborting, and none of the debug oracles are in it.
+# See ADR-0091 D4.
+#
+.PHONY: build-checked
+
+build-checked: $(GEN_OPCODE_HEADER)
+	@rm -f $(SO_FILES)
+	@rm -rf build/temp.* build/lib.*
+	MENAI_CHECKED=1 $(PYTHON) setup.py build_ext --inplace
+	@mkdir -p $(CONFIG_STAMP_DIR) && touch $(SO_FILES)
+	@rm -f $(filter-out $(CONFIG_PREFIX)checked,$(ALL_CONFIG_STAMPS))
+	@touch $(CONFIG_PREFIX)checked
+
+#
 # Build with magic detection and closure-collector / teardown tracing
 # (MENAI_DEBUG_GC).  Used to diagnose lifetime bugs that surface only when a
 # MenaiVMState is reused across many execute() calls.
@@ -198,6 +215,18 @@ test-fast:
 
 test-types:
 	$(MAKE) build-types
+	$(PYTHON) -m pytest tests/ -x -q
+	$(MAKE) build
+
+#
+# Run the full test suite against the checked configuration.  A host that
+# accepts bytecode it did not compile ships this configuration, so the suite
+# must pass under it as well.
+#
+.PHONY: test-checked
+
+test-checked:
+	$(MAKE) build-checked
 	$(PYTHON) -m pytest tests/ -x -q
 	$(MAKE) build
 
