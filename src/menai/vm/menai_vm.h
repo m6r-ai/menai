@@ -64,6 +64,15 @@ int menai_vm_validate(MenaiCodeObject *code, char *message, size_t message_size)
  * on failure.  On failure menai_vm_error_code names the reason.
  */
 MenaiValue *menai_vm_execute(MenaiVMState *vs, MenaiCodeObject *code);
+
+/*
+ * menai_vm_execute_within — execute with an instruction budget.  The execution
+ * fails with MENAI_ERR_BUDGET_EXCEEDED when it has run `instructions`
+ * instructions without returning; the count is a function of the program
+ * alone, so two hosts with the same budget agree on the outcome (ADR-0082 D6).
+ */
+MenaiValue *menai_vm_execute_within(MenaiVMState *vs, MenaiCodeObject *code,
+                                    uint64_t instructions);
 void menai_vm_code_release(MenaiVMState *vs, MenaiCodeObject *code);
 void menai_vm_value_release(MenaiVMState *vs, MenaiValue *value);
 

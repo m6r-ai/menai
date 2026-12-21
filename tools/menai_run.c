@@ -55,8 +55,21 @@ read_file(const char *path, size_t *out_length)
 int
 main(int argc, char *argv[])
 {
-    if (argc < 2) {
-        fprintf(stderr, "usage: %s <artefact>...\n", argv[0]);
+    uint64_t budget = 0;
+    int first = 1;
+
+    if (first < argc && strcmp(argv[first], "--budget") == 0) {
+        if (first + 1 >= argc) {
+            fprintf(stderr, "usage: %s [--budget N] <artefact>...\n", argv[0]);
+            return 2;
+        }
+
+        budget = strtoull(argv[first + 1], NULL, 10);
+        first += 2;
+    }
+
+    if (first >= argc) {
+        fprintf(stderr, "usage: %s [--budget N] <artefact>...\n", argv[0]);
         return 2;
     }
 
@@ -68,7 +81,7 @@ main(int argc, char *argv[])
 
     int failures = 0;
 
-    for (int i = 1; i < argc; i++) {
+    for (int i = first; i < argc; i++) {
         size_t length = 0;
         uint8_t *data = read_file(argv[i], &length);
         if (data == NULL) {
@@ -98,7 +111,10 @@ main(int argc, char *argv[])
         }
 
         menai_vm_clear_cancel(vs);
-        MenaiValue *result = menai_vm_execute(vs, code);
+        MenaiValue *result = budget != 0
+            ? menai_vm_execute_within(vs, code, budget)
+            : menai_vm_execute(vs, code);
+
         if (result == NULL) {
             fprintf(stderr, "%s: execution failed (error %d)\n", argv[i],
                     menai_vm_error_code(vs));

@@ -128,6 +128,7 @@ class VMErrorCode(IntEnum):
     ENUM_VARIANT_NOT_FOUND = -61
     INVALID_RANGES = -62
     EXHAUSTIVE_SWITCH = -63
+    BUDGET_EXCEEDED = -64
 
 
 class _MenaiVMRuntimeError(Exception):
@@ -270,6 +271,9 @@ _ERROR_TABLE: dict[VMErrorCode, _ErrorTableEntry] = {
     ),
     VMErrorCode.EXHAUSTIVE_SWITCH: _eval_error_entry(
         "switch index out of range in a switch compiled as exhaustive"
+    ),
+    VMErrorCode.BUDGET_EXCEEDED: _eval_error_entry(
+        "instruction budget exhausted"
     ),
 }
 

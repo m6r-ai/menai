@@ -831,6 +831,20 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
         }
 
+        /*
+         * The instruction budget, when menai_vm_execute_within set one.  Counted
+         * per instruction so that exhaustion is a function of the program alone
+         * (ADR-0082 D6); UINT64_MAX means no budget and costs one compare.
+         */
+        if (MENAI_UNLIKELY(vs->_instruction_budget != UINT64_MAX)) {
+            if (MENAI_UNLIKELY(vs->_instruction_budget == 0)) {
+                vm_err = MENAI_ERR_BUDGET_EXCEEDED;
+                goto error;
+            }
+
+            vs->_instruction_budget--;
+        }
+
         /* Fetch and decode instruction */
         cur_ip = ip;
         uint64_t word = instrs[ip++];

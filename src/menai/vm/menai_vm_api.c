@@ -38,6 +38,17 @@ menai_vm_execute(MenaiVMState *vs, MenaiCodeObject *code)
     return menai_vm_execute_native(vs, code);
 }
 
+MenaiValue *
+menai_vm_execute_within(MenaiVMState *vs, MenaiCodeObject *code, uint64_t instructions)
+{
+    vs->_instruction_budget = instructions;
+
+    MenaiValue *result = menai_vm_execute_native(vs, code);
+
+    vs->_instruction_budget = UINT64_MAX;
+    return result;
+}
+
 void
 menai_vm_code_release(MenaiVMState *vs, MenaiCodeObject *code)
 {

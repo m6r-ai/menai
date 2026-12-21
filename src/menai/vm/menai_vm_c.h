@@ -1024,6 +1024,7 @@ struct MenaiVector {
 #define MENAI_ERR_ENUM_VARIANT_NOT_FOUND -61
 #define MENAI_ERR_INVALID_RANGES -62
 #define MENAI_ERR_EXHAUSTIVE_SWITCH -63
+#define MENAI_ERR_BUDGET_EXCEEDED -64
 
 /*
  * MenaiVMError — structured error record produced by the VM.
@@ -1294,6 +1295,9 @@ typedef struct MenaiVMState {
     MenaiVector *empty_vector;
 
     volatile int _cancel_flag;
+
+    /* Instructions the current execution may still run; UINT64_MAX = no budget. */
+    uint64_t _instruction_budget;
 
     /*
      * Closure cycle collector registry — tracks all live MenaiFunction pointers.

@@ -69,6 +69,7 @@ menai_vm_state_alloc_with(const MenaiAllocator *allocator)
      */
     vs->_bytes_in_use = 0;
     vs->_byte_budget = MENAI_DEFAULT_BYTE_BUDGET;
+    vs->_instruction_budget = UINT64_MAX;
 
 #ifdef MENAI_DEBUG_LEAKS
     menai_leak_set_init(&vs->_leak_set);
