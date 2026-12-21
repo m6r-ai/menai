@@ -279,3 +279,31 @@ artifact-fuzz: $(GEN_OPCODE_HEADER)
 	$(PYTHON) -m tools.corpus_walk --artefacts build/artifacts > /dev/null
 	$(CC) -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I src/menai/vm -o build/artifact_fuzz $(ARTIFACT_CORE_SOURCES) tools/artifact_fuzz.c
 	ASAN_OPTIONS=detect_leaks=0 build/artifact_fuzz $(FUZZ_ITERATIONS) build/artifacts/*.mnar
+
+#
+# libmenai — the VM core as a static library, with no CPython in it — and
+# menai-run, a host that includes only menai_vm.h and links only this.  That
+# is the embedding interface of ADR-0091 D1: the extension is one binding
+# among several, not the only way in.
+#
+LIBMENAI := build/libmenai.a
+MENAI_RUN := build/menai-run
+
+.PHONY: libmenai
+
+libmenai: $(LIBMENAI)
+
+$(LIBMENAI): $(ARTIFACT_CORE_SOURCES) $(GEN_OPCODE_HEADER)
+	@rm -rf build/libmenai
+	@mkdir -p build/libmenai
+	@for src in $(ARTIFACT_CORE_SOURCES); do \
+		$(CC) -std=c11 -O2 -I src/menai/vm -c $$src -o build/libmenai/`basename $$src .c`.o || exit 1; \
+	done
+	$(AR) rcs $(LIBMENAI) build/libmenai/*.o
+
+.PHONY: menai-run
+
+menai-run: $(MENAI_RUN)
+
+$(MENAI_RUN): tools/menai_run.c $(LIBMENAI)
+	$(CC) -std=c11 -O2 -I src/menai/vm -o $(MENAI_RUN) tools/menai_run.c $(LIBMENAI)

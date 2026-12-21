@@ -433,6 +433,18 @@ and is the operand-type check of a `MENAI_DEBUG_TYPES` build without the debug o
 `MENAI_DEBUG_*` configurations are oracles for this project's own compiler bugs and may abort.
 Do not blur the two when adding a switch.
 
+## The public interface is `menai_vm.h`
+
+An embedder includes `menai_vm.h` and links `libmenai` (built by `make libmenai`, with no
+CPython in it); everything else in this directory — the value layout, the opcode tables,
+the allocator — is private to the VM and may change without notice. `tools/menai_run.c` is
+the smallest host that includes only that header, so a need that cannot be expressed through
+it is a change to the embedding interface and not a detail of one tool.
+
+`menai_vm_api.c` is the facade: each function there is a thin adapter over an internal entry
+point, or the little a host needs that the core does not offer directly. The CPython bridge
+is one more binding over the same core, not the definition of it.
+
 ## Debug build flags
 
 The C VM supports compile-time debug features via preprocessor defines:
