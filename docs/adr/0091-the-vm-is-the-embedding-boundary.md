@@ -99,15 +99,16 @@ a fuzzing target over the loader and the interpreter under sanitizers. Completen
 be proved; it can be maintained and attacked.
 
 **D6. A kernel profile of the VM is a supported configuration.** It requires: an allocator
-supplied by the embedder with the existing per-state budget preserved; no libc dependency
-beyond the freestanding subset, with the VM's own diagnostic formatting compiled out in
-favour of codes the host renders; no abort, assert or debug configuration in a shipped
-image; register requirements computed at deployment time and declared in the code object,
-so that execution never grows the register file; an execution budget carried by the call
-rather than a flag set from another thread, consistent with ADR-0082 D6; and a declared
-floating-point policy, because the target may have no usable floating-point unit and the
-language has `float` as a core type. The floating-point question may be answered by
-soft-float; it may not be answered by making well-typed programs trap.
+supplied by the embedder, and a per-state allocation budget the embedder sets, which every
+allocation draws on — the register file among them, so an execution whose call chain
+exceeds the budget fails with a defined error rather than growing without bound; no libc
+dependency beyond the freestanding subset, with the VM's own diagnostic formatting compiled
+out in favour of codes the host renders; no abort, assert or debug configuration in a
+shipped image; an execution budget carried by the call rather than a flag set from another
+thread, consistent with ADR-0082 D6; and a declared floating-point policy, because the
+target may have no usable floating-point unit and the language has `float` as a core type.
+The floating-point question may be answered by soft-float; it may not be answered by making
+well-typed programs trap.
 
 **D7. Two deployment shapes are supported, and they differ in what they trust.** In the
 default, a host embeds code compiled at deployment time and accepts no code at run time:
@@ -261,8 +262,7 @@ ADR-0082 D5 put it.
 ## Open questions
 
 - **What is the encoding, and what does it carry?** Instruction words, constant pool, jump
-  tables, child code objects, and the structural facts validation needs. Whether the
-  maximum register requirement is declared per code object (D6 wants it) is part of this.
+  tables, child code objects, and the structural facts validation needs.
 - **Where does validation live?** Always, at load, in both shapes; or at build time only
   for a pinned image. Both are defensible and the answer changes the kernel profile's size.
 - **Does the checked configuration ship the validator?** D4 and D5 are separable and the
