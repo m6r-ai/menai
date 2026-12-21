@@ -2,9 +2,9 @@
  * menai_vm.h — the public interface of the Menai VM.
  *
  * This is the surface an embedder compiles against: a VM state, the artefact
- * codec, validation, execution, error inspection, value description and
- * cancellation.  Everything else — the value layout, the opcode tables, the
- * allocator — is private to the VM and may change without notice.
+ * codec, validation, execution, error inspection, value marshalling,
+ * cancellation and profiling.  Everything else — the value layout, the opcode
+ * tables, the allocator — is private to the VM and may change without notice.
  *
  * Bytecode is trusted by provenance (ADR-0091): a release build is memory-safe
  * only for bytecode the matching compiler produced.  A host that accepts
@@ -53,10 +53,79 @@ void menai_vm_code_release(MenaiVMState *vs, MenaiCodeObject *code);
 void menai_vm_value_release(MenaiVMState *vs, MenaiValue *value);
 
 /*
- * menai_vm_error_code — the outcome of the last execution in this state:
- * 0 on success, otherwise a negative MENAI_ERR_* code.
+ * Error inspection: the outcome of the last execution in this state.  The code
+ * is 0 on success and a negative MENAI_ERR_* value otherwise; the opcode,
+ * instruction pointer and call depth name where it went wrong, and are -1 when
+ * unknown.
  */
 int menai_vm_error_code(MenaiVMState *vs);
+int menai_vm_error_opcode(MenaiVMState *vs);
+int menai_vm_error_ip(MenaiVMState *vs);
+int menai_vm_error_depth(MenaiVMState *vs);
+
+/*
+ * Value kinds.
+ */
+typedef enum {
+    MENAI_KIND_NONE = 0,
+    MENAI_KIND_BOOLEAN,
+    MENAI_KIND_INTEGER,
+    MENAI_KIND_FLOAT,
+    MENAI_KIND_STRING,
+    MENAI_KIND_SYMBOL,
+    MENAI_KIND_BYTES,
+    MENAI_KIND_LIST,
+    MENAI_KIND_VECTOR,
+    MENAI_KIND_DICT,
+    MENAI_KIND_SET,
+    MENAI_KIND_STRUCT,
+    MENAI_KIND_STRUCTTYPE,
+    MENAI_KIND_ENUM,
+    MENAI_KIND_ENUMTYPE,
+    MENAI_KIND_FUNCTION,
+} MenaiValueKind;
+
+MenaiValueKind menai_vm_value_kind(MenaiValue *value);
+
+/*
+ * Scalar accessors.  Each returns 0 on success and -1 if the value is not of
+ * that kind.  menai_vm_value_boolean returns 1 or 0, or -1.
+ */
+int menai_vm_value_boolean(MenaiValue *value);
+int menai_vm_value_integer(MenaiValue *value, int64_t *out);
+int menai_vm_value_float(MenaiValue *value, double *out);
+
+/*
+ * Text and bytes.  menai_vm_value_text returns a NUL-terminated UTF-8 copy of a
+ * string's or symbol's text (free with menai_vm_free), or NULL; *length, when
+ * not NULL, receives the byte count.  menai_vm_value_bytes points at the
+ * value's own bytes, which it does not copy and which stay valid while the
+ * value lives.
+ */
+char *menai_vm_value_text(MenaiVMState *vs, MenaiValue *value, size_t *length);
+int menai_vm_value_bytes(MenaiValue *value, const uint8_t **data, size_t *length);
+
+/*
+ * Containers.  menai_vm_value_length is the element count of a list, vector,
+ * dict, set, struct, struct type or enum type, and 0 for anything else.
+ * menai_vm_value_element borrows element `index` (for a dict, its key; for a
+ * set, its member), or returns NULL when out of range; menai_vm_value_map_value
+ * borrows the value that goes with a dict key.
+ */
+size_t menai_vm_value_length(MenaiValue *value);
+MenaiValue *menai_vm_value_element(MenaiValue *value, size_t index);
+MenaiValue *menai_vm_value_map_value(MenaiValue *value, size_t index);
+
+/*
+ * Constructors.  Each returns a new value the caller releases with
+ * menai_vm_value_release, or NULL when the state has no memory.
+ */
+MenaiValue *menai_vm_value_none(MenaiVMState *vs);
+MenaiValue *menai_vm_value_boolean_new(MenaiVMState *vs, int flag);
+MenaiValue *menai_vm_value_integer_new(MenaiVMState *vs, int64_t value);
+MenaiValue *menai_vm_value_float_new(MenaiVMState *vs, double value);
+MenaiValue *menai_vm_value_string_new(MenaiVMState *vs, const char *utf8, size_t length);
+MenaiValue *menai_vm_value_bytes_new(MenaiVMState *vs, const uint8_t *data, size_t length);
 
 /*
  * menai_vm_describe — render a value as text, for a host's diagnostics.
@@ -75,6 +144,13 @@ void menai_vm_free(void *pointer);
  */
 void menai_vm_cancel(MenaiVMState *vs);
 void menai_vm_clear_cancel(MenaiVMState *vs);
+
+/*
+ * Profiling.  Enabling resets the counters; the counts array has one entry per
+ * opcode, so pass MENAI_OPCODE_COUNT (from menai_vm_opcodes.h) of them.
+ */
+void menai_vm_profiling_enable(MenaiVMState *vs);
+void menai_vm_profiling_counts(MenaiVMState *vs, uint64_t *counts, uint64_t *total);
 
 #ifdef __cplusplus
 }

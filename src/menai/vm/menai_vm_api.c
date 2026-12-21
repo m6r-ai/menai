@@ -56,10 +56,40 @@ menai_vm_error_code(MenaiVMState *vs)
     return vs->error.code;
 }
 
+int
+menai_vm_error_opcode(MenaiVMState *vs)
+{
+    return vs->error.opcode;
+}
+
+int
+menai_vm_error_ip(MenaiVMState *vs)
+{
+    return vs->error.ip;
+}
+
+int
+menai_vm_error_depth(MenaiVMState *vs)
+{
+    return vs->error.call_depth;
+}
+
 void
 menai_vm_free(void *pointer)
 {
     free(pointer);
+}
+
+void
+menai_vm_profiling_enable(MenaiVMState *vs)
+{
+    menai_vm_enable_profiling(vs);
+}
+
+void
+menai_vm_profiling_counts(MenaiVMState *vs, uint64_t *counts, uint64_t *total)
+{
+    menai_vm_get_profile_data(vs, counts, total);
 }
 
 static char *
@@ -96,35 +126,262 @@ integer_to_int64(MenaiValue *value, int64_t *out)
     return 0;
 }
 
-static const char *
-value_kind_name(MenaiValue *value)
+MenaiValueKind
+menai_vm_value_kind(MenaiValue *value)
 {
-    switch (menai_tag(value)) {
-    case MENAI_TAG_NONE: return "none";
-    case MENAI_TAG_FALSE:
-    case MENAI_TAG_TRUE: return "boolean";
-    case MENAI_TAG_FIXNUM: return "integer";
-    case MENAI_TAG_FLOAT: return "float";
-    default: break;
+    if (IS_MENAI_NONE(value)) {
+        return MENAI_KIND_NONE;
     }
 
-    switch (menai_get_pool_header(value)->ob_type) {
-    case MENAITYPE_INTEGER: return "integer";
-    case MENAITYPE_FLOAT: return "float";
-    case MENAITYPE_STRING: return "string";
-    case MENAITYPE_BYTES: return "bytes";
-    case MENAITYPE_SYMBOL: return "symbol";
-    case MENAITYPE_LIST: return "list";
-    case MENAITYPE_VECTOR: return "vector";
-    case MENAITYPE_DICT: return "dict";
-    case MENAITYPE_SET: return "set";
-    case MENAITYPE_STRUCT: return "struct";
-    case MENAITYPE_STRUCTTYPE: return "structtype";
-    case MENAITYPE_ENUM: return "enum";
-    case MENAITYPE_ENUMTYPE: return "enumtype";
-    case MENAITYPE_FUNCTION: return "function";
-    default: return "value";
+    if (IS_MENAI_BOOLEAN(value)) {
+        return MENAI_KIND_BOOLEAN;
     }
+
+    if (IS_MENAI_INTEGER(value)) {
+        return MENAI_KIND_INTEGER;
+    }
+
+    if (IS_MENAI_FLOAT(value)) {
+        return MENAI_KIND_FLOAT;
+    }
+
+    if (IS_MENAI_STRING(value)) {
+        return MENAI_KIND_STRING;
+    }
+
+    if (IS_MENAI_SYMBOL(value)) {
+        return MENAI_KIND_SYMBOL;
+    }
+
+    if (IS_MENAI_BYTES(value)) {
+        return MENAI_KIND_BYTES;
+    }
+
+    if (IS_MENAI_LIST(value)) {
+        return MENAI_KIND_LIST;
+    }
+
+    if (IS_MENAI_VECTOR(value)) {
+        return MENAI_KIND_VECTOR;
+    }
+
+    if (IS_MENAI_DICT(value)) {
+        return MENAI_KIND_DICT;
+    }
+
+    if (IS_MENAI_SET(value)) {
+        return MENAI_KIND_SET;
+    }
+
+    if (IS_MENAI_STRUCT(value)) {
+        return MENAI_KIND_STRUCT;
+    }
+
+    if (IS_MENAI_STRUCTTYPE(value)) {
+        return MENAI_KIND_STRUCTTYPE;
+    }
+
+    if (IS_MENAI_ENUM(value)) {
+        return MENAI_KIND_ENUM;
+    }
+
+    if (IS_MENAI_ENUMTYPE(value)) {
+        return MENAI_KIND_ENUMTYPE;
+    }
+
+    return MENAI_KIND_FUNCTION;
+}
+
+int
+menai_vm_value_boolean(MenaiValue *value)
+{
+    if (menai_tag(value) == MENAI_TAG_TRUE) {
+        return 1;
+    }
+
+    if (menai_tag(value) == MENAI_TAG_FALSE) {
+        return 0;
+    }
+
+    return -1;
+}
+
+int
+menai_vm_value_integer(MenaiValue *value, int64_t *out)
+{
+    if (!IS_MENAI_INTEGER(value)) {
+        return -1;
+    }
+
+    return integer_to_int64(value, out);
+}
+
+int
+menai_vm_value_float(MenaiValue *value, double *out)
+{
+    if (!IS_MENAI_FLOAT(value)) {
+        return -1;
+    }
+
+    *out = menai_float_value(value);
+    return 0;
+}
+
+char *
+menai_vm_value_text(MenaiVMState *vs, MenaiValue *value, size_t *length)
+{
+    MenaiString *string = NULL;
+
+    if (IS_MENAI_STRING(value)) {
+        string = (MenaiString *)value;
+
+    } else if (IS_MENAI_SYMBOL(value)) {
+        string = ((MenaiSymbol *)value)->name;
+    }
+
+    if (string == NULL) {
+        return NULL;
+    }
+
+    ssize_t nbytes = 0;
+    char *utf8 = alloc_utf8_from_menai_string(string, &nbytes);
+    if (utf8 == NULL) {
+        return NULL;
+    }
+
+    char *copy = (char *)malloc((size_t)nbytes + 1);
+    if (copy != NULL) {
+        memcpy(copy, utf8, (size_t)nbytes);
+        copy[nbytes] = '\0';
+        if (length != NULL) {
+            *length = (size_t)nbytes;
+        }
+    }
+
+    free(utf8);
+    (void)vs;
+    return copy;
+}
+
+int
+menai_vm_value_bytes(MenaiValue *value, const uint8_t **data, size_t *length)
+{
+    if (!IS_MENAI_BYTES(value)) {
+        return -1;
+    }
+
+    MenaiBytes *bytes = (MenaiBytes *)value;
+    if (data != NULL) {
+        *data = bytes->data;
+    }
+
+    if (length != NULL) {
+        *length = (size_t)bytes->length;
+    }
+
+    return 0;
+}
+
+size_t
+menai_vm_value_length(MenaiValue *value)
+{
+    switch (menai_vm_value_kind(value)) {
+    case MENAI_KIND_LIST: return (size_t)((MenaiList *)value)->length;
+    case MENAI_KIND_VECTOR: return (size_t)((MenaiVector *)value)->length;
+    case MENAI_KIND_DICT: return (size_t)((MenaiDict *)value)->length;
+    case MENAI_KIND_SET: return (size_t)((MenaiSet *)value)->length;
+    case MENAI_KIND_STRUCT: return (size_t)((MenaiStruct *)value)->nfields;
+    case MENAI_KIND_STRUCTTYPE: return (size_t)((MenaiStructType *)value)->nfields;
+    case MENAI_KIND_ENUMTYPE: return (size_t)((MenaiEnumType *)value)->nvariants;
+    default: return 0;
+    }
+}
+
+MenaiValue *
+menai_vm_value_element(MenaiValue *value, size_t index)
+{
+    switch (menai_vm_value_kind(value)) {
+    case MENAI_KIND_LIST: {
+        MenaiList *cell = (MenaiList *)value;
+        for (size_t i = 0; i < index && cell != NULL && cell->length > 0; i++) {
+            cell = cell->tail;
+        }
+
+        return cell != NULL && cell->length > 0 ? cell->head : NULL;
+    }
+
+    case MENAI_KIND_VECTOR: {
+        MenaiVector *vector = (MenaiVector *)value;
+        return index < (size_t)vector->length ? vector->data[index] : NULL;
+    }
+
+    case MENAI_KIND_DICT: {
+        MenaiDict *dict = (MenaiDict *)value;
+        return index < (size_t)dict->length ? dict->elements[index]->key : NULL;
+    }
+
+    case MENAI_KIND_SET: {
+        MenaiSet *set = (MenaiSet *)value;
+        return index < (size_t)set->length ? set->elements[index]->value : NULL;
+    }
+
+    case MENAI_KIND_STRUCT: {
+        MenaiStruct *structure = (MenaiStruct *)value;
+        return index < (size_t)structure->nfields ? structure->items[index] : NULL;
+    }
+
+    default:
+        return NULL;
+    }
+}
+
+MenaiValue *
+menai_vm_value_map_value(MenaiValue *value, size_t index)
+{
+    if (!IS_MENAI_DICT(value)) {
+        return NULL;
+    }
+
+    MenaiDict *dict = (MenaiDict *)value;
+    return index < (size_t)dict->length ? dict->elements[index]->value : NULL;
+}
+
+MenaiValue *
+menai_vm_value_none(MenaiVMState *vs)
+{
+    (void)vs;
+    return menai_none();
+}
+
+MenaiValue *
+menai_vm_value_boolean_new(MenaiVMState *vs, int flag)
+{
+    (void)vs;
+    return flag ? menai_boolean_true() : menai_boolean_false();
+}
+
+MenaiValue *
+menai_vm_value_integer_new(MenaiVMState *vs, int64_t value)
+{
+    return alloc_menai_integer_from_long(vs, value);
+}
+
+MenaiValue *
+menai_vm_value_float_new(MenaiVMState *vs, double value)
+{
+    return alloc_menai_float(vs, value);
+}
+
+MenaiValue *
+menai_vm_value_string_new(MenaiVMState *vs, const char *utf8, size_t length)
+{
+    return (MenaiValue *)alloc_menai_string_from_utf8(vs, utf8, (ssize_t)length);
+}
+
+MenaiValue *
+menai_vm_value_bytes_new(MenaiVMState *vs, const uint8_t *data, size_t length)
+{
+    return (MenaiValue *)alloc_menai_bytes_from_raw(vs, data, (ssize_t)length);
 }
 
 char *
@@ -136,21 +393,16 @@ menai_vm_describe(MenaiVMState *vs, MenaiValue *value)
         return NULL;
     }
 
-    if (IS_MENAI_NONE(value)) {
+    switch (menai_vm_value_kind(value)) {
+    case MENAI_KIND_NONE:
         return dup_text("#none");
-    }
 
-    if (menai_tag(value) == MENAI_TAG_TRUE) {
-        return dup_text("#t");
-    }
+    case MENAI_KIND_BOOLEAN:
+        return dup_text(menai_vm_value_boolean(value) ? "#t" : "#f");
 
-    if (menai_tag(value) == MENAI_TAG_FALSE) {
-        return dup_text("#f");
-    }
-
-    if (IS_MENAI_INTEGER(value)) {
+    case MENAI_KIND_INTEGER: {
         int64_t number;
-        if (integer_to_int64(value, &number) < 0) {
+        if (menai_vm_value_integer(value, &number) < 0) {
             return dup_text("<integer>");
         }
 
@@ -159,30 +411,27 @@ menai_vm_describe(MenaiVMState *vs, MenaiValue *value)
         return dup_text(text);
     }
 
-    if (IS_MENAI_FLOAT(value)) {
+    case MENAI_KIND_FLOAT: {
+        double number = 0.0;
+        menai_vm_value_float(value, &number);
         char text[64];
-        snprintf(text, sizeof text, "%.17g", menai_float_value(value));
+        snprintf(text, sizeof text, "%.17g", number);
         return dup_text(text);
     }
 
-    if (IS_MENAI_STRING(value)) {
-        ssize_t nbytes = 0;
-        char *utf8 = alloc_utf8_from_menai_string((MenaiString *)value, &nbytes);
-        if (utf8 == NULL) {
-            return NULL;
-        }
+    case MENAI_KIND_STRING:
+    case MENAI_KIND_SYMBOL:
+        return menai_vm_value_text(vs, value, NULL);
 
-        char *copy = (char *)malloc((size_t)nbytes + 1);
-        if (copy != NULL) {
-            memcpy(copy, utf8, (size_t)nbytes);
-            copy[nbytes] = '\0';
-        }
-
-        free(utf8);
-        return copy;
+    default: {
+        static const char *const names[] = {
+            "none", "boolean", "integer", "float", "string", "symbol", "bytes",
+            "list", "vector", "dict", "set", "struct", "structtype", "enum",
+            "enumtype", "function",
+        };
+        char text[64];
+        snprintf(text, sizeof text, "<%s>", names[menai_vm_value_kind(value)]);
+        return dup_text(text);
     }
-
-    char text[64];
-    snprintf(text, sizeof text, "<%s>", value_kind_name(value));
-    return dup_text(text);
+    }
 }
