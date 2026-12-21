@@ -61,6 +61,12 @@ menai_vm_value_release(MenaiVMState *vs, MenaiValue *value)
     menai_value_release(vs, value);
 }
 
+void
+menai_vm_state_set_budget(MenaiVMState *vs, size_t bytes)
+{
+    vs->_byte_budget = bytes;
+}
+
 int
 menai_vm_error_code(MenaiVMState *vs)
 {

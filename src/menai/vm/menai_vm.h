@@ -51,6 +51,14 @@ MenaiVMState *menai_vm_state_alloc_with(const MenaiAllocator *allocator);
 void menai_vm_state_free(MenaiVMState *vs);
 
 /*
+ * menai_vm_state_set_budget — set the allocation budget of a state, in bytes.
+ * An allocation that would take the state past it fails with MENAI_ERR_NOMEM;
+ * the register file, like every other allocation, is drawn from the same
+ * budget.  The default is 8 GiB.
+ */
+void menai_vm_state_set_budget(MenaiVMState *vs, size_t bytes);
+
+/*
  * menai_vm_validate — check a decoded code object's structure.
  *
  * Returns 0 when valid.  Returns -1 and writes a NUL-terminated description
