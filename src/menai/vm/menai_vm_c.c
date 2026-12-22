@@ -786,8 +786,28 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
 
     int frame_depth = 1;
     Frame *frame = &frames[1];
-    int instr_count = 0;
     int cur_ip = 0;
+
+    /*
+     * Instruction counting serves the two things that watch a run's length: the
+     * cancellation flag, polled every CANCEL_CHECK_INTERVAL instructions, and
+     * the budget of menai_vm_execute_within (ADR-0082 D6), which fires before
+     * the instruction after the one it names.  Both are events on the one
+     * count: the budget's deadline is aligned onto a poll by starting
+     * instr_count where it falls, and fires_left counts the polls until it is
+     * reached, so the loop's per-instruction work is the cancellation poll's
+     * own and a run without a budget is unchanged.
+     */
+    int instr_count = 0;
+    uint64_t fires_left = 0;
+
+    const uint64_t instruction_budget = vs->_instruction_budget;
+    if (instruction_budget != UINT64_MAX) {
+        uint64_t target = instruction_budget + 1;
+        instr_count = (int)((CANCEL_CHECK_INTERVAL - (target % CANCEL_CHECK_INTERVAL))
+                            % CANCEL_CHECK_INTERVAL);
+        fires_left = (target + CANCEL_CHECK_INTERVAL - 1) / CANCEL_CHECK_INTERVAL;
+    }
 
     /*
      * The instruction pointer lives in this local, not in frame->ip.  A frame
@@ -829,20 +849,11 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
                 vm_err = MENAI_ERR_CANCELLED;
                 goto error;
             }
-        }
 
-        /*
-         * The instruction budget, when menai_vm_execute_within set one.  Counted
-         * per instruction so that exhaustion is a function of the program alone
-         * (ADR-0082 D6); UINT64_MAX means no budget and costs one compare.
-         */
-        if (MENAI_UNLIKELY(vs->_instruction_budget != UINT64_MAX)) {
-            if (MENAI_UNLIKELY(vs->_instruction_budget == 0)) {
+            if (fires_left != 0 && --fires_left == 0) {
                 vm_err = MENAI_ERR_BUDGET_EXCEEDED;
                 goto error;
             }
-
-            vs->_instruction_budget--;
         }
 
         /* Fetch and decode instruction */
