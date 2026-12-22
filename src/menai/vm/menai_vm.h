@@ -65,7 +65,7 @@ void menai_vm_state_set_budget(MenaiVMState *vs, size_t bytes);
  * into `message` (of `message_size` bytes) when not; pass NULL and 0 to ask
  * only whether it is valid.
  */
-int menai_vm_validate(MenaiCodeObject *code, char *message, size_t message_size);
+int menai_vm_validate(MenaiVMState *vs, MenaiCodeObject *code, char *message, size_t message_size);
 
 /*
  * menai_vm_execute — run a code object and return its result value, or NULL
@@ -167,7 +167,7 @@ MenaiValue *menai_vm_value_bytes_new(MenaiVMState *vs, const uint8_t *data, size
  * form, not an encoding (ADR-0082 D3): its format may change.
  */
 char *menai_vm_describe(MenaiVMState *vs, MenaiValue *value);
-void menai_vm_free(void *pointer);
+void menai_vm_free(MenaiVMState *vs, void *pointer);
 
 /*
  * Cancellation: menai_vm_cancel may be called from another thread while an

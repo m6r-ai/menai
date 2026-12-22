@@ -103,7 +103,7 @@ main(int argc, char *argv[])
         free(data);
 
         char message[256];
-        if (menai_vm_validate(code, message, sizeof message) < 0) {
+        if (menai_vm_validate(vs, code, message, sizeof message) < 0) {
             fprintf(stderr, "%s: invalid code: %s\n", argv[i], message);
             menai_vm_code_release(vs, code);
             failures++;
@@ -125,7 +125,7 @@ main(int argc, char *argv[])
 
         char *text = menai_vm_describe(vs, result);
         printf("%s\n", text != NULL ? text : "<undescribable>");
-        menai_vm_free(text);
+        menai_vm_free(vs, text);
         menai_vm_value_release(vs, result);
         menai_vm_code_release(vs, code);
     }

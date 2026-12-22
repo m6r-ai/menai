@@ -174,8 +174,8 @@ main(int argc, char *argv[])
 
             MenaiValidationError verr;
             memset(&verr, 0, sizeof verr);
-            if (menai_validate(code, &verr) != MENAI_OK && verr.message != NULL) {
-                free((void *)verr.message);
+            if (menai_validate(vs, code, &verr) != MENAI_OK && verr.message != NULL) {
+                menai_vm_mem_free(vs, (void *)verr.message);
             }
 
             int flags = (length >= 8 && (buffer[7] & 1) != 0) ? 1 : 0;

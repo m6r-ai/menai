@@ -2327,7 +2327,7 @@ bridge_validate(MenaiVMState *vs, PyObject *py_code)
     }
 
     MenaiValidationError verr;
-    int rc = menai_validate(native_code, &verr);
+    int rc = menai_validate(vs, native_code, &verr);
     menai_code_object_release(vs, native_code);
 
     if (rc != MENAI_OK) {
@@ -2382,7 +2382,7 @@ menai_vm_c_execute(PyObject *self, PyObject *args)
      * CodeObject was produced (compiler, deserialization, etc.).
      */
     MenaiValidationError verr;
-    if (menai_validate(native_code, &verr) != MENAI_OK) {
+    if (menai_validate(vs, native_code, &verr) != MENAI_OK) {
         menai_code_object_release(vs, native_code);
         bridge_raise_validation_error(&verr);
         return NULL;

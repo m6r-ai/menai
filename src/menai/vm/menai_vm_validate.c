@@ -53,13 +53,24 @@ typedef enum {
     VERR_UNINITIALIZED_VARIABLE
 } VErrorType;
 
+static void *
+validate_calloc(MenaiVMState *vs, size_t count, size_t size)
+{
+    void *block = menai_vm_mem_alloc(vs, count * size);
+    if (block != NULL) {
+        memset(block, 0, count * size);
+    }
+
+    return block;
+}
+
 static int is_no_dest_opcode(int opcode);
 static int is_terminal_opcode(int opcode);
-static void set_error(MenaiValidationError *err, VErrorType type, const char *msg, int instr_idx, int opcode);
-static int validate_structure(MenaiCodeObject *co, MenaiValidationError *err);
-static int validate_indices(MenaiCodeObject *co, MenaiValidationError *err);
-static int validate_control_flow(MenaiCodeObject *co, MenaiValidationError *err);
-static int validate_initialization(MenaiCodeObject *co, MenaiValidationError *err);
+static void set_error(MenaiVMState *vs, MenaiValidationError *err, VErrorType type, const char *msg, int instr_idx, int opcode);
+static int validate_structure(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *err);
+static int validate_indices(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *err);
+static int validate_control_flow(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *err);
+static int validate_initialization(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *err);
 
 /*
  * is_no_dest_opcode — returns 1 if the opcode does not write a destination
@@ -106,12 +117,18 @@ is_terminal_opcode(int opcode)
 }
 
 static void
-set_error(MenaiValidationError *err, VErrorType type, const char *msg,
+set_error(MenaiVMState *vs, MenaiValidationError *err, VErrorType type, const char *msg,
           int instr_idx, int opcode)
 {
     if (err) {
         err->error_type = (int)type;
-        err->message = strdup(msg);
+        size_t length = strlen(msg) + 1;
+        char *copy = (char *)menai_vm_mem_alloc(vs, length);
+        if (copy != NULL) {
+            memcpy(copy, msg, length);
+        }
+
+        err->message = copy;
         err->instruction_index = instr_idx;
         err->opcode = opcode;
     }
@@ -122,10 +139,10 @@ set_error(MenaiValidationError *err, VErrorType type, const char *msg,
  * must be valid (<= V_HIGHEST_OPCODE).
  */
 static int
-validate_structure(MenaiCodeObject *co, MenaiValidationError *err)
+validate_structure(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *err)
 {
     if (co->code_len < 1) {
-        set_error(err, VERR_INVALID_OPCODE,
+        set_error(vs, err, VERR_INVALID_OPCODE,
                   "Code object has no instructions", -1, -1);
         return MENAI_ERR_MISSING_RETURN;
     }
@@ -137,7 +154,7 @@ validate_structure(MenaiCodeObject *co, MenaiValidationError *err)
             char buf[128];
             snprintf(buf, sizeof(buf),
                      "Invalid opcode value: %d", opcode);
-            set_error(err, VERR_INVALID_OPCODE,
+            set_error(vs, err, VERR_INVALID_OPCODE,
                       buf, i, opcode);
             return MENAI_ERR_UNIMPLEMENTED_OPCODE;
         }
@@ -150,7 +167,7 @@ validate_structure(MenaiCodeObject *co, MenaiValidationError *err)
  * validate_indices — per-instruction bounds checks.
  */
 static int
-validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
+validate_indices(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *err)
 {
     int total_slots = co->local_count + co->outgoing_arg_slots;
     int code_len = co->code_len;
@@ -167,7 +184,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
         snprintf(buf, sizeof(buf),
                  "Code object requires %d register slots, exceeding the validator limit of %d",
                  total_slots, V_MAX_SLOTS);
-        set_error(err, VERR_INVALID_VARIABLE_ACCESS, buf, -1, -1);
+        set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS, buf, -1, -1);
         return MENAI_ERR_UNDEFINED_VARIABLE;
     }
 
@@ -195,7 +212,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                          "Instruction tag 0x%x sets a constant operand in a "
                          "position opcode %d does not permit (allowed mask: 0x%x)",
                          tag, opcode, allowed);
-                set_error(err, VERR_INVALID_VARIABLE_ACCESS, buf, i, opcode);
+                set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS, buf, i, opcode);
                 return MENAI_ERR_UNDEFINED_VARIABLE;
             }
 
@@ -210,7 +227,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                     snprintf(buf, sizeof(buf),
                              "Constant operand %d out of bounds (pool size: %zd)",
                              fields[p], co->nconst);
-                    set_error(err, VERR_INDEX_OUT_OF_BOUNDS, buf, i, opcode);
+                    set_error(vs, err, VERR_INDEX_OUT_OF_BOUNDS, buf, i, opcode);
                     return MENAI_ERR_INDEX_OUT_OF_RANGE;
                 }
             }
@@ -223,7 +240,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "Constant index %d out of bounds (pool size: %zd)",
                          src0, co->nconst);
-                set_error(err, VERR_INDEX_OUT_OF_BOUNDS,
+                set_error(vs, err, VERR_INDEX_OUT_OF_BOUNDS,
                           buf, i, opcode);
                 return MENAI_ERR_INDEX_OUT_OF_RANGE;
             }
@@ -236,7 +253,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "Code object index %d out of bounds (pool size: %zd)",
                          src0, co->nchildren);
-                set_error(err, VERR_INDEX_OUT_OF_BOUNDS,
+                set_error(vs, err, VERR_INDEX_OUT_OF_BOUNDS,
                           buf, i, opcode);
                 return MENAI_ERR_INDEX_OUT_OF_RANGE;
             }
@@ -250,7 +267,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                          "%s source %d out of bounds (total_slots: %d)",
                          opcode == OP_MOVE ? "MOVE" : "COPY",
                          src0, total_slots);
-                set_error(err, VERR_INVALID_VARIABLE_ACCESS,
+                set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS,
                           buf, i, opcode);
                 return MENAI_ERR_UNDEFINED_VARIABLE;
             }
@@ -263,7 +280,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "Destination register %d out of bounds (total_slots: %d)",
                          dest, total_slots);
-                set_error(err, VERR_INVALID_VARIABLE_ACCESS,
+                set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS,
                           buf, i, opcode);
                 return MENAI_ERR_UNDEFINED_VARIABLE;
             }
@@ -285,7 +302,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "Function register %d out of bounds (local_count: %d)",
                          src0, co->local_count);
-                set_error(err, VERR_INVALID_VARIABLE_ACCESS,
+                set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS,
                           buf, i, opcode);
                 return MENAI_ERR_UNDEFINED_VARIABLE;
             }
@@ -301,7 +318,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "RAISE_ERROR message register %d out of bounds (local_count: %d)",
                          src0, co->local_count);
-                set_error(err, VERR_INVALID_VARIABLE_ACCESS,
+                set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS,
                           buf, i, opcode);
                 return MENAI_ERR_UNDEFINED_VARIABLE;
             }
@@ -314,7 +331,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "APPLY arg_list register %d out of bounds (local_count: %d)",
                          src1, co->local_count);
-                set_error(err, VERR_INVALID_VARIABLE_ACCESS,
+                set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS,
                           buf, i, opcode);
                 return MENAI_ERR_UNDEFINED_VARIABLE;
             }
@@ -327,7 +344,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "PATCH_CLOSURE src0 (closure) register %d out of bounds (total_slots: %d)",
                          src0, total_slots);
-                set_error(err, VERR_INVALID_VARIABLE_ACCESS,
+                set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS,
                           buf, i, opcode);
                 return MENAI_ERR_UNDEFINED_VARIABLE;
             }
@@ -340,7 +357,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "PATCH_CLOSURE src2 (value) register %d out of bounds (total_slots: %d)",
                          src2, total_slots);
-                set_error(err, VERR_INVALID_VARIABLE_ACCESS,
+                set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS,
                           buf, i, opcode);
                 return MENAI_ERR_UNDEFINED_VARIABLE;
             }
@@ -350,7 +367,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "PATCH_CLOSURE capture_idx (src1) %d is negative",
                          src1);
-                set_error(err, VERR_INVALID_VARIABLE_ACCESS,
+                set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS,
                           buf, i, opcode);
                 return MENAI_ERR_UNDEFINED_VARIABLE;
             }
@@ -363,7 +380,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "Jump target %d out of bounds (instruction count: %d)",
                          src0, code_len);
-                set_error(err, VERR_INVALID_JUMP_TARGET,
+                set_error(vs, err, VERR_INVALID_JUMP_TARGET,
                           buf, i, opcode);
                 return MENAI_ERR_MISSING_RETURN;
             }
@@ -377,7 +394,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "Condition register %d out of bounds (local_count: %d)",
                          src0, co->local_count);
-                set_error(err, VERR_INVALID_VARIABLE_ACCESS,
+                set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS,
                           buf, i, opcode);
                 return MENAI_ERR_UNDEFINED_VARIABLE;
             }
@@ -387,7 +404,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "Jump target %d out of bounds (instruction count: %d)",
                          src1, code_len);
-                set_error(err, VERR_INVALID_JUMP_TARGET,
+                set_error(vs, err, VERR_INVALID_JUMP_TARGET,
                           buf, i, opcode);
                 return MENAI_ERR_MISSING_RETURN;
             }
@@ -401,7 +418,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "Condition register %d out of bounds (local_count: %d)",
                          src0, co->local_count);
-                set_error(err, VERR_INVALID_VARIABLE_ACCESS,
+                set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS,
                           buf, i, opcode);
                 return MENAI_ERR_UNDEFINED_VARIABLE;
             }
@@ -414,7 +431,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "Return value register %d out of bounds (local_count: %d)",
                          src1, co->local_count);
-                set_error(err, VERR_INVALID_VARIABLE_ACCESS,
+                set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS,
                           buf, i, opcode);
                 return MENAI_ERR_UNDEFINED_VARIABLE;
             }
@@ -428,7 +445,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "SWITCH_INTEGER scrutinee register %d out of bounds (local_count: %d)",
                          src0, co->local_count);
-                set_error(err, VERR_INVALID_VARIABLE_ACCESS,
+                set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS,
                           buf, i, opcode);
                 return MENAI_ERR_UNDEFINED_VARIABLE;
             }
@@ -438,7 +455,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "SWITCH_INTEGER jump table index %d out of bounds (tables: %d)",
                          src1, co->njt);
-                set_error(err, VERR_INDEX_OUT_OF_BOUNDS,
+                set_error(vs, err, VERR_INDEX_OUT_OF_BOUNDS,
                           buf, i, opcode);
                 return MENAI_ERR_INDEX_OUT_OF_RANGE;
             }
@@ -449,7 +466,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "SWITCH_INTEGER default target %d out of bounds (instructions: %d)",
                          t->default_target, code_len);
-                set_error(err, VERR_INVALID_JUMP_TARGET,
+                set_error(vs, err, VERR_INVALID_JUMP_TARGET,
                           buf, i, opcode);
                 return MENAI_ERR_MISSING_RETURN;
             }
@@ -460,7 +477,7 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
                     snprintf(buf, sizeof(buf),
                              "SWITCH_INTEGER target %d out of bounds (instructions: %d)",
                              t->targets[j], code_len);
-                    set_error(err, VERR_INVALID_JUMP_TARGET,
+                    set_error(vs, err, VERR_INVALID_JUMP_TARGET,
                               buf, i, opcode);
                     return MENAI_ERR_MISSING_RETURN;
                 }
@@ -480,13 +497,13 @@ validate_indices(MenaiCodeObject *co, MenaiValidationError *err)
  * with a terminal opcode or has successors.
  */
 static int
-validate_control_flow(MenaiCodeObject *co, MenaiValidationError *err)
+validate_control_flow(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *err)
 {
     int code_len = co->code_len;
     uint64_t *instrs = co->instrs;
 
     /* Find leaders */
-    char *is_leader = calloc((size_t)code_len, 1);
+    char *is_leader = validate_calloc(vs, (size_t)code_len, 1);
     if (!is_leader) {
         return MENAI_ERR_NOMEM;
     }
@@ -550,25 +567,25 @@ validate_control_flow(MenaiCodeObject *co, MenaiValidationError *err)
 
     /* Build block list: each block has start, end (inclusive) */
     int max_blocks = code_len;
-    int *block_start = malloc(sizeof(int) * (size_t)max_blocks);
-    int *block_end = malloc(sizeof(int) * (size_t)max_blocks);
-    char *block_visited = calloc((size_t)max_blocks, 1);
+    int *block_start = menai_vm_mem_alloc(vs, sizeof(int) * (size_t)max_blocks);
+    int *block_end = menai_vm_mem_alloc(vs, sizeof(int) * (size_t)max_blocks);
+    char *block_visited = validate_calloc(vs, (size_t)max_blocks, 1);
 
     if (!block_start || !block_end || !block_visited) {
-        free(is_leader);
-        free(block_start);
-        free(block_end);
-        free(block_visited);
+        menai_vm_mem_free(vs, is_leader);
+        menai_vm_mem_free(vs, block_start);
+        menai_vm_mem_free(vs, block_end);
+        menai_vm_mem_free(vs, block_visited);
         return MENAI_ERR_NOMEM;
     }
 
     /* Map instruction index to block index */
-    int *instr_to_block = malloc(sizeof(int) * (size_t)code_len);
+    int *instr_to_block = menai_vm_mem_alloc(vs, sizeof(int) * (size_t)code_len);
     if (!instr_to_block) {
-        free(is_leader);
-        free(block_start);
-        free(block_end);
-        free(block_visited);
+        menai_vm_mem_free(vs, is_leader);
+        menai_vm_mem_free(vs, block_start);
+        menai_vm_mem_free(vs, block_end);
+        menai_vm_mem_free(vs, block_visited);
         return MENAI_ERR_NOMEM;
     }
 
@@ -593,13 +610,13 @@ validate_control_flow(MenaiCodeObject *co, MenaiValidationError *err)
     }
 
     /* Mark reachable blocks from block 0 using a worklist */
-    int *worklist = malloc(sizeof(int) * (size_t)nblocks);
+    int *worklist = menai_vm_mem_alloc(vs, sizeof(int) * (size_t)nblocks);
     if (!worklist) {
-        free(is_leader);
-        free(block_start);
-        free(block_end);
-        free(block_visited);
-        free(instr_to_block);
+        menai_vm_mem_free(vs, is_leader);
+        menai_vm_mem_free(vs, block_start);
+        menai_vm_mem_free(vs, block_end);
+        menai_vm_mem_free(vs, block_visited);
+        menai_vm_mem_free(vs, instr_to_block);
         return MENAI_ERR_NOMEM;
     }
 
@@ -721,19 +738,19 @@ validate_control_flow(MenaiCodeObject *co, MenaiValidationError *err)
             snprintf(buf, sizeof(buf),
                      "Control flow falls off end of block at instruction %d",
                      end_idx);
-            set_error(err, VERR_MISSING_RETURN,
+            set_error(vs, err, VERR_MISSING_RETURN,
                       buf, end_idx, opcode);
             result = MENAI_ERR_MISSING_RETURN;
             break;
         }
     }
 
-    free(is_leader);
-    free(block_start);
-    free(block_end);
-    free(block_visited);
-    free(instr_to_block);
-    free(worklist);
+    menai_vm_mem_free(vs, is_leader);
+    menai_vm_mem_free(vs, block_start);
+    menai_vm_mem_free(vs, block_end);
+    menai_vm_mem_free(vs, block_visited);
+    menai_vm_mem_free(vs, instr_to_block);
+    menai_vm_mem_free(vs, worklist);
     return result;
 }
 
@@ -846,7 +863,7 @@ get_successors(int instr_idx, int opcode, int src0, int src1, int code_len, int 
  * PATCH_CLOSURE validation.
  */
 static int
-validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
+validate_initialization(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *err)
 {
     int code_len = co->code_len;
     int total_slots = co->local_count + co->outgoing_arg_slots;
@@ -855,7 +872,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
 
     /* Build initial initialized set: params + captured slots */
     InitState initial;
-    initial.closure_map = malloc((size_t)total_slots * sizeof(int));
+    initial.closure_map = menai_vm_mem_alloc(vs, (size_t)total_slots * sizeof(int));
     if (!initial.closure_map) {
         return MENAI_ERR_NOMEM;
     }
@@ -881,21 +898,21 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
      * the bitmask + one pointer); the closure_map is allocated separately
      * per instruction, sized to total_slots.
      */
-    InitState *states = calloc((size_t)code_len, sizeof(InitState));
+    InitState *states = validate_calloc(vs, (size_t)code_len, sizeof(InitState));
     if (!states) {
-        free(initial.closure_map);
+        menai_vm_mem_free(vs, initial.closure_map);
         return MENAI_ERR_NOMEM;
     }
 
     /* Allocate and initialize closure maps for each instruction */
     for (int i = 0; i < code_len; i++) {
-        states[i].closure_map = malloc((size_t)total_slots * sizeof(int));
+        states[i].closure_map = menai_vm_mem_alloc(vs, (size_t)total_slots * sizeof(int));
         if (!states[i].closure_map) {
             for (int j = 0; j < i; j++) {
-                free(states[j].closure_map);
+                menai_vm_mem_free(vs, states[j].closure_map);
             }
-            free(states);
-            free(initial.closure_map);
+            menai_vm_mem_free(vs, states);
+            menai_vm_mem_free(vs, initial.closure_map);
             return MENAI_ERR_NOMEM;
         }
         for (int j = 0; j < total_slots; j++) {
@@ -907,30 +924,30 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
     init_state_copy(&states[0], &initial, total_slots);
 
     /* Worklist */
-    int *worklist = malloc(sizeof(int) * (size_t)(code_len + 1));
+    int *worklist = menai_vm_mem_alloc(vs, sizeof(int) * (size_t)(code_len + 1));
     if (!worklist) {
-        for (int i = 0; i < code_len; i++) { free(states[i].closure_map); }
-        free(states);
-        free(initial.closure_map);
+        for (int i = 0; i < code_len; i++) { menai_vm_mem_free(vs, states[i].closure_map); }
+        menai_vm_mem_free(vs, states);
+        menai_vm_mem_free(vs, initial.closure_map);
         return MENAI_ERR_NOMEM;
     }
 
-    char *in_worklist = calloc((size_t)code_len, 1);
+    char *in_worklist = validate_calloc(vs, (size_t)code_len, 1);
     if (!in_worklist) {
-        for (int i = 0; i < code_len; i++) { free(states[i].closure_map); }
-        free(states);
-        free(initial.closure_map);
-        free(worklist);
+        for (int i = 0; i < code_len; i++) { menai_vm_mem_free(vs, states[i].closure_map); }
+        menai_vm_mem_free(vs, states);
+        menai_vm_mem_free(vs, initial.closure_map);
+        menai_vm_mem_free(vs, worklist);
         return MENAI_ERR_NOMEM;
     }
 
-    char *visited = calloc((size_t)code_len, 1);
+    char *visited = validate_calloc(vs, (size_t)code_len, 1);
     if (!visited) {
-        for (int i = 0; i < code_len; i++) { free(states[i].closure_map); }
-        free(states);
-        free(initial.closure_map);
-        free(worklist);
-        free(in_worklist);
+        for (int i = 0; i < code_len; i++) { menai_vm_mem_free(vs, states[i].closure_map); }
+        menai_vm_mem_free(vs, states);
+        menai_vm_mem_free(vs, initial.closure_map);
+        menai_vm_mem_free(vs, worklist);
+        menai_vm_mem_free(vs, in_worklist);
         return MENAI_ERR_NOMEM;
     }
 
@@ -964,7 +981,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "%s source register %d may be uninitialized",
                          opcode == OP_MOVE ? "MOVE" : "COPY", src0);
-                set_error(err, VERR_UNINITIALIZED_VARIABLE,
+                set_error(vs, err, VERR_UNINITIALIZED_VARIABLE,
                           buf, instr_idx, opcode);
                 result = MENAI_ERR_UNDEFINED_VARIABLE;
                 goto done;
@@ -979,7 +996,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
                 char buf[256];
                 snprintf(buf, sizeof(buf),
                          "RETURN source register %d may be uninitialized", src0);
-                set_error(err, VERR_UNINITIALIZED_VARIABLE,
+                set_error(vs, err, VERR_UNINITIALIZED_VARIABLE,
                           buf, instr_idx, opcode);
                 result = MENAI_ERR_UNDEFINED_VARIABLE;
                 goto done;
@@ -994,7 +1011,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "RETURN_IF condition register %d may be uninitialized",
                          src0);
-                set_error(err, VERR_UNINITIALIZED_VARIABLE,
+                set_error(vs, err, VERR_UNINITIALIZED_VARIABLE,
                           buf, instr_idx, opcode);
                 result = MENAI_ERR_UNDEFINED_VARIABLE;
                 goto done;
@@ -1007,7 +1024,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "RETURN_IF value register %d may be uninitialized",
                          src1);
-                set_error(err, VERR_UNINITIALIZED_VARIABLE,
+                set_error(vs, err, VERR_UNINITIALIZED_VARIABLE,
                           buf, instr_idx, opcode);
                 result = MENAI_ERR_UNDEFINED_VARIABLE;
                 goto done;
@@ -1023,7 +1040,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "RAISE_ERROR message register %d may be uninitialized",
                          src0);
-                set_error(err, VERR_UNINITIALIZED_VARIABLE,
+                set_error(vs, err, VERR_UNINITIALIZED_VARIABLE,
                           buf, instr_idx, opcode);
                 result = MENAI_ERR_UNDEFINED_VARIABLE;
                 goto done;
@@ -1037,7 +1054,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "SWITCH_INTEGER scrutinee register %d may be uninitialized",
                          src0);
-                set_error(err, VERR_UNINITIALIZED_VARIABLE,
+                set_error(vs, err, VERR_UNINITIALIZED_VARIABLE,
                           buf, instr_idx, opcode);
                 result = MENAI_ERR_UNDEFINED_VARIABLE;
                 goto done;
@@ -1052,7 +1069,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "PATCH_CLOSURE target slot %d may be uninitialized",
                          src0);
-                set_error(err, VERR_UNINITIALIZED_VARIABLE,
+                set_error(vs, err, VERR_UNINITIALIZED_VARIABLE,
                           buf, instr_idx, opcode);
                 result = MENAI_ERR_UNDEFINED_VARIABLE;
                 goto done;
@@ -1066,7 +1083,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "PATCH_CLOSURE value register %d may be uninitialized",
                          src2);
-                set_error(err, VERR_UNINITIALIZED_VARIABLE,
+                set_error(vs, err, VERR_UNINITIALIZED_VARIABLE,
                           buf, instr_idx, opcode);
                 result = MENAI_ERR_UNDEFINED_VARIABLE;
                 goto done;
@@ -1078,7 +1095,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "PATCH_CLOSURE target slot %d is not known to hold a closure",
                          src0);
-                set_error(err, VERR_INVALID_VARIABLE_ACCESS,
+                set_error(vs, err, VERR_INVALID_VARIABLE_ACCESS,
                           buf, instr_idx, opcode);
                 result = MENAI_ERR_UNDEFINED_VARIABLE;
                 goto done;
@@ -1095,7 +1112,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
                              "PATCH_CLOSURE capture_slot %d out of range "
                              "for closure with %zd free variable(s)",
                              src1, target_co->ncap);
-                    set_error(err, VERR_INDEX_OUT_OF_BOUNDS,
+                    set_error(vs, err, VERR_INDEX_OUT_OF_BOUNDS,
                               buf, instr_idx, opcode);
                     result = MENAI_ERR_CLOSURE_INDEX_OUT_OF_RANGE;
                     goto done;
@@ -1116,7 +1133,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
                 char buf[256];
                 snprintf(buf, sizeof(buf),
                          "Function register %d may be uninitialized", src0);
-                set_error(err, VERR_UNINITIALIZED_VARIABLE,
+                set_error(vs, err, VERR_UNINITIALIZED_VARIABLE,
                           buf, instr_idx, opcode);
                 result = MENAI_ERR_UNDEFINED_VARIABLE;
                 goto done;
@@ -1130,7 +1147,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
                 snprintf(buf, sizeof(buf),
                          "APPLY arg_list register %d may be uninitialized",
                          src1);
-                set_error(err, VERR_UNINITIALIZED_VARIABLE,
+                set_error(vs, err, VERR_UNINITIALIZED_VARIABLE,
                           buf, instr_idx, opcode);
                 result = MENAI_ERR_UNDEFINED_VARIABLE;
                 goto done;
@@ -1160,7 +1177,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
 
         if (opcode == OP_SWITCH_INTEGER && src1 >= 0 && src1 < co->njt) {
             const MenaiJumpTable *t = &co->jump_tables[src1];
-            succs = malloc(sizeof(int) * (size_t)(t->count + 1));
+            succs = menai_vm_mem_alloc(vs, sizeof(int) * (size_t)(t->count + 1));
             if (!succs) {
                 result = MENAI_ERR_NOMEM;
                 goto done;
@@ -1197,7 +1214,7 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
             } else {
                 /* Merge: intersect existing with current */
                 InitState merged;
-                merged.closure_map = malloc((size_t)total_slots * sizeof(int));
+                merged.closure_map = menai_vm_mem_alloc(vs, (size_t)total_slots * sizeof(int));
                 if (!merged.closure_map) {
                     result = MENAI_ERR_NOMEM;
                     goto done;
@@ -1213,22 +1230,22 @@ validate_initialization(MenaiCodeObject *co, MenaiValidationError *err)
                         in_worklist[succ_idx] = 1;
                     }
                 }
-                free(merged.closure_map);
+                menai_vm_mem_free(vs, merged.closure_map);
             }
         }
 
         if (succs != succs_buf) {
-            free(succs);
+            menai_vm_mem_free(vs, succs);
         }
     }
 
 done:
-    for (int i = 0; i < code_len; i++) { free(states[i].closure_map); }
-    free(states);
-    free(initial.closure_map);
-    free(worklist);
-    free(in_worklist);
-    free(visited);
+    for (int i = 0; i < code_len; i++) { menai_vm_mem_free(vs, states[i].closure_map); }
+    menai_vm_mem_free(vs, states);
+    menai_vm_mem_free(vs, initial.closure_map);
+    menai_vm_mem_free(vs, worklist);
+    menai_vm_mem_free(vs, in_worklist);
+    menai_vm_mem_free(vs, visited);
     return result;
 }
 
@@ -1239,7 +1256,7 @@ done:
  * On error, fills in out_err with details (if non-NULL).
  */
 int
-menai_validate(MenaiCodeObject *co, MenaiValidationError *out_err)
+menai_validate(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *out_err)
 {
     if (!co) {
         return MENAI_ERR_VALUE;
@@ -1247,28 +1264,28 @@ menai_validate(MenaiCodeObject *co, MenaiValidationError *out_err)
 
     /* Recursively validate all nested code objects first */
     for (ssize_t i = 0; i < co->nchildren; i++) {
-        int rc = menai_validate(co->children[i], out_err);
+        int rc = menai_validate(vs, co->children[i], out_err);
         if (rc != MENAI_OK) {
             return rc;
         }
     }
 
     /* Validate this code object */
-    int rc = validate_structure(co, out_err);
+    int rc = validate_structure(vs, co, out_err);
     if (rc != MENAI_OK) {
         return rc;
     }
 
-    rc = validate_indices(co, out_err);
+    rc = validate_indices(vs, co, out_err);
     if (rc != MENAI_OK) {
         return rc;
     }
 
-    rc = validate_control_flow(co, out_err);
+    rc = validate_control_flow(vs, co, out_err);
     if (rc != MENAI_OK) {
         return rc;
     }
 
-    rc = validate_initialization(co, out_err);
+    rc = validate_initialization(vs, co, out_err);
     return rc;
 }

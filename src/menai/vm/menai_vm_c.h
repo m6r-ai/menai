@@ -1139,7 +1139,7 @@ typedef struct {
  * Returns MENAI_OK (0) if valid, or a negative error code if invalid.
  * On error, out_err (if non-NULL) is filled with details.
  */
-int menai_validate(MenaiCodeObject *co, MenaiValidationError *out_err);
+int menai_validate(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *out_err);
 
 /*
  * Fast type-check macros.

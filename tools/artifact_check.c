@@ -85,10 +85,10 @@ main(int argc, char *argv[])
 
         MenaiValidationError verr;
         memset(&verr, 0, sizeof verr);
-        if (menai_validate(code, &verr) != MENAI_OK) {
+        if (menai_validate(vs, code, &verr) != MENAI_OK) {
             fprintf(stderr, "%s: validate failed: %s\n", argv[i],
                     verr.message ? verr.message : "(no detail)");
-            free((void *)verr.message);
+            menai_vm_mem_free(vs, (void *)verr.message);
             menai_code_object_release(vs, code);
             free(data);
             failures++;

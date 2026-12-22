@@ -14,12 +14,12 @@
 #include "menai_vm.h"
 
 int
-menai_vm_validate(MenaiCodeObject *code, char *message, size_t message_size)
+menai_vm_validate(MenaiVMState *vs, MenaiCodeObject *code, char *message, size_t message_size)
 {
     MenaiValidationError error;
     memset(&error, 0, sizeof error);
 
-    if (menai_validate(code, &error) == MENAI_OK) {
+    if (menai_validate(vs, code, &error) == MENAI_OK) {
         return 0;
     }
 
@@ -28,7 +28,7 @@ menai_vm_validate(MenaiCodeObject *code, char *message, size_t message_size)
                  error.message != NULL ? error.message : "invalid code object");
     }
 
-    free((void *)error.message);
+    menai_vm_mem_free(vs, (void *)error.message);
     return -1;
 }
 
@@ -92,9 +92,9 @@ menai_vm_error_depth(MenaiVMState *vs)
 }
 
 void
-menai_vm_free(void *pointer)
+menai_vm_free(MenaiVMState *vs, void *pointer)
 {
-    free(pointer);
+    menai_vm_mem_free(vs, pointer);
 }
 
 void
@@ -110,10 +110,10 @@ menai_vm_profiling_counts(MenaiVMState *vs, uint64_t *counts, uint64_t *total)
 }
 
 static char *
-dup_text(const char *text)
+dup_text(MenaiVMState *vs, const char *text)
 {
     size_t n = strlen(text);
-    char *copy = (char *)malloc(n + 1);
+    char *copy = (char *)menai_vm_mem_alloc(vs, n + 1);
     if (copy != NULL) {
         memcpy(copy, text, n + 1);
     }
@@ -266,7 +266,7 @@ menai_vm_value_text(MenaiVMState *vs, MenaiValue *value, size_t *length)
         return NULL;
     }
 
-    char *copy = (char *)malloc((size_t)nbytes + 1);
+    char *copy = (char *)menai_vm_mem_alloc(vs, (size_t)nbytes + 1);
     if (copy != NULL) {
         memcpy(copy, utf8, (size_t)nbytes);
         copy[nbytes] = '\0';
@@ -412,20 +412,20 @@ menai_vm_describe(MenaiVMState *vs, MenaiValue *value)
 
     switch (menai_vm_value_kind(value)) {
     case MENAI_KIND_NONE:
-        return dup_text("#none");
+        return dup_text(vs, "#none");
 
     case MENAI_KIND_BOOLEAN:
-        return dup_text(menai_vm_value_boolean(value) ? "#t" : "#f");
+        return dup_text(vs, menai_vm_value_boolean(value) ? "#t" : "#f");
 
     case MENAI_KIND_INTEGER: {
         int64_t number;
         if (menai_vm_value_integer(value, &number) < 0) {
-            return dup_text("<integer>");
+            return dup_text(vs, "<integer>");
         }
 
         char text[32];
         snprintf(text, sizeof text, "%lld", (long long)number);
-        return dup_text(text);
+        return dup_text(vs, text);
     }
 
     case MENAI_KIND_FLOAT: {
@@ -433,7 +433,7 @@ menai_vm_describe(MenaiVMState *vs, MenaiValue *value)
         menai_vm_value_float(value, &number);
         char text[64];
         snprintf(text, sizeof text, "%.17g", number);
-        return dup_text(text);
+        return dup_text(vs, text);
     }
 
     case MENAI_KIND_STRING:
@@ -448,7 +448,7 @@ menai_vm_describe(MenaiVMState *vs, MenaiValue *value)
         };
         char text[64];
         snprintf(text, sizeof text, "<%s>", names[menai_vm_value_kind(value)]);
-        return dup_text(text);
+        return dup_text(vs, text);
     }
     }
 }
