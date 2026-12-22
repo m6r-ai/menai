@@ -35,10 +35,22 @@ art_fail(MenaiArtifactError *error, const char *fmt, ...)
     return -1;
 }
 
+static void *
+art_calloc(MenaiVMState *vs, size_t count, size_t size)
+{
+    void *block = menai_vm_mem_alloc(vs, count * size);
+    if (block != NULL) {
+        memset(block, 0, count * size);
+    }
+
+    return block;
+}
+
 typedef struct {
     uint8_t *data;
     size_t length;
     size_t capacity;
+    MenaiVMState *vs;
 } ArtifactBuf;
 
 static int
@@ -63,7 +75,7 @@ buf_reserve(ArtifactBuf *buf, size_t extra, MenaiArtifactError *error)
         capacity *= 2;
     }
 
-    uint8_t *grown = (uint8_t *)realloc(buf->data, capacity);
+    uint8_t *grown = (uint8_t *)menai_vm_mem_resize(buf->vs, buf->data, capacity);
     if (grown == NULL) {
         return art_fail(error, "out of memory");
     }
@@ -134,6 +146,7 @@ typedef struct {
     size_t length;
     size_t pos;
     MenaiArtifactError *error;
+    MenaiVMState *vs;
 } ArtifactReader;
 
 static int
@@ -224,14 +237,14 @@ art_count(ArtifactReader *r, size_t unit, size_t *out)
 }
 
 uint32_t
-menai_artifact_opcode_digest(void)
+menai_artifact_opcode_digest(MenaiVMState *vs)
 {
     size_t size = 0;
     for (int i = 0; i < MENAI_OPCODE_COUNT; i++) {
         size += strlen(MENAI_OPCODE_NAMES[i]) + 1;
     }
 
-    uint8_t *flat = (uint8_t *)malloc(size);
+    uint8_t *flat = (uint8_t *)menai_vm_mem_alloc(vs, size);
     if (flat == NULL) {
         return 0;
     }
@@ -244,7 +257,7 @@ menai_artifact_opcode_digest(void)
     }
 
     uint32_t digest = menai_crc32(flat, size);
-    free(flat);
+    menai_vm_mem_free(vs, flat);
     return digest;
 }
 
@@ -278,7 +291,7 @@ art_dup_string(ArtifactReader *r)
         return NULL;
     }
 
-    char *copy = (char *)malloc(n + 1);
+    char *copy = (char *)menai_vm_mem_alloc(r->vs, n + 1);
     if (copy == NULL) {
         art_fail(r->error, "out of memory");
         return NULL;
@@ -452,7 +465,7 @@ art_read_value(MenaiVMState *vs, ArtifactReader *r, MenaiCodeObject **units,
 
         MenaiValue **items = NULL;
         if (count > 0) {
-            items = (MenaiValue **)calloc(count, sizeof(MenaiValue *));
+            items = (MenaiValue **)art_calloc(vs, count, sizeof(MenaiValue *));
             if (items == NULL) {
                 art_fail(r->error, "out of memory");
                 return NULL;
@@ -467,7 +480,7 @@ art_read_value(MenaiVMState *vs, ArtifactReader *r, MenaiCodeObject **units,
                     menai_value_release(vs, items[j]);
                 }
 
-                free(items);
+                menai_vm_mem_free(vs, items);
                 return NULL;
             }
 
@@ -483,7 +496,7 @@ art_read_value(MenaiVMState *vs, ArtifactReader *r, MenaiCodeObject **units,
                     menai_value_release(vs, items[j]);
                 }
 
-                free(items);
+                menai_vm_mem_free(vs, items);
                 menai_value_release(vs, (MenaiValue *)lst);
                 art_fail(r->error, "out of memory");
                 return NULL;
@@ -495,7 +508,7 @@ art_read_value(MenaiVMState *vs, ArtifactReader *r, MenaiCodeObject **units,
             lst = cell;
         }
 
-        free(items);
+        menai_vm_mem_free(vs, items);
         return (MenaiValue *)lst;
     }
 
@@ -669,7 +682,7 @@ art_read_value(MenaiVMState *vs, ArtifactReader *r, MenaiCodeObject **units,
 
         MenaiString **names = NULL;
         if (count > 0) {
-            names = (MenaiString **)calloc(count, sizeof(MenaiString *));
+            names = (MenaiString **)art_calloc(vs, count, sizeof(MenaiString *));
             if (names == NULL) {
                 menai_value_release(vs, (MenaiValue *)name);
                 art_fail(r->error, "out of memory");
@@ -693,7 +706,7 @@ art_read_value(MenaiVMState *vs, ArtifactReader *r, MenaiCodeObject **units,
                 menai_value_release(vs, (MenaiValue *)names[i]);
             }
 
-            free(names);
+            menai_vm_mem_free(vs, names);
             menai_value_release(vs, (MenaiValue *)name);
             return (MenaiValue *)st;
         }
@@ -703,7 +716,7 @@ art_read_value(MenaiVMState *vs, ArtifactReader *r, MenaiCodeObject **units,
             menai_value_release(vs, (MenaiValue *)names[i]);
         }
 
-        free(names);
+        menai_vm_mem_free(vs, names);
         menai_value_release(vs, (MenaiValue *)name);
         return (MenaiValue *)et;
 
@@ -712,7 +725,7 @@ art_read_value(MenaiVMState *vs, ArtifactReader *r, MenaiCodeObject **units,
             menai_value_release(vs, (MenaiValue *)names[j]);
         }
 
-        free(names);
+        menai_vm_mem_free(vs, names);
         menai_value_release(vs, (MenaiValue *)name);
         return NULL;
     }
@@ -798,6 +811,7 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
     r.length = length;
     r.pos = 0;
     r.error = error;
+    r.vs = vs;
 
     const uint8_t *p;
     if (art_take(&r, 4, &p) < 0) {
@@ -843,7 +857,7 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
         return -1;
     }
 
-    if (digest != menai_artifact_opcode_digest()) {
+    if (digest != menai_artifact_opcode_digest(vs)) {
         return art_fail(error, "artefact opcode table differs from this build's");
     }
 
@@ -860,20 +874,20 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
         return art_fail(error, "artefact contains no code objects");
     }
 
-    MenaiCodeObject **units = (MenaiCodeObject **)calloc(unit_count, sizeof(MenaiCodeObject *));
-    uint64_t **child_lists = (uint64_t **)calloc(unit_count, sizeof(uint64_t *));
-    size_t *child_counts = (size_t *)calloc(unit_count, sizeof(size_t));
+    MenaiCodeObject **units = (MenaiCodeObject **)art_calloc(vs, unit_count, sizeof(MenaiCodeObject *));
+    uint64_t **child_lists = (uint64_t **)art_calloc(vs, unit_count, sizeof(uint64_t *));
+    size_t *child_counts = (size_t *)art_calloc(vs, unit_count, sizeof(size_t));
     if (units == NULL || child_lists == NULL || child_counts == NULL) {
-        free(units);
-        free(child_lists);
-        free(child_counts);
+        menai_vm_mem_free(vs, units);
+        menai_vm_mem_free(vs, child_lists);
+        menai_vm_mem_free(vs, child_counts);
         return art_fail(error, "out of memory");
     }
 
     size_t built_units = 0;
 
     for (size_t i = 0; i < unit_count; i++) {
-        MenaiCodeObject *co = (MenaiCodeObject *)calloc(1, sizeof(MenaiCodeObject));
+        MenaiCodeObject *co = (MenaiCodeObject *)art_calloc(vs, 1, sizeof(MenaiCodeObject));
         if (co == NULL) {
             art_fail(error, "out of memory");
             goto fail;
@@ -890,7 +904,7 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
         }
 
         if (instruction_count > 0) {
-            co->instrs = (uint64_t *)calloc(instruction_count, sizeof(uint64_t));
+            co->instrs = (uint64_t *)art_calloc(vs, instruction_count, sizeof(uint64_t));
             if (co->instrs == NULL) {
                 art_fail(error, "out of memory");
                 goto fail;
@@ -915,7 +929,7 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
         }
 
         if (table_count > 0) {
-            co->jump_tables = (MenaiJumpTable *)calloc(table_count, sizeof(MenaiJumpTable));
+            co->jump_tables = (MenaiJumpTable *)art_calloc(vs, table_count, sizeof(MenaiJumpTable));
             if (co->jump_tables == NULL) {
                 art_fail(error, "out of memory");
                 goto fail;
@@ -940,7 +954,7 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
             }
 
             if (entry_count > 0) {
-                table->targets = (int *)calloc(entry_count, sizeof(int));
+                table->targets = (int *)art_calloc(vs, entry_count, sizeof(int));
                 if (table->targets == NULL) {
                     art_fail(error, "out of memory");
                     goto fail;
@@ -964,7 +978,7 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
         }
 
         if (child_count > 0) {
-            child_lists[i] = (uint64_t *)calloc(child_count, sizeof(uint64_t));
+            child_lists[i] = (uint64_t *)art_calloc(vs, child_count, sizeof(uint64_t));
             if (child_lists[i] == NULL) {
                 art_fail(error, "out of memory");
                 goto fail;
@@ -1003,7 +1017,7 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
             continue;
         }
 
-        co->children = (MenaiCodeObject **)calloc(child_count, sizeof(MenaiCodeObject *));
+        co->children = (MenaiCodeObject **)art_calloc(vs, child_count, sizeof(MenaiCodeObject *));
         if (co->children == NULL) {
             art_fail(error, "out of memory");
             goto fail;
@@ -1045,7 +1059,7 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
             co->source_line = (int)source_line;
 
             if (co->param_count > 0) {
-                co->param_names = (char **)calloc((size_t)co->param_count, sizeof(char *));
+                co->param_names = (char **)art_calloc(vs, (size_t)co->param_count, sizeof(char *));
                 if (co->param_names == NULL) {
                     art_fail(error, "out of memory");
                     goto fail;
@@ -1063,7 +1077,7 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
             }
 
             if (co->ncap > 0) {
-                co->capture_names = (char **)calloc((size_t)co->ncap, sizeof(char *));
+                co->capture_names = (char **)art_calloc(vs, (size_t)co->ncap, sizeof(char *));
                 if (co->capture_names == NULL) {
                     art_fail(error, "out of memory");
                     goto fail;
@@ -1090,7 +1104,7 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
         }
 
         if (constant_count > 0) {
-            co->constants = (MenaiValue **)calloc(constant_count, sizeof(MenaiValue *));
+            co->constants = (MenaiValue **)art_calloc(vs, constant_count, sizeof(MenaiValue *));
             if (co->constants == NULL) {
                 art_fail(error, "out of memory");
                 goto fail;
@@ -1114,7 +1128,7 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
     }
 
     {
-        int *seen = (int *)calloc(unit_count, sizeof(int));
+        int *seen = (int *)art_calloc(vs, unit_count, sizeof(int));
         if (seen == NULL) {
             art_fail(error, "out of memory");
             goto fail;
@@ -1122,7 +1136,7 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
 
         size_t next = 0;
         int walk_status = art_walk_order(units[0], units, unit_count, &next, seen, &r);
-        free(seen);
+        menai_vm_mem_free(vs, seen);
         if (walk_status < 0) {
             goto fail;
         }
@@ -1135,11 +1149,11 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
     }
 
     for (size_t i = 0; i < unit_count; i++) {
-        free(child_lists[i]);
+        menai_vm_mem_free(vs, child_lists[i]);
     }
 
-    free(child_lists);
-    free(child_counts);
+    menai_vm_mem_free(vs, child_lists);
+    menai_vm_mem_free(vs, child_counts);
 
     MenaiCodeObject *root = units[0];
     units[0] = NULL;
@@ -1147,7 +1161,7 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
         menai_code_object_release(vs, units[i]);
     }
 
-    free(units);
+    menai_vm_mem_free(vs, units);
 
     if (out != NULL) {
         *out = root;
@@ -1165,12 +1179,12 @@ fail:
     }
 
     for (size_t i = 0; i < unit_count; i++) {
-        free(child_lists[i]);
+        menai_vm_mem_free(vs, child_lists[i]);
     }
 
-    free(child_lists);
-    free(child_counts);
-    free(units);
+    menai_vm_mem_free(vs, child_lists);
+    menai_vm_mem_free(vs, child_counts);
+    menai_vm_mem_free(vs, units);
     return -1;
 }
 
@@ -1181,11 +1195,11 @@ typedef struct {
 } CodeList;
 
 static int
-code_list_add(CodeList *list, MenaiCodeObject *co, MenaiArtifactError *error)
+code_list_add(MenaiVMState *vs, CodeList *list, MenaiCodeObject *co, MenaiArtifactError *error)
 {
     if (list->count == list->capacity) {
         size_t capacity = list->capacity ? list->capacity * 2 : 64;
-        MenaiCodeObject **grown = (MenaiCodeObject **)realloc(list->items, capacity * sizeof(MenaiCodeObject *));
+        MenaiCodeObject **grown = (MenaiCodeObject **)menai_vm_mem_resize(vs, list->items, capacity * sizeof(MenaiCodeObject *));
         if (grown == NULL) {
             return art_fail(error, "out of memory");
         }
@@ -1199,18 +1213,18 @@ code_list_add(CodeList *list, MenaiCodeObject *co, MenaiArtifactError *error)
 }
 
 static int
-code_list_walk(CodeList *list, MenaiCodeObject *co, int depth, MenaiArtifactError *error)
+code_list_walk(MenaiVMState *vs, CodeList *list, MenaiCodeObject *co, int depth, MenaiArtifactError *error)
 {
     if (depth > ART_MAX_CHILD_DEPTH) {
         return art_fail(error, "code objects nest too deeply");
     }
 
-    if (code_list_add(list, co, error) < 0) {
+    if (code_list_add(vs, list, co, error) < 0) {
         return -1;
     }
 
     for (ssize_t i = 0; i < co->nchildren; i++) {
-        if (code_list_walk(list, co->children[i], depth + 1, error) < 0) {
+        if (code_list_walk(vs, list, co->children[i], depth + 1, error) < 0) {
             return -1;
         }
     }
@@ -1471,7 +1485,11 @@ encode_value(MenaiVMState *vs, const CodeList *units, MenaiValue *value, Artifac
             return -1;
         }
 
-        ArtifactBuf *members = (ArtifactBuf *)calloc((size_t)(s->length > 0 ? s->length : 1), sizeof(ArtifactBuf));
+        ArtifactBuf *members = (ArtifactBuf *)art_calloc(vs, (size_t)(s->length > 0 ? s->length : 1), sizeof(ArtifactBuf));
+
+        for (ssize_t i = 0; i < s->length; i++) {
+            members[i].vs = vs;
+        }
         if (members == NULL) {
             return art_fail(error, "out of memory");
         }
@@ -1479,10 +1497,10 @@ encode_value(MenaiVMState *vs, const CodeList *units, MenaiValue *value, Artifac
         for (ssize_t i = 0; i < s->length; i++) {
             if (encode_value(vs, units, s->elements[i]->value, &members[i], depth + 1, error) < 0) {
                 for (ssize_t j = 0; j <= i; j++) {
-                    free(members[j].data);
+                    menai_vm_mem_free(vs, members[j].data);
                 }
 
-                free(members);
+                menai_vm_mem_free(vs, members);
                 return -1;
             }
         }
@@ -1512,10 +1530,10 @@ encode_value(MenaiVMState *vs, const CodeList *units, MenaiValue *value, Artifac
         }
 
         for (ssize_t i = 0; i < s->length; i++) {
-            free(members[i].data);
+            menai_vm_mem_free(vs, members[i].data);
         }
 
-        free(members);
+        menai_vm_mem_free(vs, members);
         return status;
     }
 
@@ -1576,7 +1594,7 @@ menai_artifact_encode(MenaiVMState *vs, MenaiCodeObject *code, uint8_t **out, si
                       int diagnostics, MenaiArtifactError *error)
 {
     CodeList units = { NULL, 0, 0 };
-    ArtifactBuf buf = { NULL, 0, 0 };
+    ArtifactBuf buf = { NULL, 0, 0, vs };
 
     if (out != NULL) {
         *out = NULL;
@@ -1586,8 +1604,8 @@ menai_artifact_encode(MenaiVMState *vs, MenaiCodeObject *code, uint8_t **out, si
         *out_length = 0;
     }
 
-    if (code_list_walk(&units, code, 0, error) < 0) {
-        free(units.items);
+    if (code_list_walk(vs, &units, code, 0, error) < 0) {
+        menai_vm_mem_free(vs, units.items);
         return -1;
     }
 
@@ -1598,7 +1616,7 @@ menai_artifact_encode(MenaiVMState *vs, MenaiCodeObject *code, uint8_t **out, si
     status |= buf_u16(&buf, diagnostics ? 1 : 0, error);
     status |= buf_u16(&buf, MENAI_ARTIFACT_LANGUAGE_VERSION, error);
     status |= buf_u16(&buf, (uint16_t)MENAI_OPCODE_COUNT, error);
-    status |= buf_u32(&buf, menai_artifact_opcode_digest(), error);
+    status |= buf_u32(&buf, menai_artifact_opcode_digest(vs), error);
 
     static const uint8_t compiler_digest[16] = {
         0x6d, 0x65, 0x6e, 0x61, 0x69, 0x2f, 0x63, 0x2f, 0x31, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
@@ -1668,17 +1686,17 @@ menai_artifact_encode(MenaiVMState *vs, MenaiCodeObject *code, uint8_t **out, si
         }
     }
 
-    free(units.items);
+    menai_vm_mem_free(vs, units.items);
 
     if (status != 0) {
-        free(buf.data);
+        menai_vm_mem_free(vs, buf.data);
         return -1;
     }
 
     if (out != NULL) {
         *out = buf.data;
     } else {
-        free(buf.data);
+        menai_vm_mem_free(vs, buf.data);
     }
 
     if (out_length != NULL) {

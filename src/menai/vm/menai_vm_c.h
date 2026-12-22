@@ -1348,6 +1348,15 @@ void *menai_pool_alloc(MenaiVMState *vs, size_t size);
 void menai_pool_free(MenaiVMState *vs, void *ptr);
 
 /*
+ * The state's allocator, for what is not a pool block: code objects, the
+ * validator's working arrays, description text.  menai_vm_mem_alloc does not
+ * zero the memory; the caller does when it needs to.
+ */
+void *menai_vm_mem_alloc(MenaiVMState *vs, size_t size);
+void *menai_vm_mem_resize(MenaiVMState *vs, void *pointer, size_t size);
+void menai_vm_mem_free(MenaiVMState *vs, void *pointer);
+
+/*
  * menai_pool_block_size — recover the size of a block from its header.
  *
  * Returns the total block size in bytes, header included.  For an out-of-pool

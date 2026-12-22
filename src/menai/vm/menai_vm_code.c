@@ -32,34 +32,34 @@ menai_code_object_final(MenaiVMState *vs, MenaiCodeObject *co)
         menai_value_release(vs, co->constants[i]);
     }
 
-    free(co->constants);
+    menai_vm_mem_free(vs, co->constants);
 
     for (int i = 0; i < co->njt; i++) {
-        free(co->jump_tables[i].targets);
+        menai_vm_mem_free(vs, co->jump_tables[i].targets);
     }
 
-    free(co->jump_tables);
+    menai_vm_mem_free(vs, co->jump_tables);
 
     for (ssize_t i = 0; i < co->nparam_names; i++) {
-        free(co->param_names[i]);
+        menai_vm_mem_free(vs, co->param_names[i]);
     }
 
-    free(co->param_names);
+    menai_vm_mem_free(vs, co->param_names);
 
     for (ssize_t i = 0; i < co->ncapture_names; i++) {
-        free(co->capture_names[i]);
+        menai_vm_mem_free(vs, co->capture_names[i]);
     }
 
-    free(co->capture_names);
+    menai_vm_mem_free(vs, co->capture_names);
 
     for (ssize_t i = 0; i < co->nchildren; i++) {
         menai_code_object_release(vs, co->children[i]);
     }
 
-    free(co->children);
-    free(co->instrs);
-    free(co->name);
-    free(co->source_file);
+    menai_vm_mem_free(vs, co->children);
+    menai_vm_mem_free(vs, co->instrs);
+    menai_vm_mem_free(vs, co->name);
+    menai_vm_mem_free(vs, co->source_file);
     MENAI_CLEAR_MAGIC(co);
-    free(co);
+    menai_vm_mem_free(vs, co);
 }

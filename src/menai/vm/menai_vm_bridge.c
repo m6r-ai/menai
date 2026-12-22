@@ -245,6 +245,29 @@ _read_bool(PyObject *obj, const char *attr, int *out)
     return 0;
 }
 
+static char *
+bridge_strdup(MenaiVMState *vs, const char *s)
+{
+    size_t n = strlen(s) + 1;
+    char *copy = (char *)menai_vm_mem_alloc(vs, n);
+    if (copy != NULL) {
+        memcpy(copy, s, n);
+    }
+
+    return copy;
+}
+
+static void *
+bridge_calloc(MenaiVMState *vs, size_t count, size_t size)
+{
+    void *block = menai_vm_mem_alloc(vs, count * size);
+    if (block != NULL) {
+        memset(block, 0, count * size);
+    }
+
+    return block;
+}
+
 /*
  * menai_code_object_from_python_rec — recursive worker for the conversion.
  *
@@ -258,11 +281,13 @@ _read_bool(PyObject *obj, const char *attr, int *out)
 static MenaiCodeObject *
 menai_code_object_from_python_rec(MenaiVMState *vs, PyObject *py_code, int *next_code, int *next_instr, ConversionContext *ctx)
 {
-    MenaiCodeObject *co = (MenaiCodeObject *)calloc(1, sizeof(MenaiCodeObject));
+    MenaiCodeObject *co = (MenaiCodeObject *)menai_vm_mem_alloc(vs, sizeof(MenaiCodeObject));
     if (!co) {
         PyErr_NoMemory();
         return NULL;
     }
+
+    memset(co, 0, sizeof(MenaiCodeObject));
 
     co->ob_refcnt = 1;
     MENAI_SET_MAGIC(co);
@@ -303,7 +328,7 @@ menai_code_object_from_python_rec(MenaiVMState *vs, PyObject *py_code, int *next
         if (py_name != Py_None) {
             const char *s = PyUnicode_AsUTF8(py_name);
             if (s) {
-                co->name = strdup(s);
+                co->name = bridge_strdup(vs, s);
             }
         }
 
@@ -323,7 +348,7 @@ menai_code_object_from_python_rec(MenaiVMState *vs, PyObject *py_code, int *next
         if (py_source_file != Py_None) {
             const char *sf = PyUnicode_AsUTF8(py_source_file);
             if (sf) {
-                co->source_file = strdup(sf);
+                co->source_file = bridge_strdup(vs, sf);
             }
         }
 
@@ -346,7 +371,7 @@ menai_code_object_from_python_rec(MenaiVMState *vs, PyObject *py_code, int *next
 
     co->ncap = PySequence_Fast_GET_SIZE(fv_seq);
     if (co->ncap > 0) {
-        co->capture_names = (char **)calloc((size_t)co->ncap, sizeof(char *));
+        co->capture_names = (char **)bridge_calloc(vs, (size_t)co->ncap, sizeof(char *));
         if (!co->capture_names) {
             Py_DECREF(fv_seq);
             PyErr_NoMemory();
@@ -360,7 +385,7 @@ menai_code_object_from_python_rec(MenaiVMState *vs, PyObject *py_code, int *next
                 goto fail;
             }
 
-            co->capture_names[i] = strdup(s);
+            co->capture_names[i] = bridge_strdup(vs, s);
             if (!co->capture_names[i]) {
                 Py_DECREF(fv_seq);
                 PyErr_NoMemory();
@@ -387,7 +412,7 @@ menai_code_object_from_python_rec(MenaiVMState *vs, PyObject *py_code, int *next
 
     co->nparam_names = PySequence_Fast_GET_SIZE(param_names_seq);
     if (co->nparam_names > 0) {
-        co->param_names = (char **)calloc((size_t)co->nparam_names, sizeof(char *));
+        co->param_names = (char **)bridge_calloc(vs, (size_t)co->nparam_names, sizeof(char *));
         if (!co->param_names) {
             Py_DECREF(param_names_seq);
             PyErr_NoMemory();
@@ -401,7 +426,7 @@ menai_code_object_from_python_rec(MenaiVMState *vs, PyObject *py_code, int *next
                 goto fail;
             }
 
-            co->param_names[i] = strdup(s);
+            co->param_names[i] = bridge_strdup(vs, s);
             if (!co->param_names[i]) {
                 Py_DECREF(param_names_seq);
                 PyErr_NoMemory();
@@ -426,7 +451,7 @@ menai_code_object_from_python_rec(MenaiVMState *vs, PyObject *py_code, int *next
 
     co->code_len = (int)(view.len / sizeof(uint64_t));
     if (co->code_len > 0) {
-        co->instrs = (uint64_t *)malloc(view.len);
+        co->instrs = (uint64_t *)menai_vm_mem_alloc(vs, (size_t)view.len);
         if (!co->instrs) {
             PyBuffer_Release(&view);
             Py_DECREF(instrs_obj);
@@ -464,8 +489,8 @@ menai_code_object_from_python_rec(MenaiVMState *vs, PyObject *py_code, int *next
 
     Py_ssize_t nchildren = PySequence_Fast_GET_SIZE(children_seq);
     if (nchildren > 0) {
-        co->children = (MenaiCodeObject **)calloc(
-            (size_t)nchildren, sizeof(MenaiCodeObject *));
+        co->children = (MenaiCodeObject **)bridge_calloc(
+            vs, (size_t)nchildren, sizeof(MenaiCodeObject *));
         if (!co->children) {
             Py_DECREF(children_seq);
             PyErr_NoMemory();
@@ -506,8 +531,8 @@ menai_code_object_from_python_rec(MenaiVMState *vs, PyObject *py_code, int *next
 
     Py_ssize_t nconst = PySequence_Fast_GET_SIZE(constants_seq);
     if (nconst > 0) {
-        co->constants = (MenaiValue **)calloc(
-            (size_t)nconst, sizeof(MenaiValue *));
+        co->constants = (MenaiValue **)bridge_calloc(
+            vs, (size_t)nconst, sizeof(MenaiValue *));
         if (!co->constants) {
             Py_DECREF(constants_seq);
             PyErr_NoMemory();
@@ -552,8 +577,8 @@ menai_code_object_from_python_rec(MenaiVMState *vs, PyObject *py_code, int *next
 
     if (jt_seq && PySequence_Fast_GET_SIZE(jt_seq) > 0) {
         co->njt = (int)PySequence_Fast_GET_SIZE(jt_seq);
-        co->jump_tables = (MenaiJumpTable *)calloc(
-            (size_t)co->njt, sizeof(MenaiJumpTable));
+        co->jump_tables = (MenaiJumpTable *)bridge_calloc(
+            vs, (size_t)co->njt, sizeof(MenaiJumpTable));
         if (!co->jump_tables) {
             Py_DECREF(jt_seq);
             Py_DECREF(py_jt);
@@ -586,8 +611,8 @@ menai_code_object_from_python_rec(MenaiVMState *vs, PyObject *py_code, int *next
             co->jump_tables[i].min = t_min;
             co->jump_tables[i].default_target = (int)t_default;
             co->jump_tables[i].count = (int)count;
-            co->jump_tables[i].targets = (int *)malloc(
-                (size_t)count * sizeof(int));
+            co->jump_tables[i].targets = (int *)menai_vm_mem_alloc(
+                vs, (size_t)count * sizeof(int));
             if (!co->jump_tables[i].targets) {
                 Py_DECREF(jt_seq);
                 Py_DECREF(py_jt);

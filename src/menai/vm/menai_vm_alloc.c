@@ -419,3 +419,28 @@ menai_pool_free(MenaiVMState *vs, void *ptr)
     vs->_bytes_in_use -= menai_pool_block_size(hdr);
     vs->allocator.release(vs->allocator.context, hdr);
 }
+
+/*
+ * menai_vm_mem_alloc / menai_vm_mem_resize / menai_vm_mem_free — the state's
+ * allocator for the allocations that are not pool blocks: the code objects,
+ * the validator's working arrays, the text a host is handed.
+ */
+void *
+menai_vm_mem_alloc(MenaiVMState *vs, size_t size)
+{
+    return vs->allocator.allocate(vs->allocator.context, size);
+}
+
+void *
+menai_vm_mem_resize(MenaiVMState *vs, void *pointer, size_t size)
+{
+    return vs->allocator.resize(vs->allocator.context, pointer, size);
+}
+
+void
+menai_vm_mem_free(MenaiVMState *vs, void *pointer)
+{
+    if (pointer != NULL) {
+        vs->allocator.release(vs->allocator.context, pointer);
+    }
+}

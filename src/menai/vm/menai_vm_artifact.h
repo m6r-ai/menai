@@ -29,7 +29,7 @@ typedef struct {
  * menai_artifact_opcode_digest — the opcode-ABI digest: a CRC-32 over every
  * opcode's name in numeric order, each followed by a NUL byte.
  */
-uint32_t menai_artifact_opcode_digest(void);
+uint32_t menai_artifact_opcode_digest(struct MenaiVMState *vs);
 
 /*
  * menai_artifact_decode — decode a canonical artefact into a code-object tree.
