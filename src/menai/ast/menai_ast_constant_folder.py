@@ -21,6 +21,7 @@ from menai.vm.menai_vm_c import fold_downcase as _c_fold_downcase  # type: ignor
 from menai.vm.menai_vm_c import fold_trim as _c_fold_trim  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import fold_trim_left as _c_fold_trim_left  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import fold_trim_right as _c_fold_trim_right  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_string_to_float as _c_fold_string_to_float  # type: ignore[import-not-found]
 
 
 def _float_exp2(value: float) -> float:
@@ -1585,20 +1586,15 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         """
         Fold string->float: arg0=string, returns float or #none.
 
-        The C VM trims the string, checks ASCII, then calls strtod.
-        We replicate that: strip, reject non-ASCII, parse with float().
+        The parse is the C VM's own, so a folded constant and the same
+        expression evaluated at run time cannot disagree about the grammar or
+        the rounding (ADR-0082 D2).
         """
         if not isinstance(args[0], MenaiASTString):
             return None
 
-        s = args[0].value.strip()
-        if not s or any(ord(c) > 0x7F for c in s):
-            return MenaiASTNone()
-
-        try:
-            result = float(s)
-
-        except ValueError:
+        result = _c_fold_string_to_float(self._get_vm_state(), args[0].value)
+        if result is None:
             return MenaiASTNone()
 
         return MenaiASTFloat(result)

@@ -18,6 +18,32 @@
 
 #include "menai_vm_c.h"
 
+/*
+ * menai_vm_strdup — copy a C string onto the state's allocator.
+ *
+ * A NULL text stays NULL.  The copy is the state's to own: the caller returns
+ * it with menai_vm_mem_free.  It is here, not beside the interpreter, so that
+ * the error path does not add a copy routine to the dispatch loop's
+ * translation unit — the compiler inlines a routine this small into the one
+ * huge function and costs the whole loop a few percent (AGENTS.md, the
+ * dispatch-loop section).
+ */
+char *
+menai_vm_strdup(MenaiVMState *vs, const char *text)
+{
+    if (text == NULL) {
+        return NULL;
+    }
+
+    size_t length = menai_strlen(text) + 1;
+    char *copy = (char *)menai_vm_mem_alloc(vs, length);
+    if (copy != NULL) {
+        memcpy(copy, text, length);
+    }
+
+    return copy;
+}
+
 static void *
 default_allocate(void *context, size_t size)
 {

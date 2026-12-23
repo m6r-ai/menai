@@ -6,7 +6,6 @@
  * the little that a host needs that the core does not offer directly.
  */
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,11 +23,10 @@ menai_vm_validate(MenaiVMState *vs, MenaiCodeObject *code, char *message, size_t
     }
 
     if (message != NULL && message_size > 0) {
-        snprintf(message, message_size, "%s",
-                 error.message != NULL ? error.message : "invalid code object");
+        menai_vm_fmt(message, message_size, "%s",
+                     error.message[0] != '\0' ? error.message : "invalid code object");
     }
 
-    menai_vm_mem_free(vs, (void *)error.message);
     return -1;
 }
 
@@ -112,7 +110,7 @@ menai_vm_profiling_counts(MenaiVMState *vs, uint64_t *counts, uint64_t *total)
 static char *
 dup_text(MenaiVMState *vs, const char *text)
 {
-    size_t n = strlen(text);
+    size_t n = menai_strlen(text);
     char *copy = (char *)menai_vm_mem_alloc(vs, n + 1);
     if (copy != NULL) {
         memcpy(copy, text, n + 1);
@@ -261,7 +259,7 @@ menai_vm_value_text(MenaiVMState *vs, MenaiValue *value, size_t *length)
     }
 
     ssize_t nbytes = 0;
-    char *utf8 = alloc_utf8_from_menai_string(string, &nbytes);
+    char *utf8 = alloc_utf8_from_menai_string(vs, string, &nbytes);
     if (utf8 == NULL) {
         return NULL;
     }
@@ -275,8 +273,7 @@ menai_vm_value_text(MenaiVMState *vs, MenaiValue *value, size_t *length)
         }
     }
 
-    free(utf8);
-    (void)vs;
+    menai_vm_free(vs, utf8);
     return copy;
 }
 
@@ -424,15 +421,18 @@ menai_vm_describe(MenaiVMState *vs, MenaiValue *value)
         }
 
         char text[32];
-        snprintf(text, sizeof text, "%lld", (long long)number);
+        menai_vm_fmt(text, sizeof text, "%lld", (long long)number);
         return dup_text(vs, text);
     }
 
     case MENAI_KIND_FLOAT: {
         double number = 0.0;
         menai_vm_value_float(value, &number);
-        char text[64];
-        snprintf(text, sizeof text, "%.17g", number);
+        char text[32];
+        if (menai_double_to_text(number, text, sizeof text) < 0) {
+            return dup_text(vs, "<float>");
+        }
+
         return dup_text(vs, text);
     }
 
@@ -447,7 +447,7 @@ menai_vm_describe(MenaiVMState *vs, MenaiValue *value)
             "enumtype", "function",
         };
         char text[64];
-        snprintf(text, sizeof text, "<%s>", names[menai_vm_value_kind(value)]);
+        menai_vm_fmt(text, sizeof text, "<%s>", names[menai_vm_value_kind(value)]);
         return dup_text(vs, text);
     }
     }

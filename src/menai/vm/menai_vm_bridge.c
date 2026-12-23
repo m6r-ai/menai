@@ -191,16 +191,16 @@ alloc_menai_string_from_pyunicode(MenaiVMState *vs, PyObject *pystr)
 }
 
 static PyObject *
-alloc_pyunicode_from_menai_string(MenaiString *s)
+alloc_pyunicode_from_menai_string(MenaiVMState *vs, MenaiString *s)
 {
     ssize_t nbytes;
-    char *utf8 = alloc_utf8_from_menai_string(s, &nbytes);
+    char *utf8 = alloc_utf8_from_menai_string(vs, s, &nbytes);
     if (!utf8) {
         return NULL;
     }
 
     PyObject *result = PyUnicode_FromStringAndSize(utf8, nbytes);
-    free(utf8);
+    menai_vm_mem_free(vs, utf8);
     return result;
 }
 /*
@@ -1610,7 +1610,7 @@ fast_float_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_string_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    PyObject *py_str = alloc_pyunicode_from_menai_string((MenaiString *)val);
+    PyObject *py_str = alloc_pyunicode_from_menai_string(vs, (MenaiString *)val);
     if (!py_str) {
         return NULL;
     }
@@ -1662,7 +1662,7 @@ fast_vector_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_symbol_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    PyObject *py_str = alloc_pyunicode_from_menai_string(((MenaiSymbol *)val)->name);
+    PyObject *py_str = alloc_pyunicode_from_menai_string(vs, ((MenaiSymbol *)val)->name);
     if (!py_str) {
         return NULL;
     }
@@ -1768,7 +1768,7 @@ static inline PyObject *
 fast_structtype_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
     MenaiStructType *st = (MenaiStructType *)val;
-    PyObject *py_name = alloc_pyunicode_from_menai_string(st->name);
+    PyObject *py_name = alloc_pyunicode_from_menai_string(vs, st->name);
     if (!py_name) {
         return NULL;
     }
@@ -1787,7 +1787,7 @@ fast_structtype_to_slow(MenaiVMState *vs, MenaiValue *val)
     }
 
     for (int i = 0; i < st->nfields; i++) {
-        PyObject *fname = alloc_pyunicode_from_menai_string(st->fields[i].name);
+        PyObject *fname = alloc_pyunicode_from_menai_string(vs, st->fields[i].name);
         if (!fname) {
             Py_DECREF(py_name);
             Py_DECREF(py_tag);
@@ -1843,7 +1843,7 @@ static inline PyObject *
 fast_enumtype_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
     MenaiEnumType *et = (MenaiEnumType *)val;
-    PyObject *py_name = alloc_pyunicode_from_menai_string(et->name);
+    PyObject *py_name = alloc_pyunicode_from_menai_string(vs, et->name);
     if (!py_name) {
         return NULL;
     }
@@ -1862,7 +1862,7 @@ fast_enumtype_to_slow(MenaiVMState *vs, MenaiValue *val)
     }
 
     for (int i = 0; i < et->nvariants; i++) {
-        PyObject *vname = alloc_pyunicode_from_menai_string(et->variants[i].name);
+        PyObject *vname = alloc_pyunicode_from_menai_string(vs, et->variants[i].name);
         if (!vname) {
             Py_DECREF(py_name);
             Py_DECREF(py_tag);
@@ -2185,18 +2185,18 @@ bridge_translate_error(MenaiVMState *vs, const MenaiVMError *err)
     Py_DECREF(exc);
 
 cleanup_bt_strings:
-    /* Free the strdup'd callee name owned by the error struct (NULL if none). */
-    free((char *)err->arity_callee);
+    /* Return the callee name the error struct owns to the state's allocator. */
+    menai_vm_mem_free(vs, (char *)err->arity_callee);
 
-    /* Free the strdup'd backtrace strings owned by the error struct. */
+    /* Return the backtrace strings the error struct owns. */
     for (int i = 0; i < err->backtrace_count; i++) {
-        free((char *)err->backtrace_names[i]);
-        free((char *)err->backtrace_files[i]);
+        menai_vm_mem_free(vs, (char *)err->backtrace_names[i]);
+        menai_vm_mem_free(vs, (char *)err->backtrace_files[i]);
     }
 
     /*
-     * Release the retained register values and free the strdup'd frame names
-     * owned by the error struct.
+     * Release the retained register values and return the frame names the
+     * error struct owns.
      */
     for (int i = 0; i < err->frame_dump_count; i++) {
         const MenaiErrorFrameDump *dump = &err->frame_dump[i];
@@ -2208,7 +2208,7 @@ cleanup_bt_strings:
             menai_pool_free(vs, dump->regs);
         }
 
-        free(dump->name);
+        menai_vm_mem_free(vs, dump->name);
     }
 }
 
@@ -2218,14 +2218,15 @@ cleanup_bt_strings:
  *
  * Maps the C MenaiValidationErrorType enum to the Python ValidationErrorType
  * enum, constructs a ValidationError dataclass instance, and sets it as the
- * current Python exception.  Frees the malloc'd message string in err.
+ * current Python exception.  The record owns its message, so there is nothing
+ * to free.
  *
  * Must only be called when no Python exception is already set.
  */
 static void
 bridge_raise_validation_error(const MenaiValidationError *err)
 {
-    if (!err || !err->message) {
+    if (!err || err->message[0] == '\0') {
         PyErr_SetString(PyExc_RuntimeError, "bytecode validation failed (no detail)");
         return;
     }
@@ -2246,19 +2247,16 @@ bridge_raise_validation_error(const MenaiValidationError *err)
 
     int type_idx = err->error_type;
     if (type_idx < 0 || type_idx >= (int)(sizeof(err_type_names) / sizeof(err_type_names[0]))) {
-        free((void *)err->message);
         PyErr_SetString(PyExc_RuntimeError, "bytecode validation failed (unknown error type)");
         return;
     }
 
     PyObject *py_type_enum = PyObject_GetAttrString(_ValidationErrorType_enum, err_type_names[type_idx]);
     if (!py_type_enum) {
-        free((void *)err->message);
         return;
     }
 
     PyObject *py_msg = PyUnicode_FromString(err->message);
-    free((void *)err->message);
     if (!py_msg) {
         Py_DECREF(py_type_enum);
         return;
@@ -2887,7 +2885,7 @@ _fold_string_1arg(PyObject *capsule, PyObject *py_str,
         return NULL;
     }
 
-    PyObject *py_result = alloc_pyunicode_from_menai_string(result);
+    PyObject *py_result = alloc_pyunicode_from_menai_string(vs, result);
     menai_value_release(vs, (MenaiValue *)result);
 
     return py_result;
@@ -2928,7 +2926,7 @@ menai_vm_c_fold_upcase(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    PyObject *py_result = alloc_pyunicode_from_menai_string(result);
+    PyObject *py_result = alloc_pyunicode_from_menai_string(vs, result);
     menai_value_release(vs, (MenaiValue *)result);
     return py_result;
 }
@@ -2967,7 +2965,7 @@ menai_vm_c_fold_downcase(PyObject *self, PyObject *args)
         return NULL;
     }
 
-    PyObject *py_result = alloc_pyunicode_from_menai_string(result);
+    PyObject *py_result = alloc_pyunicode_from_menai_string(vs, result);
     menai_value_release(vs, (MenaiValue *)result);
     return py_result;
 }
@@ -2982,6 +2980,53 @@ menai_vm_c_fold_trim(PyObject *self, PyObject *args)
     }
 
     return _fold_string_1arg(capsule, py_str, alloc_menai_string_from_trim);
+}
+
+/*
+ * menai_vm_c_fold_string_to_float — compile-time fold of (string->float s).
+ *
+ * The fold runs the VM's own parser rather than Python's float(), so a folded
+ * constant and the same expression evaluated at run time cannot disagree about
+ * the grammar or the rounding (ADR-0082 D2).  Returns a Python float, or None
+ * when the string is not a number.
+ */
+static PyObject *
+menai_vm_c_fold_string_to_float(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_str;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_str)) {
+        return NULL;
+    }
+
+    MenaiVMState *vs = (MenaiVMState *)PyCapsule_GetPointer(capsule, "menai_vm_state");
+    if (!vs) {
+        return NULL;
+    }
+
+    if (!PyUnicode_Check(py_str)) {
+        Py_RETURN_NONE;
+    }
+
+    MenaiString *input = alloc_menai_string_from_pyunicode(vs, py_str);
+    if (!input) {
+        return NULL;
+    }
+
+    double value;
+    int ok = menai_string_to_double(vs, input, &value);
+    menai_value_release(vs, (MenaiValue *)input);
+
+    if (ok < 0) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+
+    if (!ok) {
+        Py_RETURN_NONE;
+    }
+
+    return PyFloat_FromDouble(value);
 }
 
 static PyObject *
@@ -3520,6 +3565,12 @@ static PyMethodDef menai_vm_c_methods[] = {
         menai_vm_c_fold_trim_right,
         METH_VARARGS,
         "Compile-time fold: string-trim-right using C VM whitespace tables."
+    },
+    {
+        "fold_string_to_float",
+        menai_vm_c_fold_string_to_float,
+        METH_VARARGS,
+        "Compile-time fold: string->float using the C VM's own parser."
     },
     {
         "decode_artifact",

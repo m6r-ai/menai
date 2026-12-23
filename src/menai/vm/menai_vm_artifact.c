@@ -9,8 +9,6 @@
  */
 
 #include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "menai_vm_c.h"
@@ -28,7 +26,7 @@ art_fail(MenaiArtifactError *error, const char *fmt, ...)
     if (error != NULL) {
         va_list args;
         va_start(args, fmt);
-        vsnprintf(error->message, sizeof error->message, fmt, args);
+        menai_vm_vfmt(error->message, sizeof error->message, fmt, args);
         va_end(args);
     }
 
@@ -241,7 +239,7 @@ menai_artifact_opcode_digest(MenaiVMState *vs)
 {
     size_t size = 0;
     for (int i = 0; i < MENAI_OPCODE_COUNT; i++) {
-        size += strlen(MENAI_OPCODE_NAMES[i]) + 1;
+        size += menai_strlen(MENAI_OPCODE_NAMES[i]) + 1;
     }
 
     uint8_t *flat = (uint8_t *)menai_vm_mem_alloc(vs, size);
@@ -251,7 +249,7 @@ menai_artifact_opcode_digest(MenaiVMState *vs)
 
     size_t at = 0;
     for (int i = 0; i < MENAI_OPCODE_COUNT; i++) {
-        size_t n = strlen(MENAI_OPCODE_NAMES[i]) + 1;
+        size_t n = menai_strlen(MENAI_OPCODE_NAMES[i]) + 1;
         memcpy(flat + at, MENAI_OPCODE_NAMES[i], n);
         at += n;
     }
@@ -1288,7 +1286,7 @@ buf_menai_string(ArtifactBuf *buf, MenaiString *s, MenaiArtifactError *error)
 static int
 buf_cstring(ArtifactBuf *buf, const char *s, MenaiArtifactError *error)
 {
-    size_t n = s ? strlen(s) : 0;
+    size_t n = s ? menai_strlen(s) : 0;
     if (buf_u64(buf, (uint64_t)n, error) < 0) {
         return -1;
     }

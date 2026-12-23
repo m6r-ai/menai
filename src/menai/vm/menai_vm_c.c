@@ -3,7 +3,6 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
-#include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <stdbool.h>
@@ -425,43 +424,6 @@ bool_store(MenaiVMState *vs, MenaiValue **regs, int slot, int cond)
     MenaiValue *b = cond ? menai_boolean_true() : menai_boolean_false();
     menai_value_release(vs, regs[slot]);
     regs[slot] = b;
-}
-
-/*
- * trim_to_ascii_buf — trim whitespace from a MenaiString, copy the result
- * into a caller-provided stack buffer as null-terminated ASCII, and release
- * the trimmed intermediate.  Returns 1 on success, 0 if the trimmed string
- * is too long for the buffer or contains a non-ASCII codepoint.  On failure
- * the trimmed string is still released.
- */
-static int
-trim_to_ascii_buf(MenaiVMState *vs, MenaiString *s, char *buf, size_t buf_size)
-{
-    MenaiString *trimmed = alloc_menai_string_from_trim(vs, s);
-    if (MENAI_UNLIKELY(!trimmed)) {
-        return -1;
-    }
-
-    ssize_t len = trimmed->length;
-    int ok = 0;
-    if (len < (ssize_t)buf_size) {
-        ok = 1;
-        for (ssize_t i = 0; i < len; i++) {
-            if (trimmed->data[i] > 0x7F) {
-                ok = 0;
-                break;
-            }
-
-            buf[i] = (char)trimmed->data[i];
-        }
-
-        if (ok) {
-            buf[len] = '\0';
-        }
-    }
-
-    menai_value_release(vs, (MenaiValue *)trimmed);
-    return ok;
 }
 
 /*
@@ -4940,7 +4902,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
             }
 
             char buf[64];
-            int ok = trim_to_ascii_buf(vs, a, buf, sizeof(buf));
+            int ok = menai_string_trim_ascii(vs, a, buf, sizeof(buf));
             if (MENAI_UNLIKELY(ok < 0)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
@@ -4976,22 +4938,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
         case OP_STRING_TO_FLOAT: {
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
 
-            char buf[64];
-            int ok = trim_to_ascii_buf(vs, a, buf, sizeof(buf));
+            double dv;
+            int ok = menai_string_to_double(vs, a, &dv);
             if (MENAI_UNLIKELY(ok < 0)) {
                 vm_err = MENAI_ERR_NOMEM;
                 goto error;
             }
             if (!ok) {
-                MenaiValue *val = menai_none();
-                menai_value_release(vs, frame_regs[dest]);
-                frame_regs[dest] = val;
-                break;
-            }
-
-            char *end = NULL;
-            double dv = strtod(buf, &end);
-            if (end == buf || *end != '\0') {
                 MenaiValue *val = menai_none();
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = val;
@@ -9354,19 +9307,19 @@ error:
          * Capture the call stack backtrace before releasing frames.
          * Walk from the current (deepest) frame up to the sentinel,
          * recording function name, source line, and source file from
-         * each frame's code object.  We strdup the strings because the
-         * code objects are released below and the bridge runs after
-         * execute_loop returns.  The bridge frees the strdup'd strings
-         * after converting them to Python objects.
+         * each frame's code object.  The strings are copied onto the state's
+         * allocator because the code objects are released below and the bridge
+         * runs after execute_loop returns; the bridge returns them with
+         * menai_vm_mem_free after converting them to Python objects.
          */
         vs->error.backtrace_count = 0;
         for (int d = frame_depth; d >= 1 && vs->error.backtrace_count < MENAI_MAX_BACKTRACE; d--) {
             MenaiCodeObject *co = frames[d].code_obj;
             if (co) {
                 int bt_idx = vs->error.backtrace_count;
-                vs->error.backtrace_names[bt_idx] = co->name ? strdup(co->name) : NULL;
+                vs->error.backtrace_names[bt_idx] = menai_vm_strdup(vs, co->name);
                 vs->error.backtrace_lines[bt_idx] = co->source_line;
-                vs->error.backtrace_files[bt_idx] = co->source_file ? strdup(co->source_file) : NULL;
+                vs->error.backtrace_files[bt_idx] = menai_vm_strdup(vs, co->source_file);
                 vs->error.backtrace_count++;
             }
         }
@@ -9387,7 +9340,7 @@ error:
 
             int dump_idx = vs->error.frame_dump_count;
             MenaiErrorFrameDump *dump = &vs->error.frame_dump[dump_idx];
-            dump->name = f->code_obj->name ? strdup(f->code_obj->name) : NULL;
+            dump->name = menai_vm_strdup(vs, f->code_obj->name);
             dump->ip = (d == frame_depth) ? cur_ip : f->ip;
             dump->reg_count = f->local_count;
             dump->regs = NULL;
@@ -9395,7 +9348,7 @@ error:
                 dump->regs = (MenaiValue **)menai_pool_alloc(vs, (size_t)f->local_count * sizeof(MenaiValue *));
                 if (!dump->regs) {
                     /* Out of memory: drop the dump rather than fail the error. */
-                    free(dump->name);
+                    menai_vm_mem_free(vs, dump->name);
                     dump->name = NULL;
                     dump->reg_count = 0;
                     continue;
@@ -9425,7 +9378,7 @@ error:
         vs->error.user_value = vm_user_value;
         vs->error.arity_expected = vm_arity_expected;
         vs->error.arity_actual = vm_arity_actual;
-        vs->error.arity_callee = vm_arity_callee ? strdup(vm_arity_callee) : NULL;
+        vs->error.arity_callee = menai_vm_strdup(vs, vm_arity_callee);
         return NULL;
     }
 }

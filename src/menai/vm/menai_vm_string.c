@@ -8,8 +8,6 @@
  */
 #include <math.h>
 #include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "menai_vm_c.h"
@@ -1154,10 +1152,11 @@ alloc_menai_string_from_slice(MenaiVMState *vs, MenaiString *s, ssize_t start, s
 /*
  * Decode a UTF-8 byte sequence into a freshly allocated uint32_t array.
  * Returns the codepoint count via *out_len.  The caller owns the array and
- * must free() it.  Returns NULL on allocation failure or encoding error.
+ * must return it with menai_vm_mem_free.  Returns NULL on allocation failure
+ * or encoding error.
  */
 static uint32_t *
-_utf8_decode(const char *utf8, ssize_t nbytes, ssize_t *out_len)
+_utf8_decode(MenaiVMState *vs, const char *utf8, ssize_t nbytes, ssize_t *out_len)
 {
     /* First pass: count codepoints so we can allocate exactly. */
     ssize_t n = 0;
@@ -1192,7 +1191,7 @@ _utf8_decode(const char *utf8, ssize_t nbytes, ssize_t *out_len)
         n++;
     }
 
-    uint32_t *buf = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
+    uint32_t *buf = (uint32_t *)menai_vm_mem_alloc(vs, (size_t)n * sizeof(uint32_t));
     if (!buf) {
         return NULL;
     }
@@ -1228,11 +1227,11 @@ bad_utf8:
 /*
  * Encode a uint32_t codepoint array into a newly allocated UTF-8 byte
  * buffer (null-terminated).  Returns the byte count (excluding the null
- * terminator) via *out_nbytes.  The caller owns the buffer and must free()
- * it.  Returns NULL on allocation failure.
+ * terminator) via *out_nbytes.  The caller owns the buffer and must return it
+ * with menai_vm_mem_free.  Returns NULL on allocation failure.
  */
 static char *
-_utf8_encode(const uint32_t *data, ssize_t len, ssize_t *out_nbytes)
+_utf8_encode(MenaiVMState *vs, const uint32_t *data, ssize_t len, ssize_t *out_nbytes)
 {
     /* First pass: compute byte count. */
     ssize_t nbytes = 0;
@@ -1249,7 +1248,7 @@ _utf8_encode(const uint32_t *data, ssize_t len, ssize_t *out_nbytes)
         }
     }
 
-    char *buf = (char *)malloc((size_t)(nbytes + 1));
+    char *buf = (char *)menai_vm_mem_alloc(vs, (size_t)(nbytes + 1));
     if (!buf) {
         return NULL;
     }
@@ -1285,28 +1284,28 @@ MenaiString *
 alloc_menai_string_from_utf8(MenaiVMState *vs, const char *utf8, ssize_t nbytes)
 {
     ssize_t len;
-    uint32_t *buf = _utf8_decode(utf8, nbytes, &len);
+    uint32_t *buf = _utf8_decode(vs, utf8, nbytes, &len);
     if (!buf) {
         return NULL;
     }
 
     MenaiString *obj = alloc_menai_string(vs, len);
     if (!obj) {
-        free(buf);
+        menai_vm_mem_free(vs, buf);
         return NULL;
     }
 
     memcpy(obj->data, buf, (size_t)len * sizeof(uint32_t));
-    free(buf);
+    menai_vm_mem_free(vs, buf);
 
     return obj;
 }
 
 char *
-alloc_utf8_from_menai_string(MenaiString *s, ssize_t *out_nbytes)
+alloc_utf8_from_menai_string(MenaiVMState *vs, MenaiString *s, ssize_t *out_nbytes)
 {
     ssize_t nbytes;
-    char *utf8 = _utf8_encode(s->data, s->length, &nbytes);
+    char *utf8 = _utf8_encode(vs, s->data, s->length, &nbytes);
     if (!utf8) {
         return NULL;
     }
@@ -1316,6 +1315,73 @@ alloc_utf8_from_menai_string(MenaiString *s, ssize_t *out_nbytes)
     }
 
     return utf8;
+}
+
+/*
+ * menai_string_trim_ascii — trim whitespace from s into a caller-provided
+ * buffer as a NUL-terminated ASCII string.
+ *
+ * Returns 1 on success, 0 when the trimmed string is too long for the buffer
+ * or contains a non-ASCII codepoint, and -1 when the trimmed copy could not
+ * be allocated.
+ */
+int
+menai_string_trim_ascii(MenaiVMState *vs, MenaiString *s, char *buf, size_t buf_size)
+{
+    MenaiString *trimmed = alloc_menai_string_from_trim(vs, s);
+    if (MENAI_UNLIKELY(!trimmed)) {
+        return -1;
+    }
+
+    ssize_t len = trimmed->length;
+    int ok = 0;
+    if (len < (ssize_t)buf_size) {
+        ok = 1;
+        for (ssize_t i = 0; i < len; i++) {
+            if (trimmed->data[i] > 0x7F) {
+                ok = 0;
+                break;
+            }
+
+            buf[i] = (char)trimmed->data[i];
+        }
+
+        if (ok) {
+            buf[len] = '\0';
+        }
+    }
+
+    menai_value_release(vs, (MenaiValue *)trimmed);
+    return ok;
+}
+
+/*
+ * menai_string_to_double — parse a Menai string as a float.
+ *
+ * The grammar is the VM's own (menai_vm_decimal.c): surrounding whitespace is
+ * trimmed, only ASCII is accepted, and the whole string must be consumed.
+ * Returns 1 with *out set, 0 when the string is not a number, and -1 when the
+ * trimmed copy could not be allocated.
+ *
+ * This lives here rather than beside the interpreter loop for a measured
+ * reason: the compiler inlines a conversion this small into execute_loop, and
+ * growing that one huge function costs the whole loop a few percent (see the
+ * note on the dispatch loop in AGENTS.md).
+ */
+int
+menai_string_to_double(MenaiVMState *vs, MenaiString *s, double *out)
+{
+    char buf[64];
+    int ok = menai_string_trim_ascii(vs, s, buf, sizeof buf);
+    if (MENAI_UNLIKELY(ok < 0)) {
+        return -1;
+    }
+
+    if (!ok) {
+        return 0;
+    }
+
+    return menai_double_from_text(buf, out) ? 1 : 0;
 }
 
 int
@@ -1642,35 +1708,12 @@ alloc_menai_string_from_replace(MenaiVMState *vs, MenaiString *s, MenaiString *f
 }
 
 /*
- * shortest_double — write the shortest round-trip decimal representation of
- * v into buf (which must be at least 32 bytes).  Does not handle inf, nan,
- * or negative zero — callers must check for those first.
+ * alloc_menai_string_from_float — format a double as a Menai string, matching
+ * Python's str(float) output exactly.
  *
- * Uses the %.*g loop: try increasing precision until strtod(buf) == v.
- * Appends ".0" if the result contains neither '.' nor 'e', so that the
- * output always looks like a float rather than an integer.
- */
-static void
-shortest_double(double v, char *buf, size_t bufsz)
-{
-    for (int prec = 1; prec <= 17; prec++) {
-        snprintf(buf, bufsz, "%.*g", prec, v);
-        if (strtod(buf, NULL) == v) {
-            break;
-        }
-    }
-
-    if (strchr(buf, '.') == NULL && strchr(buf, 'e') == NULL) {
-        size_t len = strlen(buf);
-        buf[len] = '.';
-        buf[len + 1] = '0';
-        buf[len + 2] = '\0';
-    }
-}
-
-/*
- * alloc_menai_string_from_float — format a double as a Menai string, matching Python's
- * str(float) output exactly.
+ * The conversion is the VM's own (menai_vm_decimal.c) rather than libc's
+ * printf, whose results the C standard does not pin and which reads the
+ * process locale (ADR-0082 D2).
  *
  * Returns a new MenaiValue * (MenaiString), or NULL on allocation failure.
  */
@@ -1678,16 +1721,10 @@ MenaiString *
 alloc_menai_string_from_float(MenaiVMState *vs, double v)
 {
     char buf[32];
-
-    if (isinf(v)) {
-        snprintf(buf, sizeof(buf), "%s", v > 0.0 ? "inf" : "-inf");
-    } else if (isnan(v)) {
-        snprintf(buf, sizeof(buf), "nan");
-    } else if (v == 0.0 && signbit(v)) {
-        snprintf(buf, sizeof(buf), "-0.0");
-    } else {
-        shortest_double(v, buf, sizeof(buf));
+    int length = menai_double_to_text(v, buf, sizeof buf);
+    if (length < 0) {
+        return NULL;
     }
 
-    return alloc_menai_string_from_utf8(vs, buf, (ssize_t)strlen(buf));
+    return alloc_menai_string_from_utf8(vs, buf, (ssize_t)length);
 }

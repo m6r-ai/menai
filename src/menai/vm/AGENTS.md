@@ -29,18 +29,48 @@ observed value, whether a program raises and which error it raises must be a fun
 program, its module set, its prelude and a declared language version.
 
 The C VM is where that is currently broken, in a closed and enumerated set: the transcendental
-opcodes call the host C library, whose results the C standard does not pin; `string->float` is
-`strtod` and `float->string` is a `snprintf`/`strtod` round-trip loop, both of which read
-`LC_NUMERIC` and accept grammar the language does not document; the build picks `-O3` or `-O2`
-by compiler and pins neither floating-point contraction nor the fast-math transformations; and
-`MAX_FRAME_DEPTH` is a compiled-in resource bound that inlining can move, so an otherwise
-unobservable optimisation can decide whether a program raises.
+opcodes call the host C library, whose results the C standard does not pin; the build picks `-O3`
+or `-O2` by compiler and pins neither floating-point contraction nor the fast-math
+transformations; and `MAX_FRAME_DEPTH` is a compiled-in resource bound that inlining can move, so
+an otherwise unobservable optimisation can decide whether a program raises.
+
+Decimal conversion is not on that list any more. `float->string` and `string->float` are the
+VM's own (`menai_vm_decimal.c`): `menai_double_to_text` writes the shortest round-trip decimal
+and `menai_double_from_text` rounds exactly, both agreeing with Python's `repr(float)` and
+`float(str)`. `string->float`'s grammar is there rather than in the standard library: an optional
+sign, digits with an optional point and exponent, or `inf`/`infinity`/`nan` in any case, the
+whole string consumed. The compiler's constant folder calls the same parser through
+`fold_string_to_float` rather than Python's `float()`, so a folded constant and the run-time
+value cannot disagree.
 
 Do not add a new instance. An operation the C standard does not fix to the last bit is
 implemented here, not delegated; a float is formatted and parsed by our own routine in the C
 locale, not by `printf`/`strtod`; and a bound that changes what a program does is metered, not
 `#define`d. IEEE 754 does pin `+ - * /`, `sqrt`, `floor`, `ceil`, `trunc`, `round`, `fabs`,
 `copysign`, `fmod`, `modf`, `frexp` and `ldexp`, so those may stay as they are.
+
+## The core links no libc beyond the freestanding subset
+
+ADR-0091 D6's clause, and `make libmenai-freestanding` is the check: it compiles the core with
+`-ffreestanding` and fails if the archive names `malloc`, `free`, `printf`, `strtod`, `strlen`
+and the rest of that family. What may remain undefined is the `mem*` family the compiler
+lowered a struct copy or a block move into, which the freestanding environment supplies, and
+libm's transcendentals — the item above that is still open.
+
+The consequences to keep when adding code:
+
+- Diagnostics are composed with `menai_vm_fmt`/`menai_vm_vfmt` (`menai_vm_format.c`), a bounded
+  formatter over the specifiers the call sites use — `%d %u %x %lld %llu %zu %zd %s` — not with
+  `snprintf`. There is no width, precision or float conversion to add; a new diagnostic that
+  needs one wants a different shape, not a wider formatter.
+- `MenaiValidationError.message` is a fixed array the record owns: a rejected load allocates
+  nothing and the caller has nothing to free. Do not turn it back into a heap copy.
+- `menai_strlen` in `menai_vm_c.h` stands in for `strlen`, which the compiler does not emit on
+  its own the way it emits `memcpy`.
+- Everything the state owns — code objects, the validator's working arrays, the error names
+  copied out of code objects, the UTF-8 buffers `alloc_utf8_from_menai_string` returns — comes
+  from `menai_vm_mem_alloc` and goes back with `menai_vm_mem_free`. A block freed one way and
+  allocated the other is only invisible while the default allocator is in use.
 
 See [ADR-0082](../../../docs/adr/0082-determinism-is-a-language-property.md).
 
@@ -66,6 +96,25 @@ Two obligations follow, and both are silent when broken:
 
 Do not restore `frame->ip` as the loop's working copy for consistency with the other opcode
 loops.  They are not per-instruction.
+
+## Nothing new is inlined into `execute_loop`
+
+`execute_loop` is one enormous function, and the compiler's inlining is not free: a helper it
+decides to inline there is inlined *into the whole switch*, and the loop pays for it in
+register pressure and instruction-cache footprint even on opcodes that do not call it.
+
+Measured: adding `menai_string_to_double` and the error-path string copy to `menai_vm_c.c`
+cost 3.6–4.9% of wall clock across the benchmark corpus at *identical* executed instruction
+counts (1.036–1.049× baseline, all 30 cases above 5 ms slower) — the opcode profile cannot see
+this class of change.  Marking the two helpers noinline gave 0.962×, and moving them into other
+translation units (a C function is not inlined across a translation unit without LTO) gave
+0.993×, both below baseline.  They now live in `menai_vm_string.c` (`menai_string_to_double`,
+`menai_string_trim_ascii`) and `menai_vm_state.c` (`menai_vm_strdup`).
+
+So a helper called from the loop belongs in another translation unit, not beside it.  A change
+to `menai_vm_c.c` that alters code *inside* `execute_loop` — even on a cold path such as the
+`error:` label — is a change to the hot loop's code generation, and needs a wall-clock check
+against an A/A control, not just an instruction count.
 
 ## A `MenaiValue` must be tag-tested before it is dereferenced
 
@@ -397,11 +446,17 @@ code-to-message mapping.
 the second case. A field shaped to its context is preferred over a general-purpose
 formatted-detail string, which would split formatting across two languages.
 
-A field holding a pointer that must outlive the code objects — a name, a string — is a
-`strdup`'d copy owned by the error struct and freed by the bridge after translation, because
-the code objects are released first. The bridge frees it on every path, and
-`menai_vm_execute_native` resets it on entry so a run that errors and is never translated does
-not leave a stale pointer.
+A field holding a pointer that must outlive the code objects — a name, a string — is a copy
+owned by the error struct, made by `dup_error_text` from the state's allocator, and returned to
+it by the bridge after translation, because the code objects are released first. The bridge
+frees it on every path, and `menai_vm_execute_native` resets it on entry so a run that errors
+and is never translated does not leave a stale pointer.
+
+`MenaiValidationError` is the deliberate exception to "message text is not composed in C": it is
+a load-time report for the embedder rather than a runtime error about a program, it has always
+been composed in the validator, and the bridge renders it as it stands. Its message is a fixed
+array of `MENAI_VALIDATION_MESSAGE_MAX` bytes that the record owns, so a rejected load allocates
+nothing and the caller has nothing to free.
 
 See [ADR-0048](../../../docs/adr/0048-vm-errors-carry-structured-diagnostic-context.md).
 

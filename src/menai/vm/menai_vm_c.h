@@ -4,13 +4,26 @@
 #ifndef MENAI_VM_C_H
 #define MENAI_VM_C_H
 
-#include <memory.h>
 #include <limits.h>
-#include <sys/types.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <assert.h>
 #include <string.h>
+
+#ifndef NDEBUG
+#include <assert.h>
+#elif !defined(assert)
+/*
+ * A shipped image does not abort (ADR-0091 D6) and a freestanding environment
+ * need not provide <assert.h>, so with NDEBUG the assert() the sources use
+ * becomes the no-op the standard says it is.
+ */
+#define assert(condition) ((void)0)
+#endif
+
+#ifndef _MSC_VER
+#include <sys/types.h>
+#endif
 
 #include "menai_vm.h"
 
@@ -38,6 +51,23 @@ typedef ptrdiff_t ssize_t;
  */
 _Static_assert(sizeof(void *) == 8, "the C VM requires 64-bit pointers for tagged fixnums");
 _Static_assert(sizeof(ssize_t) == sizeof(int64_t), "ssize_t and int64_t must be the same width");
+
+/*
+ * menai_strlen — strlen, for a core that links no libc beyond the freestanding
+ * subset (ADR-0091 D6).  The compiler lowers memcpy, memset, memmove and
+ * memcmp itself and the freestanding environment supplies them; strlen is a
+ * plain call, so the core carries its own.
+ */
+static inline size_t
+menai_strlen(const char *s)
+{
+    const char *p = s;
+    while (*p != '\0') {
+        p++;
+    }
+
+    return (size_t)(p - s);
+}
 
 /*
  * Branch prediction hints.
@@ -1114,10 +1144,15 @@ typedef struct {
  * menai_validate.  Matches the Python ValidationErrorType enum.
  *
  * error_type is one of the MenaiValidationErrorType constants below.
- * message is a malloc'd C string that the caller must free.
+ * message is composed in place, with no allocation: the record owns it and
+ * the caller has nothing to free.  A message longer than the record is
+ * truncated, which takes a code object far beyond anything the validator
+ * accepts.
  * instruction_index is the 0-based instruction index, or -1 if N/A.
  * opcode is the decoded opcode value, or -1 if N/A.
  */
+#define MENAI_VALIDATION_MESSAGE_MAX 256
+
 typedef enum {
     MENAI_VERR_INVALID_JUMP_TARGET = 0,
     MENAI_VERR_INDEX_OUT_OF_BOUNDS,
@@ -1129,7 +1164,7 @@ typedef enum {
 
 typedef struct {
     int error_type;            /* MenaiValidationErrorType */
-    const char *message;       /* malloc'd, caller frees */
+    char message[MENAI_VALIDATION_MESSAGE_MAX];
     int instruction_index;     /* 0-based, or -1 */
     int opcode;                /* decoded opcode, or -1 */
 } MenaiValidationError;
@@ -1355,6 +1390,25 @@ void menai_pool_free(MenaiVMState *vs, void *ptr);
 void *menai_vm_mem_alloc(MenaiVMState *vs, size_t size);
 void *menai_vm_mem_resize(MenaiVMState *vs, void *pointer, size_t size);
 void menai_vm_mem_free(MenaiVMState *vs, void *pointer);
+char *menai_vm_strdup(MenaiVMState *vs, const char *text);
+
+/*
+ * The VM's own formatter (menai_vm_format.c).  Truncates to the buffer and
+ * NUL-terminates it; the return value is the length the full output would have
+ * had.  The specifiers are the closed set the call sites use, not printf's.
+ */
+size_t menai_vm_fmt(char *buf, size_t size, const char *fmt, ...);
+size_t menai_vm_vfmt(char *buf, size_t size, const char *fmt, va_list args);
+
+/*
+ * The VM's own decimal conversion for float (menai_vm_decimal.c): shortest
+ * round-trip out, correctly-rounded in, both agreeing with Python's repr and
+ * float (ADR-0082 D2).
+ */
+int menai_double_to_text(double v, char *buf, size_t bufsz);
+int menai_double_from_text(const char *s, double *out);
+int menai_string_to_double(MenaiVMState *vs, MenaiString *s, double *out);
+int menai_string_trim_ascii(MenaiVMState *vs, MenaiString *s, char *buf, size_t buf_size);
 
 /*
  * menai_pool_block_size — recover the size of a block from its header.
@@ -2172,7 +2226,7 @@ menai_string_final(MenaiVMState *vs, MenaiString *self)
 }
 
 MenaiString *alloc_menai_string_from_utf8(MenaiVMState *vs, const char *utf8, ssize_t nbytes);
-char *alloc_utf8_from_menai_string(MenaiString *s, ssize_t *out_nbytes);
+char *alloc_utf8_from_menai_string(MenaiVMState *vs, MenaiString *s, ssize_t *out_nbytes);
 int menai_string_compare(MenaiString *a, MenaiString *b);
 hash_t menai_string_hash(MenaiString *s);
 ssize_t menai_string_upcase_length(MenaiString *s);
