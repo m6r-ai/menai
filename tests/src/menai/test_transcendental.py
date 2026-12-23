@@ -1,0 +1,157 @@
+"""Differential tests for the language's own transcendentals (ADR-0093).
+
+Each operation is defined by the VM's implementation and documented with an
+error bound, not by the host's math library (ADR-0082 D2).  These tests check
+the bound against an independent high-precision oracle — Python's `decimal`,
+which is correctly rounded and is not libm — and check that a folded constant
+and the run-time instruction agree exactly.
+"""
+
+import math
+import random
+import struct
+from decimal import Decimal, localcontext
+
+from menai import Menai
+
+_CHUNK = 200
+_SEED = 20261223
+
+# The stated bound: one unit in the last place.
+_BOUND_ULPS = 1
+
+
+def _ulps(a: float, b: float) -> int:
+    """Distance between two doubles in units in the last place."""
+    if math.isnan(a) and math.isnan(b):
+        return 0
+
+    if math.isnan(a) or math.isnan(b):
+        return 10**9
+
+    if math.isinf(a) or math.isinf(b):
+        return 0 if a == b else 10**9
+
+    if a == b:
+        return 0
+
+    ia = struct.unpack("<q", struct.pack("<d", a))[0]
+    ib = struct.unpack("<q", struct.pack("<d", b))[0]
+    if ia < 0:
+        ia = -(ia & 0x7FFFFFFFFFFFFFFF)
+
+    if ib < 0:
+        ib = -(ib & 0x7FFFFFFFFFFFFFFF)
+
+    return abs(ia - ib)
+
+
+def _oracle_exp(x: float) -> float:
+    """e^x to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        return float(Decimal(x).exp())
+
+
+def _runtime_list(literals: list[str], body: str) -> str:
+    """
+    Apply `body` to every literal at run time.
+
+    The literals are the field values of one struct and the body reads each back
+    through its field, so no operand is a constant the compiler folds: the
+    operation under test is the VM's instruction and not the folder's answer.
+    """
+    fields = " ".join(f"f{index}" for index in range(len(literals)))
+    args = " ".join(literals)
+    terms = " ".join(body.format(index=index) for index in range(len(literals)))
+    return f"(let ((Record (struct ({fields})))) (let ((box (Record {args}))) (list {terms})))"
+
+
+def _chunks(values: list) -> list[list]:
+    """Split `values` into chunks small enough to compile as one expression."""
+    return [values[start:start + _CHUNK] for start in range(0, len(values), _CHUNK)]
+
+
+def _random_inputs(count: int) -> list[float]:
+    """Finite doubles across exp's domain, drawn from several shapes."""
+    rng = random.Random(_SEED)
+    values: list[float] = []
+    while len(values) < count:
+        shape = rng.randrange(3)
+        if shape == 0:
+            value = rng.uniform(-745.0, 709.0)
+        elif shape == 1:
+            value = rng.uniform(-20.0, 20.0)
+        else:
+            value = rng.uniform(-1.0, 1.0)
+        values.append(value)
+
+    return values
+
+
+_FIXED_EXP_INPUTS = [
+    0.0,
+    -0.0,
+    1.0,
+    -1.0,
+    0.5,
+    -0.5,
+    0.6931471805599453,
+    -0.6931471805599453,
+    2.0,
+    10.0,
+    -10.0,
+    22.0,
+    -22.0,
+    700.0,
+    -700.0,
+    709.0,
+    -709.0,
+    1e-10,
+    -1e-10,
+    1e-300,
+    -744.0,
+    -745.0,
+]
+
+
+class TestExp:
+    """float-exp is e^x to within one ulp, folded or not."""
+
+    def test_fixed_values(self, menai):
+        """A fixed set of inputs is within the bound of the high-precision oracle."""
+        body = "(float-exp (struct-get box 'f{index}))"
+        for chunk in _chunks(_FIXED_EXP_INPUTS):
+            got = menai.evaluate(_runtime_list([repr(x) for x in chunk], body))
+            for x, value in zip(chunk, got):
+                assert _ulps(value, _oracle_exp(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_random_values(self, menai):
+        """Random inputs across the domain are within the bound."""
+        values = _random_inputs(300)
+        body = "(float-exp (struct-get box 'f{index}))"
+        got: list[float] = []
+        for chunk in _chunks(values):
+            got.extend(menai.evaluate(_runtime_list([repr(x) for x in chunk], body)))
+
+        for x, value in zip(values, got):
+            assert _ulps(value, _oracle_exp(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_folded_and_runtime_agree(self, menai):
+        """A folded constant and the run-time instruction are the same double."""
+        for x in [0.0, 1.0, -1.0, 0.5, 22.0, -700.0, 709.0]:
+            folded = menai.evaluate(f"(float-exp {x!r})")
+            runtime = menai.evaluate(
+                _runtime_list([repr(x)], "(float-exp (struct-get box 'f{index}))")
+            )[0]
+            assert folded == runtime, x
+
+    def test_special_cases(self, menai):
+        """Infinity, NaN and the ends of the range map as documented."""
+        assert menai.evaluate("(float-exp 0.0)") == 1.0
+        assert menai.evaluate("(float-exp -0.0)") == 1.0
+        assert math.isinf(menai.evaluate("(float-exp (float-neg (float-log 0.0)))"))
+        assert menai.evaluate("(float-exp (float-log 0.0))") == 0.0
+        assert math.isnan(menai.evaluate("(float-exp (float- (float-log 0.0) (float-log 0.0)))"))
+        assert math.isinf(menai.evaluate("(float-exp 710.0)"))
+        assert menai.evaluate("(float-exp -746.0)") == 0.0

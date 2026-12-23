@@ -22,6 +22,7 @@ from menai.vm.menai_vm_c import fold_trim as _c_fold_trim  # type: ignore[import
 from menai.vm.menai_vm_c import fold_trim_left as _c_fold_trim_left  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import fold_trim_right as _c_fold_trim_right  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import fold_string_to_float as _c_fold_string_to_float  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_exp as _c_fold_exp  # type: ignore[import-not-found]
 
 
 def _float_exp2(value: float) -> float:
@@ -1007,11 +1008,21 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         return MenaiASTFloat(-args[0].value)
 
     def _fold_float_exp(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
-        """Fold float-exp: arg must be float, returns float."""
+        """
+        Fold float-exp: arg must be float, returns float.
+
+        The fold calls the VM's own implementation rather than Python's
+        math.exp, so a folded constant and the same expression evaluated at run
+        time are the same double (ADR-0082 D2, ADR-0093).
+        """
         if not isinstance(args[0], MenaiASTFloat):
             return None
 
-        return MenaiASTFloat(math.exp(args[0].value))
+        result = _c_fold_exp(self._get_vm_state(), args[0].value)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_expn(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """

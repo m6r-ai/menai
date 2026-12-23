@@ -2896,6 +2896,34 @@ menai_vm_c_fold_string_to_float(PyObject *self, PyObject *args)
     return PyFloat_FromDouble(value);
 }
 
+/*
+ * menai_vm_c_fold_exp — compile-time fold of (float-exp x).
+ *
+ * The fold calls the VM's own implementation rather than Python's math.exp, so
+ * a folded constant and the same expression evaluated at run time are the same
+ * double (ADR-0082 D2, ADR-0093).
+ */
+static PyObject *
+menai_vm_c_fold_exp(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    MenaiVMState *vs = (MenaiVMState *)PyCapsule_GetPointer(capsule, "menai_vm_state");
+    if (!vs) {
+        return NULL;
+    }
+
+    if (!PyFloat_Check(py_float)) {
+        Py_RETURN_NONE;
+    }
+
+    return PyFloat_FromDouble(menai_exp(PyFloat_AS_DOUBLE(py_float)));
+}
+
 static PyObject *
 menai_vm_c_fold_trim_left(PyObject *self, PyObject *args)
 {
@@ -3438,6 +3466,12 @@ static PyMethodDef menai_vm_c_methods[] = {
         menai_vm_c_fold_string_to_float,
         METH_VARARGS,
         "Compile-time fold: string->float using the C VM's own parser."
+    },
+    {
+        "fold_exp",
+        menai_vm_c_fold_exp,
+        METH_VARARGS,
+        "Compile-time fold: float-exp using the C VM's own implementation."
     },
     {
         "decode_artifact",

@@ -80,6 +80,7 @@ extensions = [
             f"{_MENAI_VM_SRC}/menai_vm_structtype.c",
             f"{_MENAI_VM_SRC}/menai_vm_symbol.c",
             f"{_MENAI_VM_SRC}/menai_vm_validate.c",
+            f"{_MENAI_VM_SRC}/menai_vm_transcendental.c",
             f"{_MENAI_VM_SRC}/menai_vm_value.c",
             f"{_MENAI_VM_SRC}/menai_vm_vector.c",
         ],
@@ -102,7 +103,8 @@ extensions = [
         #
         extra_compile_args=(
             ["/O2", "/std:c11", "/WX"] if sys.platform == "win32"
-            else [_posix_optimisation_level(), "-std=c11", "-Werror", "-falign-functions=32", "-falign-loops=32"]
+            else [_posix_optimisation_level(), "-std=c11", "-Werror", "-ffp-contract=off",
+                  "-falign-functions=32", "-falign-loops=32"]
         ),
         define_macros=(
             [("MENAI_CHECKED", "1")] if os.environ.get("MENAI_CHECKED") else []

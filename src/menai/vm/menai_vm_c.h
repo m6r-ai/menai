@@ -1343,6 +1343,13 @@ int menai_string_to_double(MenaiVMState *vs, MenaiString *s, double *out);
 int menai_string_trim_ascii(MenaiVMState *vs, MenaiString *s, char *buf, size_t buf_size);
 
 /*
+ * The language's transcendentals (menai_vm_transcendental.c, ADR-0093).  Each
+ * is the implementation the language specifies rather than the host's math
+ * library, and each is bounded as its documentation states.
+ */
+double menai_exp(double x);
+
+/*
  * menai_pool_block_size — recover the size of a block from its header.
  *
  * Returns the total block size in bytes, header included.  For an out-of-pool

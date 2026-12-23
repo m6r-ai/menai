@@ -268,7 +268,7 @@ artifact-check: $(GEN_OPCODE_HEADER)
 	@rm -rf build/artifacts
 	@mkdir -p build/artifacts
 	$(PYTHON) -m tools.corpus_walk --artefacts build/artifacts > /dev/null
-	$(CC) -std=c11 -O2 -I src/menai/vm -o build/artifact_check $(ARTIFACT_CORE_SOURCES) tools/artifact_check.c
+	$(CC) -std=c11 -O2 -ffp-contract=off -I src/menai/vm -o build/artifact_check $(ARTIFACT_CORE_SOURCES) tools/artifact_check.c
 	build/artifact_check build/artifacts/*.mnar
 
 .PHONY: artifact-fuzz
@@ -277,7 +277,7 @@ artifact-fuzz: $(GEN_OPCODE_HEADER)
 	@rm -rf build/artifacts
 	@mkdir -p build/artifacts
 	$(PYTHON) -m tools.corpus_walk --artefacts build/artifacts > /dev/null
-	$(CC) -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I src/menai/vm -o build/artifact_fuzz $(ARTIFACT_CORE_SOURCES) tools/artifact_fuzz.c
+	$(CC) -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -ffp-contract=off -I src/menai/vm -o build/artifact_fuzz $(ARTIFACT_CORE_SOURCES) tools/artifact_fuzz.c
 	ASAN_OPTIONS=detect_leaks=0 build/artifact_fuzz $(FUZZ_ITERATIONS) build/artifacts/*.mnar
 
 #
@@ -297,7 +297,7 @@ $(LIBMENAI): $(ARTIFACT_CORE_SOURCES) $(GEN_OPCODE_HEADER)
 	@rm -rf build/libmenai
 	@mkdir -p build/libmenai
 	@for src in $(ARTIFACT_CORE_SOURCES); do \
-		$(CC) -std=c11 -O2 -DNDEBUG -falign-functions=64 -I src/menai/vm -c $$src -o build/libmenai/`basename $$src .c`.o || exit 1; \
+		$(CC) -std=c11 -O2 -DNDEBUG -falign-functions=64 -ffp-contract=off -I src/menai/vm -c $$src -o build/libmenai/`basename $$src .c`.o || exit 1; \
 	done
 	$(AR) rcs $(LIBMENAI) build/libmenai/*.o
 
@@ -306,7 +306,7 @@ $(LIBMENAI): $(ARTIFACT_CORE_SOURCES) $(GEN_OPCODE_HEADER)
 menai-run: $(MENAI_RUN)
 
 $(MENAI_RUN): tools/menai_run.c $(LIBMENAI)
-	$(CC) -std=c11 -O2 -I src/menai/vm -o $(MENAI_RUN) tools/menai_run.c $(LIBMENAI)
+	$(CC) -std=c11 -O2 -ffp-contract=off -I src/menai/vm -o $(MENAI_RUN) tools/menai_run.c $(LIBMENAI)
 
 #
 # api-check — the public interface exercised the way an embedder exercises it.
@@ -325,7 +325,7 @@ api-check: $(API_CHECK) $(API_CHECK_ARTEFACT)
 	$(API_CHECK) $(API_CHECK_ARTEFACT)
 
 $(API_CHECK): tools/api_check.c $(LIBMENAI)
-	$(CC) -std=c11 -O2 -I src/menai/vm -o $(API_CHECK) tools/api_check.c $(LIBMENAI)
+	$(CC) -std=c11 -O2 -ffp-contract=off -I src/menai/vm -o $(API_CHECK) tools/api_check.c $(LIBMENAI)
 
 $(API_CHECK_ARTEFACT): tools/api_check.menai $(GEN_OPCODE_HEADER)
 	@rm -rf build/api-artifacts
@@ -348,7 +348,7 @@ libmenai-freestanding: $(GEN_OPCODE_HEADER)
 	@rm -rf build/libmenai-freestanding
 	@mkdir -p build/libmenai-freestanding
 	@for src in $(ARTIFACT_CORE_SOURCES); do \
-		$(CC) -std=c11 -O2 -DNDEBUG -ffreestanding -I src/menai/vm -c $$src -o build/libmenai-freestanding/`basename $$src .c`.o || exit 1; \
+		$(CC) -std=c11 -O2 -DNDEBUG -ffreestanding -ffp-contract=off -I src/menai/vm -c $$src -o build/libmenai-freestanding/`basename $$src .c`.o || exit 1; \
 	done
 	$(AR) rcs $(LIBMENAI_FREESTANDING) build/libmenai-freestanding/*.o
 	@bad=`nm -u $(LIBMENAI_FREESTANDING) | awk '{print $$NF}' | grep -E '^($(FREESTANDING_FORBIDDEN))$$' | sort -u`; \
