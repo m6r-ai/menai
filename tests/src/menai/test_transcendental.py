@@ -53,6 +53,13 @@ def _oracle_exp(x: float) -> float:
         return float(Decimal(x).exp())
 
 
+def _oracle_log(x: float) -> float:
+    """ln x to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        return float(Decimal(x).ln())
+
+
 def _runtime_list(literals: list[str], body: str) -> str:
     """
     Apply `body` to every literal at run time.
@@ -155,3 +162,82 @@ class TestExp:
         assert math.isnan(menai.evaluate("(float-exp (float- (float-log 0.0) (float-log 0.0)))"))
         assert math.isinf(menai.evaluate("(float-exp 710.0)"))
         assert menai.evaluate("(float-exp -746.0)") == 0.0
+
+
+_FIXED_LOG_INPUTS = [
+    1.0,
+    2.0,
+    0.5,
+    0.25,
+    10.0,
+    100.0,
+    1e-10,
+    1e10,
+    1e-300,
+    1e300,
+    5e-324,
+    1.7976931348623157e308,
+    1.0000000000000002,
+    0.9999999999999999,
+    1.4142135623730951,
+    0.7071067811865476,
+    3.0,
+    7.0,
+]
+
+
+def _random_log_inputs(count: int) -> list[float]:
+    """Positive doubles across log's domain, from several shapes."""
+    rng = random.Random(_SEED + 7)
+    values: list[float] = []
+    while len(values) < count:
+        shape = rng.randrange(3)
+        if shape == 0:
+            value = rng.uniform(1.0, 2.0)
+        elif shape == 1:
+            value = 10.0 ** rng.uniform(-300.0, 300.0)
+        else:
+            value = rng.uniform(1e-30, 1e30)
+        if math.isfinite(value) and value > 0.0:
+            values.append(value)
+
+    return values
+
+
+class TestLog:
+    """float-log is ln x to within one ulp, folded or not."""
+
+    def test_fixed_values(self, menai):
+        """A fixed set of inputs is within the bound of the high-precision oracle."""
+        body = "(float-log (struct-get box 'f{index}))"
+        for chunk in _chunks(_FIXED_LOG_INPUTS):
+            got = menai.evaluate(_runtime_list([repr(x) for x in chunk], body))
+            for x, value in zip(chunk, got):
+                assert _ulps(value, _oracle_log(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_random_values(self, menai):
+        """Random inputs across the domain are within the bound."""
+        values = _random_log_inputs(300)
+        body = "(float-log (struct-get box 'f{index}))"
+        got: list[float] = []
+        for chunk in _chunks(values):
+            got.extend(menai.evaluate(_runtime_list([repr(x) for x in chunk], body)))
+
+        for x, value in zip(values, got):
+            assert _ulps(value, _oracle_log(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_folded_and_runtime_agree(self, menai):
+        """A folded constant and the run-time instruction are the same double."""
+        for x in [1.0, 2.0, 0.5, 10.0, 1.0000000000000002, 1e300, 5e-324]:
+            folded = menai.evaluate(f"(float-log {x!r})")
+            runtime = menai.evaluate(
+                _runtime_list([repr(x)], "(float-log (struct-get box 'f{index}))")
+            )[0]
+            assert folded == runtime, x
+
+    def test_special_cases(self, menai):
+        """Zero, one, infinity and NaN map as documented."""
+        assert menai.evaluate("(float-log 1.0)") == 0.0
+        assert menai.evaluate("(float-log 0.0)") == float("-inf")
+        assert math.isinf(menai.evaluate("(float-log (float-neg (float-log 0.0)))"))
+        assert math.isnan(menai.evaluate("(float-log (float- (float-log 0.0) (float-log 0.0)))"))

@@ -142,6 +142,44 @@ mn_dd_div_int(mn_dd a, double n)
     return r;
 }
 
+static mn_dd
+mn_dd_sub(mn_dd a, mn_dd b)
+{
+    mn_dd neg = {-b.hi, -b.lo};
+    return mn_dd_add(a, neg);
+}
+
+/* a * b for a double b. */
+static mn_dd
+mn_dd_mul_d(mn_dd a, double b)
+{
+    double e;
+    double p = mn_two_prod(a.hi, b, &e);
+    e = e + a.lo * b;
+    double lo;
+    double hi = mn_quick_two_sum(p, e, &lo);
+
+    mn_dd r = {hi, lo};
+    return r;
+}
+
+/*
+ * a / b, to double-double precision: one double division, the remainder it
+ * leaves, and a second division of that remainder.
+ */
+static mn_dd
+mn_dd_div(mn_dd a, mn_dd b)
+{
+    double q1 = a.hi / b.hi;
+    mn_dd rem = mn_dd_sub(a, mn_dd_mul_d(b, q1));
+    double q2 = (rem.hi + rem.lo) / b.hi;
+    double lo;
+    double hi = mn_quick_two_sum(q1, q2, &lo);
+
+    mn_dd r = {hi, lo};
+    return r;
+}
+
 /* 2^k as a double, for -1022 <= k <= 1023. */
 static double
 mn_pow2(int k)
@@ -246,4 +284,112 @@ menai_exp(double x)
     double lo = sum.lo * scale;
     double combined = hi + lo;
     return combined * mn_pow2(-512);
+}
+
+/* sqrt(2): the mantissa is reduced below this so that |log m| <= ln2/2. */
+#define MN_SQRT2 1.4142135623730951
+
+/* 2^54, which lifts a subnormal into the normal range without losing a bit. */
+#define MN_TWO54 18014398509481984.0
+
+/* atanh series terms: |s| <= 0.1716, so twenty terms leave < 2^-107 relative. */
+#define MN_LOG_TERMS 20
+
+/*
+ * menai_log — the natural logarithm, to within one unit in the last place.
+ *
+ * x is written m * 2^e with m in [sqrt(2)/2, sqrt(2)) by taking its bits apart,
+ * so log m is at most ln2/2 in magnitude and e * ln2 is computed exactly in two
+ * parts.  log m is 2 * atanh(s) with s = (m - 1)/(m + 1), which is at most
+ * 0.1716, evaluated in double-double; the sum is rounded once.
+ *
+ * The caller raises on a negative argument and maps zero to -inf; this function
+ * is total anyway, so a direct caller gets the same answers.
+ */
+double
+menai_log(double x)
+{
+    union {
+        uint64_t bits;
+        double value;
+    } u;
+
+    if (x != x) {
+        return x;
+    }
+
+    if (x == 0.0) {
+        union {
+            uint64_t bits;
+            double value;
+        } ninf;
+        ninf.bits = (uint64_t)0xFFF << 52;
+        return ninf.value;
+    }
+
+    if (x < 0.0) {
+        union {
+            uint64_t bits;
+            double value;
+        } nan;
+        nan.bits = (uint64_t)0x7FF8000000000000ULL;
+        return nan.value;
+    }
+
+    if (x > 1.7976931348623157e308) {
+        return x;
+    }
+
+    u.value = x;
+    int exponent = (int)((u.bits >> 52) & 0x7FF);
+    int e;
+    if (exponent == 0x7FF) {
+        return x;                        /* +inf */
+    }
+
+    if (exponent == 0) {
+        x = x * MN_TWO54;
+        u.value = x;
+        /* The scaling put the value back in the normal range; undo it in e. */
+        e = (int)((u.bits >> 52) & 0x7FF) - 1023 - 54;
+    } else {
+        e = exponent - 1023;
+    }
+
+    u.bits = (u.bits & 0x000FFFFFFFFFFFFFULL) | ((uint64_t)1023 << 52);
+    double m = u.value;
+    if (m > MN_SQRT2) {
+        m = m * 0.5;
+        e = e + 1;
+    }
+
+    /* m - 1 is exact for m in [sqrt(2)/2, sqrt(2)], and 2 + (m - 1) = m + 1. */
+    double uval = m - 1.0;
+    mn_dd num = {uval, 0.0};
+    mn_dd den = {2.0, 0.0};
+    mn_dd t = {uval, 0.0};
+    den = mn_dd_add(den, t);
+
+    mn_dd s = mn_dd_div(num, den);
+    mn_dd s2 = mn_dd_mul(s, s);
+
+    mn_dd power = s;
+    mn_dd sum = s;
+    for (int k = 1; k <= MN_LOG_TERMS; k++) {
+        power = mn_dd_mul(power, s2);
+        mn_dd term = mn_dd_div_int(power, (double)(2 * k + 1));
+        sum = mn_dd_add(sum, term);
+    }
+
+    mn_dd log_m;
+    log_m.hi = sum.hi * 2.0;
+    log_m.lo = sum.lo * 2.0;
+
+    double kd = (double)e;
+    mn_dd high = {kd * MN_LN2_HI, 0.0};
+    mn_dd low = {kd * MN_LN2_LO, 0.0};
+    mn_dd total = mn_dd_add(high, low);
+    total = mn_dd_add(total, log_m);
+
+    return total.hi + total.lo;
 }

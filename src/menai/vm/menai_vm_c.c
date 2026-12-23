@@ -3660,7 +3660,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            double value = v == 0.0 ? -INFINITY : log(v);
+            double value = v == 0.0 ? -INFINITY : menai_log(v);
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
