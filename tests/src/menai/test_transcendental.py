@@ -60,6 +60,34 @@ def _oracle_log(x: float) -> float:
         return float(Decimal(x).ln())
 
 
+def _oracle_log2(x: float) -> float:
+    """log2 x to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        return float(Decimal(x).ln() / Decimal(2).ln())
+
+
+def _oracle_log10(x: float) -> float:
+    """log10 x to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        return float(Decimal(x).log10())
+
+
+def _oracle_log1p(x: float) -> float:
+    """ln(1 + x) to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 130
+        return float((Decimal(1) + Decimal(x)).ln())
+
+
+def _oracle_logn(a: float, b: float) -> float:
+    """log base b of a to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        return float(Decimal(a).ln() / Decimal(b).ln())
+
+
 def _runtime_list(literals: list[str], body: str) -> str:
     """
     Apply `body` to every literal at run time.
@@ -241,3 +269,58 @@ class TestLog:
         assert menai.evaluate("(float-log 0.0)") == float("-inf")
         assert math.isinf(menai.evaluate("(float-log (float-neg (float-log 0.0)))"))
         assert math.isnan(menai.evaluate("(float-log (float- (float-log 0.0) (float-log 0.0)))"))
+
+
+class TestLogFamily:
+    """float-log2, float-log10, float-log1p and float-logn, each to one ulp."""
+
+    def test_log2_fixed(self, menai):
+        """log2 over a fixed set is within the bound of the oracle."""
+        body = "(float-log2 (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in _FIXED_LOG_INPUTS], body))
+        for x, value in zip(_FIXED_LOG_INPUTS, got):
+            assert _ulps(value, _oracle_log2(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_log10_fixed(self, menai):
+        """log10 over a fixed set is within the bound of the oracle."""
+        body = "(float-log10 (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in _FIXED_LOG_INPUTS], body))
+        for x, value in zip(_FIXED_LOG_INPUTS, got):
+            assert _ulps(value, _oracle_log10(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_log1p_fixed(self, menai):
+        """log1p over a fixed set is within the bound of the oracle."""
+        inputs = [-0.9, -0.5, -0.25, -1e-5, 0.0, 1e-10, 0.25, 0.5, 1.0, 3.0, 1e5, 1e20]
+        body = "(float-log1p (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in inputs], body))
+        for x, value in zip(inputs, got):
+            assert _ulps(value, _oracle_log1p(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_logn_fixed(self, menai):
+        """logn over a fixed set is within the bound of the oracle."""
+        pairs = [(8.0, 2.0), (100.0, 10.0), (2.0, 2.0), (1.0, 3.0), (1e10, 7.0), (0.5, 0.25)]
+        expressions = " ".join(f"(float-logn {a!r} {b!r})" for a, b in pairs)
+        got = menai.evaluate(f"(list {expressions})")
+        for (a, b), value in zip(pairs, got):
+            assert _ulps(value, _oracle_logn(a, b)) <= _BOUND_ULPS, (a, b, value)
+
+    def test_folded_and_runtime_agree(self, menai):
+        """Each folded constant and its run-time instruction are the same double."""
+        for x in [0.5, 2.0, 10.0, 1e-10, 3.0]:
+            for name in ["float-log2", "float-log10"]:
+                folded = menai.evaluate(f"({name} {x!r})")
+                runtime = menai.evaluate(
+                    _runtime_list([repr(x)], f"({name} (struct-get box 'f{{index}}))")
+                )[0]
+                assert folded == runtime, (name, x)
+
+    def test_special_cases(self, menai):
+        """Zero and one map as documented for each base."""
+        assert menai.evaluate("(float-log2 1.0)") == 0.0
+        assert menai.evaluate("(float-log10 1.0)") == 0.0
+        assert menai.evaluate("(float-log2 0.0)") == float("-inf")
+        assert menai.evaluate("(float-log10 0.0)") == float("-inf")
+        assert menai.evaluate("(float-log1p 0.0)") == 0.0
+        assert menai.evaluate("(float-log1p -1.0)") == float("-inf")
+        assert menai.evaluate("(float-log2 8.0)") == 3.0
+        assert menai.evaluate("(float-log10 1000.0)") == 3.0

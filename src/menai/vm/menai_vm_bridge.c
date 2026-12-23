@@ -2952,6 +2952,87 @@ menai_vm_c_fold_log(PyObject *self, PyObject *args)
     return PyFloat_FromDouble(menai_log(PyFloat_AS_DOUBLE(py_float)));
 }
 
+/*
+ * fold_float_1 — the shared body of the one-argument float folds: the VM's own
+ * implementation is what folds the constant, so a folded constant and the same
+ * expression evaluated at run time are the same double (ADR-0082 D2, ADR-0093).
+ */
+static PyObject *
+fold_float_1(PyObject *capsule, PyObject *py_float, double (*operation)(double))
+{
+    MenaiVMState *vs = (MenaiVMState *)PyCapsule_GetPointer(capsule, "menai_vm_state");
+    if (!vs) {
+        return NULL;
+    }
+
+    if (!PyFloat_Check(py_float)) {
+        Py_RETURN_NONE;
+    }
+
+    return PyFloat_FromDouble(operation(PyFloat_AS_DOUBLE(py_float)));
+}
+
+static PyObject *
+menai_vm_c_fold_log2(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_log2);
+}
+
+static PyObject *
+menai_vm_c_fold_log10(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_log10);
+}
+
+static PyObject *
+menai_vm_c_fold_log1p(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_log1p);
+}
+
+/*
+ * menai_vm_c_fold_logn — compile-time fold of (float-logn a b).
+ */
+static PyObject *
+menai_vm_c_fold_logn(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_a;
+    PyObject *py_b;
+    if (!PyArg_ParseTuple(args, "OOO", &capsule, &py_a, &py_b)) {
+        return NULL;
+    }
+
+    MenaiVMState *vs = (MenaiVMState *)PyCapsule_GetPointer(capsule, "menai_vm_state");
+    if (!vs) {
+        return NULL;
+    }
+
+    if (!PyFloat_Check(py_a) || !PyFloat_Check(py_b)) {
+        Py_RETURN_NONE;
+    }
+
+    return PyFloat_FromDouble(menai_logn(PyFloat_AS_DOUBLE(py_a), PyFloat_AS_DOUBLE(py_b)));
+}
+
 static PyObject *
 menai_vm_c_fold_trim_left(PyObject *self, PyObject *args)
 {
@@ -3506,6 +3587,30 @@ static PyMethodDef menai_vm_c_methods[] = {
         menai_vm_c_fold_log,
         METH_VARARGS,
         "Compile-time fold: float-log using the C VM's own implementation."
+    },
+    {
+        "fold_log2",
+        menai_vm_c_fold_log2,
+        METH_VARARGS,
+        "Compile-time fold: float-log2 using the C VM's own implementation."
+    },
+    {
+        "fold_log10",
+        menai_vm_c_fold_log10,
+        METH_VARARGS,
+        "Compile-time fold: float-log10 using the C VM's own implementation."
+    },
+    {
+        "fold_log1p",
+        menai_vm_c_fold_log1p,
+        METH_VARARGS,
+        "Compile-time fold: float-log1p using the C VM's own implementation."
+    },
+    {
+        "fold_logn",
+        menai_vm_c_fold_logn,
+        METH_VARARGS,
+        "Compile-time fold: float-logn using the C VM's own implementation."
     },
     {
         "decode_artifact",

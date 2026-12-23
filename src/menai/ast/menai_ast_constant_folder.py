@@ -24,6 +24,10 @@ from menai.vm.menai_vm_c import fold_trim_right as _c_fold_trim_right  # type: i
 from menai.vm.menai_vm_c import fold_string_to_float as _c_fold_string_to_float  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import fold_exp as _c_fold_exp  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import fold_log as _c_fold_log  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_log2 as _c_fold_log2  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_log10 as _c_fold_log10  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_log1p as _c_fold_log1p  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_logn as _c_fold_logn  # type: ignore[import-not-found]
 
 
 def _float_exp2(value: float) -> float:
@@ -1089,7 +1093,11 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         if val == 0.0:
             return MenaiASTFloat(float('-inf'))
 
-        return MenaiASTFloat(math.log10(val))
+        result = _c_fold_log10(self._get_vm_state(), val)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_log2(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-log2: arg must be float, returns float. Zero → -inf, negative → don't fold."""
@@ -1103,7 +1111,11 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         if val == 0.0:
             return MenaiASTFloat(float('-inf'))
 
-        return MenaiASTFloat(math.log2(val))
+        result = _c_fold_log2(self._get_vm_state(), val)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_logn(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-logn: (float-logn x base) → float. Zero x → -inf, invalid base → don't fold."""
@@ -1122,7 +1134,11 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         if val == 0.0:
             return MenaiASTFloat(float('-inf'))
 
-        return MenaiASTFloat(math.log(val, base))
+        result = _c_fold_logn(self._get_vm_state(), val, base)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_sin(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-sin: arg must be float, returns float."""
@@ -1354,7 +1370,11 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         if val == -1.0:
             return MenaiASTFloat(float('-inf'))
 
-        return MenaiASTFloat(math.log1p(val))
+        result = _c_fold_log1p(self._get_vm_state(), val)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_trunc(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-trunc: arg must be float, returns float (truncated toward zero)."""

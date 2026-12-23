@@ -3686,7 +3686,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            double value = v == 0.0 ? -INFINITY : log10(v);
+            double value = v == 0.0 ? -INFINITY : menai_log10(v);
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
@@ -3712,7 +3712,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            double value = v == 0.0 ? -INFINITY : log2(v);
+            double value = v == 0.0 ? -INFINITY : menai_log2(v);
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
@@ -3746,7 +3746,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            double value = av == 0.0 ? -INFINITY : log(av) / log(bv);
+            double value = av == 0.0 ? -INFINITY : menai_logn(av, bv);
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
@@ -4202,7 +4202,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            double value = v == -1.0 ? -INFINITY : log1p(v);
+            double value = v == -1.0 ? -INFINITY : menai_log1p(v);
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);

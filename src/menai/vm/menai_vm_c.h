@@ -1349,6 +1349,10 @@ int menai_string_trim_ascii(MenaiVMState *vs, MenaiString *s, char *buf, size_t 
  */
 double menai_exp(double x);
 double menai_log(double x);
+double menai_log2(double x);
+double menai_log10(double x);
+double menai_log1p(double x);
+double menai_logn(double a, double b);
 
 /*
  * menai_pool_block_size — recover the size of a block from its header.

@@ -296,18 +296,18 @@ menai_exp(double x)
 #define MN_LOG_TERMS 20
 
 /*
- * menai_log — the natural logarithm, to within one unit in the last place.
+ * mn_log_dd — ln x as a double-double, for the log family to round.
  *
  * x is written m * 2^e with m in [sqrt(2)/2, sqrt(2)) by taking its bits apart,
  * so log m is at most ln2/2 in magnitude and e * ln2 is computed exactly in two
  * parts.  log m is 2 * atanh(s) with s = (m - 1)/(m + 1), which is at most
- * 0.1716, evaluated in double-double; the sum is rounded once.
+ * 0.1716, evaluated in double-double.
  *
  * The caller raises on a negative argument and maps zero to -inf; this function
  * is total anyway, so a direct caller gets the same answers.
  */
-double
-menai_log(double x)
+static mn_dd
+mn_log_dd(double x)
 {
     union {
         uint64_t bits;
@@ -315,7 +315,8 @@ menai_log(double x)
     } u;
 
     if (x != x) {
-        return x;
+        mn_dd r = {x, 0.0};
+        return r;
     }
 
     if (x == 0.0) {
@@ -324,7 +325,8 @@ menai_log(double x)
             double value;
         } ninf;
         ninf.bits = (uint64_t)0xFFF << 52;
-        return ninf.value;
+        mn_dd r = {ninf.value, 0.0};
+        return r;
     }
 
     if (x < 0.0) {
@@ -333,18 +335,21 @@ menai_log(double x)
             double value;
         } nan;
         nan.bits = (uint64_t)0x7FF8000000000000ULL;
-        return nan.value;
+        mn_dd r = {nan.value, 0.0};
+        return r;
     }
 
     if (x > 1.7976931348623157e308) {
-        return x;
+        mn_dd r = {x, 0.0};
+        return r;
     }
 
     u.value = x;
     int exponent = (int)((u.bits >> 52) & 0x7FF);
     int e;
     if (exponent == 0x7FF) {
-        return x;                        /* +inf */
+        mn_dd r = {x, 0.0};              /* +inf */
+        return r;
     }
 
     if (exponent == 0) {
@@ -391,5 +396,165 @@ menai_log(double x)
     mn_dd total = mn_dd_add(high, low);
     total = mn_dd_add(total, log_m);
 
-    return total.hi + total.lo;
+    return total;
+}
+
+/*
+ * A logarithm that is not a finite number maps to itself: -inf at zero, +inf at
+ * +inf, NaN for a NaN input.  Dividing those by ln 2 or ln 10 would turn them
+ * into NaN through an infinity minus infinity, so the log family returns the
+ * double-double's own value first.
+ */
+static int
+mn_is_finite_dd(mn_dd a)
+{
+    double diff = a.hi - a.hi;
+    return diff == 0.0;
+}
+
+/*
+ * menai_log — the natural logarithm, to within one unit in the last place.
+ */
+double
+menai_log(double x)
+{
+    mn_dd r = mn_log_dd(x);
+    return r.hi + r.lo;
+}
+
+/*
+ * menai_log2 — the logarithm base 2, to within one unit in the last place.
+ *
+ * ln 2 is the two-part constant the argument reduction already uses, so this is
+ * the double-double logarithm divided by it and rounded once.
+ */
+double
+menai_log2(double x)
+{
+    mn_dd ln = mn_log_dd(x);
+    if (!mn_is_finite_dd(ln)) {
+        return ln.hi + ln.lo;
+    }
+
+    mn_dd ln2 = {MN_LN2_HI, MN_LN2_LO};
+    mn_dd q = mn_dd_div(ln, ln2);
+    return q.hi + q.lo;
+}
+
+/*
+ * menai_log10 — the logarithm base 10, to within one unit in the last place.
+ *
+ * ln 10 is the logarithm of 10 to double-double, taken by the same function, so
+ * the two bases cannot drift apart.
+ */
+double
+menai_log10(double x)
+{
+    mn_dd ln = mn_log_dd(x);
+    if (!mn_is_finite_dd(ln)) {
+        return ln.hi + ln.lo;
+    }
+
+    mn_dd ln10 = mn_log_dd(10.0);
+    mn_dd q = mn_dd_div(ln, ln10);
+    return q.hi + q.lo;
+}
+
+/* |x| at or below this uses the atanh series directly rather than 1 + x. */
+#define MN_LOG1P_SMALL 0.414
+
+/*
+ * menai_log1p — ln(1 + x), to within one unit in the last place.
+ *
+ * A small argument is the same atanh series as the logarithm, with
+ * s = x / (2 + x); nothing is added to 1, so nothing is lost.  A larger one
+ * forms u = 1 + x rounded and corrects for that rounding with the factor
+ * x / (u - 1), which is the identity log(1 + x) = log(u) · x / (u - 1) to
+ * first order in the rounding error.
+ */
+double
+menai_log1p(double x)
+{
+    if (x != x) {
+        return x;
+    }
+
+    if (x == 0.0) {
+        return x;                        /* 0 and -0 map to themselves */
+    }
+
+    if (x < -1.0) {
+        union {
+            uint64_t bits;
+            double value;
+        } nan;
+        nan.bits = (uint64_t)0x7FF8000000000000ULL;
+        return nan.value;
+    }
+
+    if (x == -1.0) {
+        union {
+            uint64_t bits;
+            double value;
+        } ninf;
+        ninf.bits = (uint64_t)0xFFF << 52;
+        return ninf.value;
+    }
+
+    if (x > 1.7976931348623157e308) {
+        return x;                        /* +inf */
+    }
+
+    double ax = x < 0.0 ? -x : x;
+    if (ax <= MN_LOG1P_SMALL) {
+        mn_dd num = {x, 0.0};
+        mn_dd t = {x, 0.0};
+        mn_dd den = {2.0, 0.0};
+        den = mn_dd_add(den, t);
+
+        mn_dd s = mn_dd_div(num, den);
+        mn_dd s2 = mn_dd_mul(s, s);
+        mn_dd power = s;
+        mn_dd sum = s;
+        for (int k = 1; k <= MN_LOG_TERMS; k++) {
+            power = mn_dd_mul(power, s2);
+            mn_dd term = mn_dd_div_int(power, (double)(2 * k + 1));
+            sum = mn_dd_add(sum, term);
+        }
+
+        double hi = sum.hi * 2.0;
+        double lo = sum.lo * 2.0;
+        return hi + lo;
+    }
+
+    double err;
+    double u = mn_two_sum(1.0, x, &err);
+    mn_dd one = {1.0, 0.0};
+    mn_dd ud = mn_dd_sub((mn_dd){u, 0.0}, one);
+    mn_dd c = mn_dd_div((mn_dd){x, 0.0}, ud);
+    mn_dd lg = mn_log_dd(u);
+    mn_dd r = mn_dd_mul(lg, c);
+    return r.hi + r.lo;
+}
+
+/*
+ * menai_logn — the logarithm of a to the base b, to within one unit in the last
+ * place: two logarithms and a double-double division, rounded once.
+ */
+double
+menai_logn(double a, double b)
+{
+    mn_dd la = mn_log_dd(a);
+    mn_dd lb = mn_log_dd(b);
+    if (!mn_is_finite_dd(la)) {
+        return la.hi + la.lo;
+    }
+
+    if (!mn_is_finite_dd(lb)) {
+        mn_dd zero = {0.0, 0.0};
+        return zero.hi + zero.lo;
+    }
+
+    mn_dd q = mn_dd_div(la, lb);
+    return q.hi + q.lo;
 }
