@@ -31,22 +31,11 @@ from menai.vm.menai_vm_c import fold_logn as _c_fold_logn  # type: ignore[import
 from menai.vm.menai_vm_c import fold_exp2 as _c_fold_exp2  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import fold_expm1 as _c_fold_expm1  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import fold_expn as _c_fold_expn  # type: ignore[import-not-found]
-
-
-def _float_cbrt(value: float) -> float:
-    """
-    Return the cube root of value, matching the VM's cbrt.
-
-    math.cbrt was added in Python 3.11 and this package supports 3.10, so the
-    fallback keeps the fold available on every supported interpreter.  The cube
-    root of a negative number is the negated cube root of its magnitude.
-    """
-    cbrt = getattr(math, 'cbrt', None)
-    if cbrt is not None:
-        return cbrt(value)
-
-    magnitude = abs(value) ** (1.0 / 3.0)
-    return -magnitude if value < 0.0 else magnitude
+from menai.vm.menai_vm_c import fold_sinh as _c_fold_sinh  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_cosh as _c_fold_cosh  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_tanh as _c_fold_tanh  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_hypot as _c_fold_hypot  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_cbrt as _c_fold_cbrt  # type: ignore[import-not-found]
 
 
 class MenaiASTConstantFolder(MenaiASTOptimizationPass):
@@ -1274,21 +1263,33 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         if not isinstance(args[0], MenaiASTFloat):
             return None
 
-        return MenaiASTFloat(math.cosh(args[0].value))
+        result = _c_fold_cosh(self._get_vm_state(), args[0].value)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_sinh(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-sinh: arg must be float, returns float."""
         if not isinstance(args[0], MenaiASTFloat):
             return None
 
-        return MenaiASTFloat(math.sinh(args[0].value))
+        result = _c_fold_sinh(self._get_vm_state(), args[0].value)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_tanh(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-tanh: arg must be float, returns float."""
         if not isinstance(args[0], MenaiASTFloat):
             return None
 
-        return MenaiASTFloat(math.tanh(args[0].value))
+        result = _c_fold_tanh(self._get_vm_state(), args[0].value)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_asin(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-asin: arg must be float in [-1, 1], returns float."""
@@ -1324,7 +1325,11 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         if not isinstance(args[0], MenaiASTFloat) or not isinstance(args[1], MenaiASTFloat):
             return None
 
-        return MenaiASTFloat(math.hypot(args[0].value, args[1].value))
+        result = _c_fold_hypot(self._get_vm_state(), args[0].value, args[1].value)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_exp2(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-exp2: arg must be float, returns float."""
@@ -1342,7 +1347,11 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         if not isinstance(args[0], MenaiASTFloat):
             return None
 
-        return MenaiASTFloat(_float_cbrt(args[0].value))
+        result = _c_fold_cbrt(self._get_vm_state(), args[0].value)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_expm1(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-expm1: arg must be float, returns float."""

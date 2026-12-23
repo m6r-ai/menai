@@ -112,6 +112,44 @@ def _oracle_pow(x: float, y: float) -> float:
         return float(Decimal(x) ** Decimal(y))
 
 
+def _oracle_sinh(x: float) -> float:
+    """sinh x to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        return float((Decimal(x).exp() - (-Decimal(x)).exp()) / 2)
+
+
+def _oracle_cosh(x: float) -> float:
+    """cosh x to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        return float((Decimal(x).exp() + (-Decimal(x)).exp()) / 2)
+
+
+def _oracle_tanh(x: float) -> float:
+    """tanh x to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        e = Decimal(x).exp()
+        inv = (-Decimal(x)).exp()
+        return float((e - inv) / (e + inv))
+
+
+def _oracle_hypot(x: float, y: float) -> float:
+    """sqrt(x^2 + y^2) to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        return float((Decimal(x) * Decimal(x) + Decimal(y) * Decimal(y)).sqrt())
+
+
+def _oracle_cbrt(x: float) -> float:
+    """The cube root of x to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        magnitude = float((Decimal(abs(x)).ln() / Decimal(3)).exp())
+        return -magnitude if x < 0.0 else magnitude
+
+
 def _runtime_list(literals: list[str], body: str) -> str:
     """
     Apply `body` to every literal at run time.
@@ -413,3 +451,73 @@ class TestExpFamily:
         assert menai.evaluate("(float-expn 5.0 1.0)") == 5.0
         assert menai.evaluate("(float-expn 0.0 3.0)") == 0.0
         assert math.isnan(menai.evaluate("(float-expn -8.0 0.5)"))
+
+
+class TestHyperbolicAndRoots:
+    """float-sinh, float-cosh, float-tanh, float-hypot and float-cbrt."""
+
+    def test_sinh_fixed(self, menai):
+        """sinh over a fixed set is within the bound of the oracle."""
+        inputs = [0.0, 1e-10, 0.1, 0.5, 1.0, 2.0, -2.0, 10.0, -10.0, 20.0, 700.0, -700.0]
+        body = "(float-sinh (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in inputs], body))
+        for x, value in zip(inputs, got):
+            assert _ulps(value, _oracle_sinh(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_cosh_fixed(self, menai):
+        """cosh over a fixed set is within the bound of the oracle."""
+        inputs = [0.0, 1e-10, 0.1, 0.5, 1.0, 2.0, -2.0, 10.0, -10.0, 20.0, 700.0]
+        body = "(float-cosh (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in inputs], body))
+        for x, value in zip(inputs, got):
+            assert _ulps(value, _oracle_cosh(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_tanh_fixed(self, menai):
+        """tanh over a fixed set is within the bound of the oracle."""
+        inputs = [0.0, 1e-10, 0.1, 0.25, 0.5, 1.0, 2.0, -2.0, 10.0, -10.0, 25.0]
+        body = "(float-tanh (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in inputs], body))
+        for x, value in zip(inputs, got):
+            assert _ulps(value, _oracle_tanh(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_hypot_fixed(self, menai):
+        """hypot over a fixed set is within the bound of the oracle."""
+        pairs = [(3.0, 4.0), (0.0, 5.0), (5.0, 0.0), (1e200, 1e200), (1e-200, 1e-200), (-3.0, -4.0)]
+        expressions = " ".join(f"(float-hypot {a!r} {b!r})" for a, b in pairs)
+        got = menai.evaluate(f"(list {expressions})")
+        for (a, b), value in zip(pairs, got):
+            assert _ulps(value, _oracle_hypot(a, b)) <= _BOUND_ULPS, (a, b, value)
+
+    def test_cbrt_fixed(self, menai):
+        """cbrt over a fixed set is within the bound of the oracle."""
+        inputs = [0.0, 1.0, 8.0, 27.0, -27.0, 2.0, 1e-30, 1e30, 0.5]
+        body = "(float-cbrt (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in inputs], body))
+        for x, value in zip(inputs, got):
+            assert _ulps(value, _oracle_cbrt(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_folded_and_runtime_agree(self, menai):
+        """Folded constants match the run-time instructions."""
+        cases = [
+            ("(float-sinh 1.5)", ["1.5"], "(float-sinh (struct-get box 'f{index}))"),
+            ("(float-cosh 1.5)", ["1.5"], "(float-cosh (struct-get box 'f{index}))"),
+            ("(float-tanh 0.5)", ["0.5"], "(float-tanh (struct-get box 'f{index}))"),
+            ("(float-cbrt 27.0)", ["27.0"], "(float-cbrt (struct-get box 'f{index}))"),
+            ("(float-hypot 3.0 4.0)", ["3.0"], "(float-hypot (struct-get box 'f{index}) 4.0)"),
+        ]
+        for expression, literals, body in cases:
+            folded = menai.evaluate(expression)
+            runtime = menai.evaluate(_runtime_list(literals, body))[0]
+            assert folded == runtime, expression
+
+    def test_special_cases(self, menai):
+        """The ends of the range and the degenerate arguments."""
+        assert menai.evaluate("(float-sinh 0.0)") == 0.0
+        assert menai.evaluate("(float-cosh 0.0)") == 1.0
+        assert menai.evaluate("(float-tanh 0.0)") == 0.0
+        assert menai.evaluate("(float-tanh 100.0)") == 1.0
+        assert menai.evaluate("(float-tanh -100.0)") == -1.0
+        assert menai.evaluate("(float-hypot 0.0 0.0)") == 0.0
+        assert math.isinf(menai.evaluate("(float-hypot (float-neg (float-log 0.0)) 1.0)"))
+        assert menai.evaluate("(float-cbrt -8.0)") == -2.0
+        assert menai.evaluate("(float-cbrt 0.0)") == 0.0

@@ -1356,6 +1356,11 @@ double menai_logn(double a, double b);
 double menai_exp2(double x);
 double menai_expm1(double x);
 double menai_pow(double x, double y);
+double menai_sinh(double x);
+double menai_cosh(double x);
+double menai_tanh(double x);
+double menai_hypot(double x, double y);
+double menai_cbrt(double x);
 
 /*
  * menai_pool_block_size — recover the size of a block from its header.

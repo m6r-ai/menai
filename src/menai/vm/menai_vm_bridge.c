@@ -3083,6 +3083,79 @@ menai_vm_c_fold_expn(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+menai_vm_c_fold_sinh(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_sinh);
+}
+
+static PyObject *
+menai_vm_c_fold_cosh(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_cosh);
+}
+
+static PyObject *
+menai_vm_c_fold_tanh(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_tanh);
+}
+
+static PyObject *
+menai_vm_c_fold_cbrt(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_cbrt);
+}
+
+/*
+ * menai_vm_c_fold_hypot — compile-time fold of (float-hypot a b).
+ */
+static PyObject *
+menai_vm_c_fold_hypot(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_a;
+    PyObject *py_b;
+    if (!PyArg_ParseTuple(args, "OOO", &capsule, &py_a, &py_b)) {
+        return NULL;
+    }
+
+    MenaiVMState *vs = (MenaiVMState *)PyCapsule_GetPointer(capsule, "menai_vm_state");
+    if (!vs) {
+        return NULL;
+    }
+
+    if (!PyFloat_Check(py_a) || !PyFloat_Check(py_b)) {
+        Py_RETURN_NONE;
+    }
+
+    return PyFloat_FromDouble(menai_hypot(PyFloat_AS_DOUBLE(py_a), PyFloat_AS_DOUBLE(py_b)));
+}
+
+static PyObject *
 menai_vm_c_fold_trim_left(PyObject *self, PyObject *args)
 {
     PyObject *capsule;
@@ -3678,6 +3751,36 @@ static PyMethodDef menai_vm_c_methods[] = {
         menai_vm_c_fold_expn,
         METH_VARARGS,
         "Compile-time fold: float-expn using the C VM's own implementation."
+    },
+    {
+        "fold_sinh",
+        menai_vm_c_fold_sinh,
+        METH_VARARGS,
+        "Compile-time fold: float-sinh using the C VM's own implementation."
+    },
+    {
+        "fold_cosh",
+        menai_vm_c_fold_cosh,
+        METH_VARARGS,
+        "Compile-time fold: float-cosh using the C VM's own implementation."
+    },
+    {
+        "fold_tanh",
+        menai_vm_c_fold_tanh,
+        METH_VARARGS,
+        "Compile-time fold: float-tanh using the C VM's own implementation."
+    },
+    {
+        "fold_hypot",
+        menai_vm_c_fold_hypot,
+        METH_VARARGS,
+        "Compile-time fold: float-hypot using the C VM's own implementation."
+    },
+    {
+        "fold_cbrt",
+        menai_vm_c_fold_cbrt,
+        METH_VARARGS,
+        "Compile-time fold: float-cbrt using the C VM's own implementation."
     },
     {
         "decode_artifact",

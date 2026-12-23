@@ -25,6 +25,7 @@
 #endif
 
 #include <stdint.h>
+#include <math.h>
 
 #include "menai_vm_c.h"
 
@@ -75,16 +76,33 @@ static double
 mn_two_prod(double a, double b, double *err)
 {
     double p = a * b;
-    double ahi = mn_split_high(a);
-    double alo = a - ahi;
-    double bhi = mn_split_high(b);
-    double blo = b - bhi;
+
+    /*
+     * Dekker's split multiplies by 2^27 + 1, which overflows for an operand
+     * above 2^996 — cosh(700) is 1e304 and reaches this.  Scaling both
+     * operands by 2^-28 and the error back by 2^56 keeps the split in range,
+     * and the scaling is exact because it is a power of two.
+     */
+    double aa = a;
+    double bb = b;
+    double undo = 1.0;
+    if (a > 4.0e299 || a < -4.0e299 || b > 4.0e299 || b < -4.0e299) {
+        aa = a * 3.7252902984619140625e-09;      /* 2^-28 */
+        bb = b * 3.7252902984619140625e-09;
+        undo = 7.2057594037927933e+16;           /* 2^56 */
+    }
+
+    double p_scaled = aa * bb;
+    double ahi = mn_split_high(aa);
+    double alo = aa - ahi;
+    double bhi = mn_split_high(bb);
+    double blo = bb - bhi;
 
     double cross = ahi * blo;
     cross = cross + alo * bhi;
     double tail = alo * blo;
-    double e = (ahi * bhi - p) + cross + tail;
-    *err = e;
+    double e = (ahi * bhi - p_scaled) + cross + tail;
+    *err = e * undo;
     return p;
 }
 
@@ -756,4 +774,270 @@ menai_logn(double a, double b)
 
     mn_dd q = mn_dd_div(la, lb);
     return q.hi + q.lo;
+}
+
+/*
+ * mn_exp_dd_general — exp(x) as a double-double, for an argument whose result
+ * is in the normal range.  The hyperbolic functions use it to keep the
+ * subtraction of e^-x from e^x over more than double precision.
+ */
+static mn_dd
+mn_exp_dd_general(mn_dd x)
+{
+    double scaled = x.hi * MN_INV_LN2;
+    int k = (int)(scaled >= 0.0 ? scaled + 0.5 : scaled - 0.5);
+
+    double kd = (double)k;
+    mn_dd t = {-kd * MN_LN2_HI, 0.0};
+    mn_dd r = mn_dd_add(x, t);
+    t.hi = -kd * MN_LN2_LO;
+    r = mn_dd_add(r, t);
+
+    mn_dd s = mn_exp_dd(r);
+    double scale = mn_pow2(k);
+    mn_dd out = {s.hi * scale, s.lo * scale};
+    return out;
+}
+
+/*
+ * mn_dd_sqrt — the square root of a positive double-double: the platform's
+ * sqrt is IEEE-exact, and one Newton step in double-double widens it to the
+ * full 106 bits.
+ */
+static mn_dd
+mn_dd_sqrt(mn_dd a)
+{
+    double y = sqrt(a.hi);
+    if (y == 0.0) {
+        mn_dd zero = {0.0, 0.0};
+        return zero;
+    }
+
+    mn_dd yd = {y, 0.0};
+    mn_dd square = mn_dd_mul(yd, yd);
+    mn_dd diff = mn_dd_sub(a, square);
+    mn_dd den = {y * 2.0, 0.0};
+    mn_dd corr = mn_dd_div(diff, den);
+    return mn_dd_add(yd, corr);
+}
+
+/* series terms for the hyperbolic functions over |x| <= 1. */
+#define MN_HYPERBOLIC_TERMS 16
+
+/*
+ * menai_sinh — the hyperbolic sine, to within one unit in the last place.
+ *
+ * |x| <= 1 uses the series in double-double, which is exact to the last bit for
+ * small arguments; above that the result is at least 1.17, so (e^x - e^-x)/2
+ * computed over 106 bits rounds once.
+ */
+double
+menai_sinh(double x)
+{
+    if (x != x) {
+        return x;
+    }
+
+    if (x == mn_inf(0) || x == mn_inf(1)) {
+        return x;
+    }
+
+    double ax = x < 0.0 ? -x : x;
+    if (ax > MN_EXP_OVERFLOW) {
+        return x > 0.0 ? mn_inf(0) : mn_inf(1);
+    }
+
+    if (ax <= 1.0) {
+        mn_dd xd = {x, 0.0};
+        mn_dd x2 = mn_dd_mul(xd, xd);
+        mn_dd term = xd;
+        mn_dd sum = xd;
+        for (int k = 1; k <= MN_HYPERBOLIC_TERMS; k++) {
+            term = mn_dd_mul(term, x2);
+            term = mn_dd_div_int(term, (double)((2 * k) * (2 * k + 1)));
+            sum = mn_dd_add(sum, term);
+        }
+
+        return sum.hi + sum.lo;
+    }
+
+    mn_dd e = mn_exp_dd_general((mn_dd){ax, 0.0});
+    mn_dd one = {1.0, 0.0};
+    mn_dd inv = mn_dd_div(one, e);
+    mn_dd diff = mn_dd_sub(e, inv);
+    double r = (diff.hi * 0.5) + (diff.lo * 0.5);
+    return x < 0.0 ? -r : r;
+}
+
+/* cosh(x) overflows where e^x exceeds twice the largest double. */
+#define MN_COSH_OVERFLOW 7.104758600739439e+02
+
+/*
+ * menai_cosh — the hyperbolic cosine, to within one unit in the last place.
+ */
+double
+menai_cosh(double x)
+{
+    if (x != x) {
+        return x;
+    }
+
+    if (x == mn_inf(0) || x == mn_inf(1)) {
+        return mn_inf(0);
+    }
+
+    double ax = x < 0.0 ? -x : x;
+    if (ax > MN_COSH_OVERFLOW) {
+        return mn_inf(0);
+    }
+
+    if (ax <= 1.0) {
+        mn_dd xd = {ax, 0.0};
+        mn_dd x2 = mn_dd_mul(xd, xd);
+        mn_dd term = {1.0, 0.0};
+        mn_dd sum = {1.0, 0.0};
+        for (int k = 1; k <= MN_HYPERBOLIC_TERMS; k++) {
+            term = mn_dd_mul(term, x2);
+            term = mn_dd_div_int(term, (double)((2 * k - 1) * (2 * k)));
+            sum = mn_dd_add(sum, term);
+        }
+
+        return sum.hi + sum.lo;
+    }
+
+    mn_dd e = mn_exp_dd_general((mn_dd){ax, 0.0});
+    mn_dd one = {1.0, 0.0};
+    mn_dd inv = mn_dd_div(one, e);
+    mn_dd diff = mn_dd_add(e, inv);
+    return (diff.hi * 0.5) + (diff.lo * 0.5);
+}
+
+/* |x| at or below this is the series; at or above the second it is +/-1. */
+#define MN_TANH_SERIES 0.5
+#define MN_TANH_SATURATED 20.0
+
+/*
+ * menai_tanh — the hyperbolic tangent, to within one unit in the last place.
+ *
+ * A small argument is the ratio of the series of sinh and cosh, so the
+ * cancellation that (e^x - e^-x)/(e^x + e^-x) suffers near zero never occurs;
+ * a large one has reached 1.0 to better than a unit in the last place.
+ */
+double
+menai_tanh(double x)
+{
+    if (x != x) {
+        return x;
+    }
+
+    if (x == mn_inf(0)) {
+        return 1.0;
+    }
+
+    if (x == mn_inf(1)) {
+        return -1.0;
+    }
+
+    double ax = x < 0.0 ? -x : x;
+    if (ax >= MN_TANH_SATURATED) {
+        return x > 0.0 ? 1.0 : -1.0;
+    }
+
+    if (ax <= MN_TANH_SERIES) {
+        mn_dd xd = {ax, 0.0};
+        mn_dd x2 = mn_dd_mul(xd, xd);
+        mn_dd s_term = xd;
+        mn_dd s_sum = xd;
+        mn_dd c_term = {1.0, 0.0};
+        mn_dd c_sum = {1.0, 0.0};
+        for (int k = 1; k <= MN_HYPERBOLIC_TERMS; k++) {
+            s_term = mn_dd_mul(s_term, x2);
+            s_term = mn_dd_div_int(s_term, (double)((2 * k) * (2 * k + 1)));
+            s_sum = mn_dd_add(s_sum, s_term);
+
+            c_term = mn_dd_mul(c_term, x2);
+            c_term = mn_dd_div_int(c_term, (double)((2 * k - 1) * (2 * k)));
+            c_sum = mn_dd_add(c_sum, c_term);
+        }
+
+        mn_dd q = mn_dd_div(s_sum, c_sum);
+        double r = q.hi + q.lo;
+        return x < 0.0 ? -r : r;
+    }
+
+    mn_dd e2 = mn_exp_dd_general((mn_dd){ax * 2.0, 0.0});
+    mn_dd one = {1.0, 0.0};
+    mn_dd num = mn_dd_sub(e2, one);
+    mn_dd den = mn_dd_add(e2, one);
+    mn_dd q = mn_dd_div(num, den);
+    double r = q.hi + q.lo;
+    return x < 0.0 ? -r : r;
+}
+
+/*
+ * menai_hypot — sqrt(x^2 + y^2) without intermediate overflow, to within one
+ * unit in the last place.
+ *
+ * The larger magnitude is factored out so the squares stay in range, and the
+ * ratio, its square and the root are all carried over 106 bits.
+ */
+double
+menai_hypot(double x, double y)
+{
+    double ax = x < 0.0 ? -x : x;
+    double ay = y < 0.0 ? -y : y;
+
+    if (ax == mn_inf(0) || ay == mn_inf(0)) {
+        return mn_inf(0);
+    }
+
+    if (x != x || y != y) {
+        return mn_nan();
+    }
+
+    double big = ax > ay ? ax : ay;
+    double small = ax > ay ? ay : ax;
+    if (big == 0.0) {
+        return 0.0;
+    }
+
+    mn_dd q = mn_dd_div((mn_dd){small, 0.0}, (mn_dd){big, 0.0});
+    mn_dd q2 = mn_dd_mul(q, q);
+    mn_dd sum = mn_dd_add((mn_dd){1.0, 0.0}, q2);
+    mn_dd root = mn_dd_sqrt(sum);
+    mn_dd total = mn_dd_mul((mn_dd){big, 0.0}, root);
+    return total.hi + total.lo;
+}
+
+/*
+ * menai_cbrt — the cube root, to within one unit in the last place.
+ *
+ * The seed is the exponential of a third of the logarithm (itself already
+ * within a unit), and two Newton steps in double-double square that error to
+ * nothing.
+ */
+double
+menai_cbrt(double x)
+{
+    if (x != x) {
+        return x;
+    }
+
+    if (x == 0.0 || x == mn_inf(0) || x == mn_inf(1)) {
+        return x;
+    }
+
+    double ax = x < 0.0 ? -x : x;
+    double seed = menai_exp(menai_log(ax) / 3.0);
+    mn_dd y = {seed, 0.0};
+    mn_dd a = {ax, 0.0};
+    for (int i = 0; i < 2; i++) {
+        mn_dd yy = mn_dd_mul(y, y);
+        mn_dd q = mn_dd_div(a, yy);
+        mn_dd sum = mn_dd_add(mn_dd_mul_d(y, 2.0), q);
+        y = mn_dd_div_int(sum, 3.0);
+    }
+
+    double r = y.hi + y.lo;
+    return x < 0.0 ? -r : r;
 }
