@@ -2057,9 +2057,15 @@ menai_value_to_slow_value(MenaiVMState *vs, MenaiValue *val)
  * For MENAI_ERR_USER_ERROR and MENAI_ERR_UNDEFINED_VARIABLE, the relevant
  * value is carried in err->user_value (a retained MenaiValue *).  This
  * function converts it to a Python object and releases it after packaging.
+ *
+ * Everything the record holds is consumed here — the raised value, the callee
+ * name, the backtrace strings, the register snapshots — and the slots they
+ * came from are cleared, because the record is the state's and the next run
+ * releases whatever is still in it (error_reset in menai_vm_c.c).  A slot
+ * left set after its contents were freed here would be a double release.
  */
 static void
-bridge_translate_error(MenaiVMState *vs, const MenaiVMError *err)
+bridge_translate_error(MenaiVMState *vs, MenaiVMError *err)
 {
     /*
      * Construct _MenaiVMRuntimeError(code, opcode, ip, call_depth,
@@ -2160,6 +2166,7 @@ bridge_translate_error(MenaiVMState *vs, const MenaiVMError *err)
     if (err->user_value) {
         py_user_val = menai_value_to_slow_value(vs, err->user_value);
         menai_value_release(vs, err->user_value);
+        err->user_value = NULL;
         if (!py_user_val) {
             Py_DECREF(py_backtrace);
             Py_DECREF(py_frame_dump);
@@ -2187,6 +2194,7 @@ bridge_translate_error(MenaiVMState *vs, const MenaiVMError *err)
 cleanup_bt_strings:
     /* Return the callee name the error struct owns to the state's allocator. */
     menai_vm_mem_free(vs, (char *)err->arity_callee);
+    err->arity_callee = NULL;
 
     /* Return the backtrace strings the error struct owns. */
     for (int i = 0; i < err->backtrace_count; i++) {
@@ -2194,22 +2202,28 @@ cleanup_bt_strings:
         menai_vm_mem_free(vs, (char *)err->backtrace_files[i]);
     }
 
+    err->backtrace_count = 0;
+
     /*
      * Release the retained register values and return the frame names the
      * error struct owns.
      */
     for (int i = 0; i < err->frame_dump_count; i++) {
-        const MenaiErrorFrameDump *dump = &err->frame_dump[i];
+        MenaiErrorFrameDump *dump = &err->frame_dump[i];
         if (dump->regs) {
             for (int r = 0; r < dump->reg_count; r++) {
                 menai_value_release(vs, dump->regs[r]);
             }
 
             menai_pool_free(vs, dump->regs);
+            dump->regs = NULL;
         }
 
         menai_vm_mem_free(vs, dump->name);
+        dump->name = NULL;
     }
+
+    err->frame_dump_count = 0;
 }
 
 /*

@@ -978,83 +978,13 @@ struct MenaiVector {
 };
 
 /*
- * Menai VM error codes — returned as negative values by leaf modules
- * (bigint, string, hashtable, etc.) and propagated by the VM to the bridge.
- * The bridge translates them into the appropriate Python exception.
- *
- * Functions returning int return MENAI_OK (0) on success or a negative
- * MENAI_ERR_* code on failure.  Functions returning a pointer return NULL
- * on failure; the only failure mode for most pointer-returning functions is
- * allocation failure (MENAI_ERR_NOMEM), so the error code is implicit.
- *
- * The VM sets one of these codes at each error site, then jumps to the
- * error label which assembles a MenaiVMError struct.  The bridge maps
- * the code to the appropriate Python exception type and message.
+ * The MENAI_ERR_* codes are defined in menai_vm.h, because a host comparing
+ * what menai_vm_error_code returns has to be able to name them.  A leaf module
+ * returns one as a negative value, the VM propagates it to the error label,
+ * and the error label assembles the MenaiVMError struct below.  A
+ * pointer-returning function reports failure as NULL; the only failure it has
+ * is allocation (MENAI_ERR_NOMEM), so the code is implicit.
  */
-#define MENAI_OK 0
-#define MENAI_ERR_NOMEM -1
-#define MENAI_ERR_VALUE -2
-#define MENAI_ERR_OVERFLOW -3
-#define MENAI_ERR_DIVISION_BY_ZERO -4
-#define MENAI_ERR_TYPE -5
-#define MENAI_ERR_EVAL -6
-#define MENAI_ERR_CANCELLED -7
-#define MENAI_ERR_TYPE_MISMATCH -8
-#define MENAI_ERR_NOT_SYMBOL -9
-#define MENAI_ERR_NOT_SYMBOL_PAIR -10
-#define MENAI_ERR_IF_NOT_BOOLEAN -11
-#define MENAI_ERR_ERROR_MSG_NOT_STRING -12
-#define MENAI_ERR_NOT_CALLABLE -13
-#define MENAI_ERR_APPLY_SECOND_NOT_LIST -14
-#define MENAI_ERR_APPLY_FIRST_NOT_FUNCTION -15
-#define MENAI_ERR_PATCH_CLOSURE_NOT_FUNCTION -16
-#define MENAI_ERR_INDEX_NOT_INTEGER -17
-#define MENAI_ERR_SLICE_INDICES_NOT_INTEGER -18
-#define MENAI_ERR_NOT_SINGLE_CHAR_STRING -19
-#define MENAI_ERR_RADIX_NOT_INTEGER -20
-#define MENAI_ERR_OFFSET_NOT_INTEGER -21
-#define MENAI_ERR_VALUE_NOT_INTEGER -22
-#define MENAI_ERR_LIST_ELEMENTS_NOT_INTEGERS -23
-#define MENAI_ERR_SLICE_START_NOT_INTEGER -24
-#define MENAI_ERR_SLICE_END_NOT_INTEGER -25
-#define MENAI_ERR_BYTE_NOT_INTEGER -26
-#define MENAI_ERR_LIST_TO_STRING_NOT_STRINGS -27
-#define MENAI_ERR_RANGE_NOT_INTEGER -28
-#define MENAI_ERR_INDEX_OUT_OF_RANGE -30
-#define MENAI_ERR_SLICE_START_OUT_OF_RANGE -31
-#define MENAI_ERR_SLICE_END_OUT_OF_RANGE -32
-#define MENAI_ERR_OFFSET_OUT_OF_BOUNDS -33
-#define MENAI_ERR_MODULO_BY_ZERO -34
-#define MENAI_ERR_INVALID_RADIX -35
-#define MENAI_ERR_VALUE_OUT_OF_RANGE -36
-#define MENAI_ERR_INVALID_CODEPOINT -37
-#define MENAI_ERR_NEGATIVE_SLICE_INDEX -38
-#define MENAI_ERR_NEGATIVE_EXPONENT -39
-#define MENAI_ERR_NEGATIVE_SHIFT -40
-#define MENAI_ERR_NEGATIVE_ARGUMENT -41
-#define MENAI_ERR_SHIFT_TOO_LARGE -42
-#define MENAI_ERR_INVALID_LOG_BASE -43
-#define MENAI_ERR_SLICE_START_AFTER_END -44
-#define MENAI_ERR_ARITY_MISMATCH -45
-#define MENAI_ERR_STRUCT_ARITY_MISMATCH -46
-#define MENAI_ERR_UNDEFINED_VARIABLE -47
-#define MENAI_ERR_STRUCT_FIELD_NOT_FOUND -48
-#define MENAI_ERR_EMPTY_LIST -49
-#define MENAI_ERR_CALL_DEPTH_EXCEEDED -50
-#define MENAI_ERR_UNHASHABLE_KEY -51
-#define MENAI_ERR_INVALID_UTF8 -52
-#define MENAI_ERR_HEX_EVEN_LENGTH -53
-#define MENAI_ERR_INVALID_HEX_CHAR -54
-#define MENAI_ERR_TRUNCATED_LEB128 -55
-#define MENAI_ERR_RANGE_ZERO_STEP -56
-#define MENAI_ERR_CLOSURE_INDEX_OUT_OF_RANGE -57
-#define MENAI_ERR_MISSING_RETURN -58
-#define MENAI_ERR_UNIMPLEMENTED_OPCODE -59
-#define MENAI_ERR_USER_ERROR -60
-#define MENAI_ERR_ENUM_VARIANT_NOT_FOUND -61
-#define MENAI_ERR_INVALID_RANGES -62
-#define MENAI_ERR_EXHAUSTIVE_SWITCH -63
-#define MENAI_ERR_BUDGET_EXCEEDED -64
 
 /*
  * MenaiVMError — structured error record produced by the VM.
@@ -1065,8 +995,10 @@ struct MenaiVector {
  * it into a Python exception.
  *
  * user_value is set for MENAI_ERR_USER_ERROR and MENAI_ERR_UNDEFINED_VARIABLE.
- * It is a retained MenaiValue * that the bridge must release after
- * converting it to a Python object.
+ * It is a retained MenaiValue *, owned by the record: a consumer (the bridge,
+ * or a host through menai_vm_error_value) reads it and the record releases it
+ * when the next run resets it.  A consumer that releases it itself must clear
+ * the slot, which is what the bridge does.
  *
  * arity_expected and arity_actual are set for MENAI_ERR_ARITY_MISMATCH and
  * MENAI_ERR_STRUCT_ARITY_MISMATCH.  They carry the parameter count the callee
@@ -1117,7 +1049,7 @@ typedef struct {
     int opcode;             /* opcode that was executing (0 if unknown) */
     int ip;                 /* instruction pointer (0 if unknown) */
     int call_depth;         /* call stack depth at time of error */
-    MenaiValue *user_value;    /* retained MenaiValue *; bridge releases */
+    MenaiValue *user_value;    /* retained MenaiValue *; the record owns it */
 
     /* Arity diagnostics (MENAI_ERR_ARITY_MISMATCH / STRUCT_ARITY_MISMATCH). */
     int arity_expected;     /* callee's declared parameter count, or -1 */
@@ -2481,6 +2413,9 @@ menai_vector_equal(MenaiVector *a, MenaiVector *b)
 int menai_vm_bridge_init(void);
 
 MenaiValue *menai_vm_execute_native(MenaiVMState *vs, MenaiCodeObject *code);
+
+MenaiValue *menai_vm_call_native(MenaiVMState *vs, MenaiValue *function,
+                                 const MenaiValue *const *args, size_t nargs);
 
 void menai_vm_clear_cancel(MenaiVMState *vs);
 

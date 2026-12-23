@@ -85,15 +85,127 @@ void menai_vm_code_release(MenaiVMState *vs, MenaiCodeObject *code);
 void menai_vm_value_release(MenaiVMState *vs, MenaiValue *value);
 
 /*
+ * menai_vm_call — call a function value with arguments.
+ *
+ * This is how a host reaches a module's exports: a module compiled as a
+ * program evaluates to a dict mapping each export name to its value, so the
+ * host executes the artefact, takes the function out of the dict and calls it
+ * here.  `function` must be a MENAI_KIND_FUNCTION value.  The arguments are
+ * borrowed for the duration of the call.
+ *
+ * Returns the result, owned by the caller and released with
+ * menai_vm_value_release, or NULL on failure: the callee raised, the arity was
+ * wrong, the value is not a function, or an allocation failed.  The error
+ * accessors say which, and menai_vm_error_value returns the raised value.
+ */
+MenaiValue *menai_vm_call(MenaiVMState *vs, MenaiValue *function,
+                          const MenaiValue *const *args, size_t nargs);
+
+/*
+ * menai_vm_call_within — call with an instruction budget, on the same terms as
+ * menai_vm_execute_within: the call fails with MENAI_ERR_BUDGET_EXCEEDED when
+ * it has run `instructions` instructions, and the count is a function of the
+ * program alone.
+ */
+MenaiValue *menai_vm_call_within(MenaiVMState *vs, MenaiValue *function,
+                                 const MenaiValue *const *args, size_t nargs,
+                                 uint64_t instructions);
+
+/*
  * Error inspection: the outcome of the last execution in this state.  The code
  * is 0 on success and a negative MENAI_ERR_* value otherwise; the opcode,
  * instruction pointer and call depth name where it went wrong, and are -1 when
  * unknown.
+ *
+ * The codes are the ones the VM sets at each error site.  A host that must
+ * tell one failure from another — a raised value from an exhausted budget, or
+ * from an arity it got wrong — compares against these names and no others:
+ * the numbering is part of the interface, and a code not named here is not a
+ * distinction a host may rely on.
  */
+#define MENAI_OK 0
+#define MENAI_ERR_NOMEM -1
+#define MENAI_ERR_VALUE -2
+#define MENAI_ERR_OVERFLOW -3
+#define MENAI_ERR_DIVISION_BY_ZERO -4
+#define MENAI_ERR_TYPE -5
+#define MENAI_ERR_EVAL -6
+#define MENAI_ERR_CANCELLED -7
+#define MENAI_ERR_TYPE_MISMATCH -8
+#define MENAI_ERR_NOT_SYMBOL -9
+#define MENAI_ERR_NOT_SYMBOL_PAIR -10
+#define MENAI_ERR_IF_NOT_BOOLEAN -11
+#define MENAI_ERR_ERROR_MSG_NOT_STRING -12
+#define MENAI_ERR_NOT_CALLABLE -13
+#define MENAI_ERR_APPLY_SECOND_NOT_LIST -14
+#define MENAI_ERR_APPLY_FIRST_NOT_FUNCTION -15
+#define MENAI_ERR_PATCH_CLOSURE_NOT_FUNCTION -16
+#define MENAI_ERR_INDEX_NOT_INTEGER -17
+#define MENAI_ERR_SLICE_INDICES_NOT_INTEGER -18
+#define MENAI_ERR_NOT_SINGLE_CHAR_STRING -19
+#define MENAI_ERR_RADIX_NOT_INTEGER -20
+#define MENAI_ERR_OFFSET_NOT_INTEGER -21
+#define MENAI_ERR_VALUE_NOT_INTEGER -22
+#define MENAI_ERR_LIST_ELEMENTS_NOT_INTEGERS -23
+#define MENAI_ERR_SLICE_START_NOT_INTEGER -24
+#define MENAI_ERR_SLICE_END_NOT_INTEGER -25
+#define MENAI_ERR_BYTE_NOT_INTEGER -26
+#define MENAI_ERR_LIST_TO_STRING_NOT_STRINGS -27
+#define MENAI_ERR_RANGE_NOT_INTEGER -28
+#define MENAI_ERR_INDEX_OUT_OF_RANGE -30
+#define MENAI_ERR_SLICE_START_OUT_OF_RANGE -31
+#define MENAI_ERR_SLICE_END_OUT_OF_RANGE -32
+#define MENAI_ERR_OFFSET_OUT_OF_BOUNDS -33
+#define MENAI_ERR_MODULO_BY_ZERO -34
+#define MENAI_ERR_INVALID_RADIX -35
+#define MENAI_ERR_VALUE_OUT_OF_RANGE -36
+#define MENAI_ERR_INVALID_CODEPOINT -37
+#define MENAI_ERR_NEGATIVE_SLICE_INDEX -38
+#define MENAI_ERR_NEGATIVE_EXPONENT -39
+#define MENAI_ERR_NEGATIVE_SHIFT -40
+#define MENAI_ERR_NEGATIVE_ARGUMENT -41
+#define MENAI_ERR_SHIFT_TOO_LARGE -42
+#define MENAI_ERR_INVALID_LOG_BASE -43
+#define MENAI_ERR_SLICE_START_AFTER_END -44
+#define MENAI_ERR_ARITY_MISMATCH -45
+#define MENAI_ERR_STRUCT_ARITY_MISMATCH -46
+#define MENAI_ERR_UNDEFINED_VARIABLE -47
+#define MENAI_ERR_STRUCT_FIELD_NOT_FOUND -48
+#define MENAI_ERR_EMPTY_LIST -49
+#define MENAI_ERR_CALL_DEPTH_EXCEEDED -50
+#define MENAI_ERR_UNHASHABLE_KEY -51
+#define MENAI_ERR_INVALID_UTF8 -52
+#define MENAI_ERR_HEX_EVEN_LENGTH -53
+#define MENAI_ERR_INVALID_HEX_CHAR -54
+#define MENAI_ERR_TRUNCATED_LEB128 -55
+#define MENAI_ERR_RANGE_ZERO_STEP -56
+#define MENAI_ERR_CLOSURE_INDEX_OUT_OF_RANGE -57
+#define MENAI_ERR_MISSING_RETURN -58
+#define MENAI_ERR_UNIMPLEMENTED_OPCODE -59
+#define MENAI_ERR_USER_ERROR -60
+#define MENAI_ERR_ENUM_VARIANT_NOT_FOUND -61
+#define MENAI_ERR_INVALID_RANGES -62
+#define MENAI_ERR_EXHAUSTIVE_SWITCH -63
+#define MENAI_ERR_BUDGET_EXCEEDED -64
+
 int menai_vm_error_code(MenaiVMState *vs);
 int menai_vm_error_opcode(MenaiVMState *vs);
 int menai_vm_error_ip(MenaiVMState *vs);
 int menai_vm_error_depth(MenaiVMState *vs);
+
+/*
+ * menai_vm_error_value — the value a raising program gave to `error`.
+ *
+ * Non-NULL for MENAI_ERR_USER_ERROR and MENAI_ERR_UNDEFINED_VARIABLE, and NULL
+ * for any other failure.  The error record owns the value: it stays valid
+ * until the next execution or call in this state, which releases it, and the
+ * caller must not release it.
+ *
+ * A compiler is a Menai program, so its diagnostics are a raised Menai value
+ * rather than a message this interface knows the shape of (ADR-0091).  This is
+ * how a host reads one.
+ */
+MenaiValue *menai_vm_error_value(MenaiVMState *vs);
 
 /*
  * Value kinds.
@@ -147,6 +259,15 @@ int menai_vm_value_bytes(MenaiValue *value, const uint8_t **data, size_t *length
 size_t menai_vm_value_length(MenaiValue *value);
 MenaiValue *menai_vm_value_element(MenaiValue *value, size_t index);
 MenaiValue *menai_vm_value_map_value(MenaiValue *value, size_t index);
+
+/*
+ * menai_vm_value_map_get — borrow the value a dict stores under a string key,
+ * or NULL when the dict holds no such key or `value` is not a dict.  The
+ * lookup is a hash lookup rather than a scan: a host reading a known export
+ * out of a module's dict should not pay for the length of the dict.
+ */
+MenaiValue *menai_vm_value_map_get(MenaiVMState *vs, MenaiValue *value,
+                                   const char *key, size_t key_length);
 
 /*
  * Constructors.  Each returns a new value the caller releases with

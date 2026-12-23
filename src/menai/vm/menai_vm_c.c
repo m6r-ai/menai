@@ -221,6 +221,72 @@ menai_vm_get_trace_data(MenaiVMState *vs, uint64_t **out_instr, size_t *out_n_in
 }
 
 /*
+ * reserve_trace — make the trace arrays cover the ordinals a code object and
+ * its descendants occupy, without clearing what has been counted.
+ *
+ * menai_vm_prepare_trace sizes the arrays from the root of a tree, the only
+ * object whose walk covers the whole range.  menai_vm_call enters a code
+ * object from inside its tree, so a host that enabled profiling after its last
+ * execute — or that never executed this tree's root — would otherwise count
+ * past the end of the array.  A code object's descendants are contiguous in
+ * the walk order (ADR-0028), so the range the callee can touch runs from its
+ * own ordinal for the length of its subtree.
+ *
+ * Returns MENAI_OK, or MENAI_ERR_NOMEM on allocation failure.
+ */
+static int
+reserve_trace(MenaiVMState *vs, MenaiCodeObject *code)
+{
+    if (!vs->_trace.enabled) {
+        return MENAI_OK;
+    }
+
+    size_t sub_instr = 0;
+    size_t sub_code = 0;
+    menai_code_object_count(code, &sub_instr, &sub_code);
+
+    size_t need_instr = (size_t)code->instr_base + sub_instr;
+    if (need_instr > vs->_trace.n_instr) {
+        uint64_t *grown = (uint64_t *)vs->allocator.allocate(vs->allocator.context,
+                                                            need_instr * sizeof(uint64_t));
+        if (grown == NULL) {
+            return MENAI_ERR_NOMEM;
+        }
+
+        if (vs->_trace.instr_counts != NULL) {
+            memcpy(grown, vs->_trace.instr_counts, vs->_trace.n_instr * sizeof(uint64_t));
+            vs->allocator.release(vs->allocator.context, vs->_trace.instr_counts);
+        }
+
+        memset(grown + vs->_trace.n_instr, 0,
+               (need_instr - vs->_trace.n_instr) * sizeof(uint64_t));
+        vs->_trace.instr_counts = grown;
+        vs->_trace.n_instr = need_instr;
+    }
+
+    size_t need_code = (size_t)code->code_ordinal + sub_code;
+    if (need_code > vs->_trace.n_code) {
+        uint64_t *grown = (uint64_t *)vs->allocator.allocate(vs->allocator.context,
+                                                            need_code * sizeof(uint64_t));
+        if (grown == NULL) {
+            return MENAI_ERR_NOMEM;
+        }
+
+        if (vs->_trace.call_counts != NULL) {
+            memcpy(grown, vs->_trace.call_counts, vs->_trace.n_code * sizeof(uint64_t));
+            vs->allocator.release(vs->allocator.context, vs->_trace.call_counts);
+        }
+
+        memset(grown + vs->_trace.n_code, 0,
+               (need_code - vs->_trace.n_code) * sizeof(uint64_t));
+        vs->_trace.call_counts = grown;
+        vs->_trace.n_code = need_code;
+    }
+
+    return MENAI_OK;
+}
+
+/*
  * Integer accessors that span both representations.
  *
  * An integer is a fixnum immediate, or a boxed MenaiInteger holding a MenaiBigInt.
@@ -495,29 +561,64 @@ operand(MenaiValue **constants_items, MenaiValue **frame_regs, int field, int is
 static int
 debug_operand_matches(MenaiValue *value, int declared)
 {
-    if (value == NULL) {
+    if (!value) {
         return 0;
     }
 
     switch (declared) {
-    case MENAI_OPT_UNRESTRICTED: return 1;
-    case MENAI_OPT_BOOLEAN: return IS_MENAI_BOOLEAN(value);
-    case MENAI_OPT_BYTES: return IS_MENAI_BYTES(value);
-    case MENAI_OPT_DICT: return IS_MENAI_DICT(value);
-    case MENAI_OPT_ENUM: return IS_MENAI_ENUM(value);
-    case MENAI_OPT_ENUMTYPE: return IS_MENAI_ENUMTYPE(value);
-    case MENAI_OPT_FLOAT: return IS_MENAI_FLOAT(value);
-    case MENAI_OPT_FUNCTION: return IS_MENAI_FUNCTION(value);
-    case MENAI_OPT_INTEGER: return IS_MENAI_INTEGER(value);
-    case MENAI_OPT_LIST: return IS_MENAI_LIST(value);
-    case MENAI_OPT_NONE: return IS_MENAI_NONE(value);
-    case MENAI_OPT_SET: return IS_MENAI_SET(value);
-    case MENAI_OPT_STRING: return IS_MENAI_STRING(value);
-    case MENAI_OPT_STRUCT: return IS_MENAI_STRUCT(value);
-    case MENAI_OPT_STRUCTTYPE: return IS_MENAI_STRUCTTYPE(value);
-    case MENAI_OPT_SYMBOL: return IS_MENAI_SYMBOL(value);
-    case MENAI_OPT_VECTOR: return IS_MENAI_VECTOR(value);
-    default: return 0;
+    case MENAI_OPT_UNRESTRICTED:
+        return 1;
+
+    case MENAI_OPT_BOOLEAN:
+        return IS_MENAI_BOOLEAN(value);
+
+    case MENAI_OPT_BYTES:
+        return IS_MENAI_BYTES(value);
+
+    case MENAI_OPT_DICT:
+        return IS_MENAI_DICT(value);
+
+    case MENAI_OPT_ENUM:
+        return IS_MENAI_ENUM(value);
+
+    case MENAI_OPT_ENUMTYPE:
+        return IS_MENAI_ENUMTYPE(value);
+
+    case MENAI_OPT_FLOAT:
+        return IS_MENAI_FLOAT(value);
+
+    case MENAI_OPT_FUNCTION:
+        return IS_MENAI_FUNCTION(value);
+
+    case MENAI_OPT_INTEGER:
+        return IS_MENAI_INTEGER(value);
+
+    case MENAI_OPT_LIST:
+        return IS_MENAI_LIST(value);
+
+    case MENAI_OPT_NONE:
+        return IS_MENAI_NONE(value);
+
+    case MENAI_OPT_SET:
+        return IS_MENAI_SET(value);
+
+    case MENAI_OPT_STRING:
+        return IS_MENAI_STRING(value);
+
+    case MENAI_OPT_STRUCT:
+        return IS_MENAI_STRUCT(value);
+
+    case MENAI_OPT_STRUCTTYPE:
+        return IS_MENAI_STRUCTTYPE(value);
+
+    case MENAI_OPT_SYMBOL:
+        return IS_MENAI_SYMBOL(value);
+
+    case MENAI_OPT_VECTOR:
+        return IS_MENAI_VECTOR(value);
+
+    default:
+        return 0;
     }
 }
 #endif
@@ -704,11 +805,18 @@ call_setup(MenaiVMState *vs, Frame *new_frame, MenaiCodeObject *co, MenaiValue *
 }
 
 /*
- * Internal execute — called by menai_vm_c_execute after setup.
+ * Internal execute — the dispatch loop, entered at frame depth 1.
+ *
  * Returns the result value (new reference) or NULL on error.
+ *
+ * A program is entered with no arguments and no captures: entry_function is
+ * NULL and the code object is the program.  A host call (menai_vm_call) enters
+ * the same frame with the arguments the embedder supplied, bound as the callee
+ * function's parameters.
  */
 static MenaiValue *
-execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
+execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *entry_args,
+             size_t entry_nargs, MenaiFunction *entry_function)
 {
     int vm_err = MENAI_OK;
     MenaiValue *vm_user_value = NULL;
@@ -740,11 +848,37 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code)
     };
 
     /*
-     * Set up frame at depth 1 — emulate a call from frame 0 (the sentinel)
-     * with zero arguments and no captures.
+     * Set up frame at depth 1 — emulate a call from frame 0 (the sentinel).
+     *
+     * A host call's arguments are borrowed from the embedder and retained into
+     * the parameter slots the frame then owns, which is how every other
+     * argument reaches a callee.  The arity was checked before entry, so the
+     * only failure call_setup can report here is an allocation failure while
+     * packing a variadic rest list; the teardown that releases the registers
+     * is the caller's, so there is nothing to unwind before returning.
      */
-    vm_err = call_setup(vs, &frames[1], code, regs, 0, 0, 0, 0, NULL, &vm_arity_expected, &vm_arity_callee);
-    assert(vm_err == MENAI_OK);
+    if (entry_function == NULL) {
+        vm_err = call_setup(vs, &frames[1], code, regs, 0, 0, 0, 0, NULL, &vm_arity_expected, &vm_arity_callee);
+        assert(vm_err == MENAI_OK);
+
+    } else {
+        for (size_t i = 0; i < entry_nargs; i++) {
+            menai_value_retain((MenaiValue *)entry_args[i]);
+            menai_value_release(vs, regs[i]);
+            regs[i] = (MenaiValue *)entry_args[i];
+        }
+
+        vm_err = call_setup(vs, &frames[1], code, regs, 0, (int)entry_nargs, 0,
+                            entry_function->ncap, entry_function->captures,
+                            &vm_arity_expected, &vm_arity_callee);
+        if (MENAI_UNLIKELY(vm_err != MENAI_OK)) {
+            vs->error.code = vm_err;
+            vs->error.opcode = 0;
+            vs->error.ip = 0;
+            vs->error.call_depth = 1;
+            return NULL;
+        }
+    }
 
     int frame_depth = 1;
     Frame *frame = &frames[1];
@@ -9407,31 +9541,88 @@ menai_vm_cancel(MenaiVMState *vs)
 }
 
 /*
- * menai_vm_execute_native — native VM entry point.
+ * error_reset — return the error record to its initial state, releasing what
+ * the last run left in it.
  *
- * Executes code.  Returns a new reference to the result, or NULL on error.
- * On error, vs->error is filled in.
+ * The record owns everything it holds: the raised value, the callee name, the
+ * backtrace strings, the register snapshots and their frame names.  Releasing
+ * them here is what makes a run that is never inspected leak nothing, and what
+ * makes a double release impossible: a consumer that takes something out of
+ * the record clears the slot it took it from.
  */
-MenaiValue *
-menai_vm_execute_native(MenaiVMState *vs, MenaiCodeObject *code)
+static void
+error_reset(MenaiVMState *vs)
 {
-    vs->error.code = MENAI_OK;
-    vs->error.opcode = 0;
-    vs->error.ip = 0;
-    vs->error.call_depth = 0;
-    vs->error.user_value = NULL;
-    vs->error.arity_expected = -1;
-    vs->error.arity_actual = -1;
-    vs->error.arity_callee = NULL;
-    vs->error.backtrace_count = 0;
+    MenaiVMError *err = &vs->error;
 
-    /* Size and zero the trace arrays for this code tree (no-op if disabled). */
-    if (MENAI_UNLIKELY(menai_vm_prepare_trace(vs, code) != MENAI_OK)) {
+    if (err->user_value != NULL) {
+        menai_value_release(vs, err->user_value);
+    }
+
+    menai_vm_mem_free(vs, err->arity_callee);
+
+    for (int i = 0; i < err->backtrace_count; i++) {
+        menai_vm_mem_free(vs, (char *)err->backtrace_names[i]);
+        menai_vm_mem_free(vs, (char *)err->backtrace_files[i]);
+    }
+
+    for (int i = 0; i < err->frame_dump_count; i++) {
+        MenaiErrorFrameDump *dump = &err->frame_dump[i];
+        if (dump->regs != NULL) {
+            for (int r = 0; r < dump->reg_count; r++) {
+                menai_value_release(vs, dump->regs[r]);
+            }
+
+            menai_pool_free(vs, dump->regs);
+        }
+
+        menai_vm_mem_free(vs, dump->name);
+    }
+
+    err->code = MENAI_OK;
+    err->opcode = 0;
+    err->ip = 0;
+    err->call_depth = 0;
+    err->user_value = NULL;
+    err->arity_expected = -1;
+    err->arity_actual = -1;
+    err->arity_callee = NULL;
+    err->backtrace_count = 0;
+    err->frame_dump_count = 0;
+}
+
+/*
+ * run_native — allocate the register file, enter the loop and tear down.
+ *
+ * The register file, its publication on the state, the release of every slot
+ * and the final collection are the same for a program and for a host call;
+ * only the frame the loop starts in differs.  Returns a new reference to the
+ * result, or NULL on error, in which case vs->error is filled in.
+ */
+static MenaiValue *
+run_native(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *entry_args,
+           size_t entry_nargs, MenaiFunction *entry_function)
+{
+    error_reset(vs);
+
+    if (entry_function == NULL) {
+        /* Size and zero the trace arrays for this code tree (no-op if disabled). */
+        if (MENAI_UNLIKELY(menai_vm_prepare_trace(vs, code) != MENAI_OK)) {
+            vs->error.code = MENAI_ERR_NOMEM;
+            return NULL;
+        }
+
+    } else if (MENAI_UNLIKELY(reserve_trace(vs, code) != MENAI_OK)) {
         vs->error.code = MENAI_ERR_NOMEM;
         return NULL;
     }
 
     size_t needed = (size_t)code->local_count + code->outgoing_arg_slots;
+    if (entry_nargs > needed) {
+        /* A variadic callee's excess arguments occupy slots of their own. */
+        needed = entry_nargs;
+    }
+
     size_t num_regs = INITIAL_REG_CAPACITY;
     if (needed > num_regs) {
         num_regs = needed;
@@ -9454,7 +9645,7 @@ menai_vm_execute_native(MenaiVMState *vs, MenaiCodeObject *code)
     vs->regs = regs;
     vs->num_regs = num_regs;
 
-    MenaiValue *result = execute_loop(vs, code);
+    MenaiValue *result = execute_loop(vs, code, entry_args, entry_nargs, entry_function);
 
     regs = vs->regs;
     num_regs = vs->num_regs;
@@ -9481,4 +9672,48 @@ menai_vm_execute_native(MenaiVMState *vs, MenaiCodeObject *code)
         vs->_closure_registry_count);
 
     return result;
+}
+
+/*
+ * menai_vm_execute_native — native entry point for a program.
+ *
+ * Executes code with no arguments.  Returns a new reference to the result, or
+ * NULL on error.  On error, vs->error is filled in.
+ */
+MenaiValue *
+menai_vm_execute_native(MenaiVMState *vs, MenaiCodeObject *code)
+{
+    return run_native(vs, code, NULL, 0, NULL);
+}
+
+/*
+ * menai_vm_call_native — native entry point for a call.
+ *
+ * Calls a function value with arguments the embedder supplied.  The arity is
+ * checked here rather than left to the frame setup, because a refusal must
+ * report itself through vs->error rather than reach an assertion inside the
+ * loop.  Returns a new reference to the result, or NULL on error.
+ */
+MenaiValue *
+menai_vm_call_native(MenaiVMState *vs, MenaiValue *function, const MenaiValue *const *args, size_t nargs)
+{
+    error_reset(vs);
+
+    if (!IS_MENAI_FUNCTION(function)) {
+        vs->error.code = MENAI_ERR_NOT_CALLABLE;
+        return NULL;
+    }
+
+    MenaiFunction *callee = (MenaiFunction *)function;
+    MenaiCodeObject *code = callee->bytecode;
+
+    int expected = code->is_variadic ? code->param_count - 1 : code->param_count;
+    if ((int)nargs != expected && !(code->is_variadic && (int)nargs > expected)) {
+        vs->error.code = MENAI_ERR_ARITY_MISMATCH;
+        vs->error.arity_expected = expected;
+        vs->error.arity_actual = (int)nargs;
+        return NULL;
+    }
+
+    return run_native(vs, code, args, nargs, callee);
 }

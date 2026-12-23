@@ -47,6 +47,26 @@ menai_vm_execute_within(MenaiVMState *vs, MenaiCodeObject *code, uint64_t instru
     return result;
 }
 
+MenaiValue *
+menai_vm_call(MenaiVMState *vs, MenaiValue *function,
+              const MenaiValue *const *args, size_t nargs)
+{
+    return menai_vm_call_native(vs, function, args, nargs);
+}
+
+MenaiValue *
+menai_vm_call_within(MenaiVMState *vs, MenaiValue *function,
+                     const MenaiValue *const *args, size_t nargs,
+                     uint64_t instructions)
+{
+    vs->_instruction_budget = instructions;
+
+    MenaiValue *result = menai_vm_call_native(vs, function, args, nargs);
+
+    vs->_instruction_budget = UINT64_MAX;
+    return result;
+}
+
 void
 menai_vm_code_release(MenaiVMState *vs, MenaiCodeObject *code)
 {
@@ -87,6 +107,12 @@ int
 menai_vm_error_depth(MenaiVMState *vs)
 {
     return vs->error.call_depth;
+}
+
+MenaiValue *
+menai_vm_error_value(MenaiVMState *vs)
+{
+    return vs->error.user_value;
 }
 
 void
@@ -358,6 +384,26 @@ menai_vm_value_map_value(MenaiValue *value, size_t index)
 
     MenaiDict *dict = (MenaiDict *)value;
     return index < (size_t)dict->length ? dict->elements[index]->value : NULL;
+}
+
+MenaiValue *
+menai_vm_value_map_get(MenaiVMState *vs, MenaiValue *value,
+                       const char *key, size_t key_length)
+{
+    if (!IS_MENAI_DICT(value)) {
+        return NULL;
+    }
+
+    MenaiString *string = alloc_menai_string_from_utf8(vs, key, (ssize_t)key_length);
+    if (string == NULL) {
+        return NULL;
+    }
+
+    MenaiDict *dict = (MenaiDict *)value;
+    ssize_t index = menai_ht_lookup(&dict->ht, (MenaiValue *)string, menai_string_hash(string));
+    menai_value_release(vs, (MenaiValue *)string);
+
+    return index < 0 ? NULL : dict->elements[index]->value;
 }
 
 MenaiValue *
