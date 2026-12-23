@@ -5,10 +5,9 @@
 ; rather than the O(n^2) of repeated string-concat.
 ;
 ; Numbers: integers are emitted in decimal.  Floats are emitted with
-; float->string, whose exponent sign is then normalised, because JSON does not
-; permit a leading "+" in an exponent.  float->string always includes a "." or
-; an exponent, so a float never encodes as something that decodes back to an
-; integer.
+; float->string verbatim, so an exponent carries its explicit sign ("1e+16") as
+; RFC 8259 permits.  float->string always includes a "." or an exponent, so a
+; float never encodes as something that decodes back to an integer.
 ;
 ; Strings are emitted with the two mandatory escapes (" and \) plus the short
 ; escapes JSON defines for backspace, form feed, newline, carriage return, and
@@ -97,26 +96,11 @@
                    (escape-body body n))
                "\"")))))
 
-      ; Normalise a float's textual form for JSON: drop a "+" immediately after
-      ; the exponent marker, which JSON does not allow.
+      ; A float's textual form is valid JSON as float->string writes it: the
+      ; exponent carries an explicit sign, which RFC 8259 permits.
       (encode-float
        (lambda (f)
-         (let ((text (float->string f))
-               (e-pos (find-exponent text)))
-           (if (none? e-pos)
-               text
-               (if (string=? (string-slice text (integer+ e-pos 1) (integer+ e-pos 2)) "+")
-                   (string-concat
-                     (string-slice text 0 (integer+ e-pos 1))
-                     (string-slice text (integer+ e-pos 2) (string-length text)))
-                   text)))))
-
-      ; Return the index of the exponent marker in a float's textual form, or
-      ; #none.  float->string writes the marker in lower case, so there is one
-      ; form to look for.
-      (find-exponent
-       (lambda (text)
-         (string-index text "e")))
+         (float->string f)))
 
       ; Encode a list as a JSON array, joining elements with commas.
       (encode-list

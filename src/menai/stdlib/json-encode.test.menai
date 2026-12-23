@@ -38,15 +38,15 @@
        (lambda ()
          (assert-equal (encode 3.14) "3.14")))
 
-      ; A float with a positive exponent drops the plus sign.
+      ; A float with a positive exponent keeps the explicit sign.
       (test-scalar-float-positive-exponent
        (lambda ()
-         (assert-equal (encode 1e10) "1e10")))
+         (assert-equal (encode 1e16) "1e+16")))
 
-      ; A float with a negative exponent keeps the minus sign.
+      ; A float with a negative exponent writes the sign too.
       (test-scalar-float-negative-exponent
        (lambda ()
-         (assert-equal (encode 0.001) "0.001")))
+         (assert-equal (encode 1e-5) "1e-05")))
 
       ; The empty string encodes to an empty JSON string.
       (test-string-empty
