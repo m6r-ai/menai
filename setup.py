@@ -54,6 +54,7 @@ extensions = [
         name="menai.vm.menai_vm_c",
         sources=[
             f"{_MENAI_VM_SRC}/menai_vm_alloc.c",
+            f"{_MENAI_VM_SRC}/menai_vm_api.c",
             f"{_MENAI_VM_SRC}/menai_vm_artifact.c",
             f"{_MENAI_VM_SRC}/menai_vm_bigint.c",
             f"{_MENAI_VM_SRC}/menai_vm_bridge.c",

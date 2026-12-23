@@ -1538,51 +1538,33 @@ fast_none_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_boolean_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    int b = menai_is_true(val);
-    return PyObject_CallOneArg((PyObject *)Slow_BooleanType, b ? Py_True : Py_False);
+    int b = menai_vm_value_boolean(val);
+    return PyObject_CallOneArg((PyObject *)Slow_BooleanType, b > 0 ? Py_True : Py_False);
 }
 
 static inline PyObject *
 fast_integer_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    if (menai_is_fixnum(val)) {
-        return PyObject_CallOneArg(
-            (PyObject *)Slow_IntegerType, PyLong_FromLongLong(menai_fixnum_value(val)));
-    }
-
-    MenaiInteger *obj = (MenaiInteger *)val;
+    int64_t small = 0;
     PyObject *py_int;
 
-    MenaiBigInt *a = &obj->big;
-    if (a->length == 0) {
-        py_int = PyLong_FromLong(0);
+    if (menai_vm_value_integer(val, &small) == 0) {
+        py_int = PyLong_FromLongLong((long long)small);
+
     } else {
-        size_t nbytes = (size_t)a->length * 4;
-        unsigned char *buf = (unsigned char *)menai_pool_alloc(vs, nbytes);
-        if (buf == NULL) {
+        /*
+         * An integer that does not fit int64 crosses as its decimal digits:
+         * the public interface reaches the magnitude through the VM's own
+         * bignum conversion rather than through its limbs.
+         */
+        char *text = menai_vm_value_integer_text(vs, val);
+        if (text == NULL) {
             PyErr_NoMemory();
             return NULL;
         }
 
-        for (ssize_t i = 0; i < a->length; i++) {
-            uint32_t d = a->digits[i];
-            buf[i * 4 + 0] = (unsigned char)(d & 0xFF);
-            buf[i * 4 + 1] = (unsigned char)((d >> 8) & 0xFF);
-            buf[i * 4 + 2] = (unsigned char)((d >> 16) & 0xFF);
-            buf[i * 4 + 3] = (unsigned char)((d >> 24) & 0xFF);
-        }
-
-        py_int = _PyLong_FromByteArray(buf, nbytes, 1, 0);
-        menai_pool_free(vs, buf);
-        if (py_int == NULL) {
-            return NULL;
-        }
-
-        if (a->sign == -1) {
-            PyObject *neg = PyNumber_Negative(py_int);
-            Py_DECREF(py_int);
-            py_int = neg;
-        }
+        py_int = PyLong_FromString(text, NULL, 10);
+        menai_vm_free(vs, text);
     }
 
     if (!py_int) {
@@ -1597,7 +1579,13 @@ fast_integer_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_float_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    PyObject *py_float = PyFloat_FromDouble(menai_float_value(val));
+    double number = 0.0;
+    if (menai_vm_value_float(val, &number) < 0) {
+        PyErr_SetString(PyExc_TypeError, "menai_value_to_slow_value: not a float");
+        return NULL;
+    }
+
+    PyObject *py_float = PyFloat_FromDouble(number);
     if (!py_float) {
         return NULL;
     }
@@ -1610,7 +1598,15 @@ fast_float_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_string_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    PyObject *py_str = alloc_pyunicode_from_menai_string(vs, (MenaiString *)val);
+    size_t length = 0;
+    char *utf8 = menai_vm_value_text(vs, val, &length);
+    if (!utf8) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+
+    PyObject *py_str = PyUnicode_FromStringAndSize(utf8, (Py_ssize_t)length);
+    menai_vm_free(vs, utf8);
     if (!py_str) {
         return NULL;
     }
@@ -1623,8 +1619,14 @@ fast_string_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_bytes_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    MenaiBytes *mb = (MenaiBytes *)val;
-    PyObject *py_bytes = PyBytes_FromStringAndSize((const char *)mb->data, (Py_ssize_t)mb->length);
+    const uint8_t *data = NULL;
+    size_t length = 0;
+    if (menai_vm_value_bytes(val, &data, &length) < 0) {
+        PyErr_SetString(PyExc_TypeError, "menai_value_to_slow_value: not bytes");
+        return NULL;
+    }
+
+    PyObject *py_bytes = PyBytes_FromStringAndSize((const char *)data, (Py_ssize_t)length);
     if (!py_bytes) {
         return NULL;
     }
@@ -1637,21 +1639,20 @@ fast_bytes_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_vector_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    MenaiVector *mv = (MenaiVector *)val;
-    Py_ssize_t n = mv->length;
-    PyObject *py_tuple = PyTuple_New(n);
+    size_t n = menai_vm_value_length(val);
+    PyObject *py_tuple = PyTuple_New((Py_ssize_t)n);
     if (!py_tuple) {
         return NULL;
     }
 
-    for (Py_ssize_t i = 0; i < n; i++) {
-        PyObject *elem = menai_value_to_slow_value(vs, mv->data[i]);
+    for (size_t i = 0; i < n; i++) {
+        PyObject *elem = menai_value_to_slow_value(vs, menai_vm_value_element(val, i));
         if (!elem) {
             Py_DECREF(py_tuple);
             return NULL;
         }
 
-        PyTuple_SET_ITEM(py_tuple, i, elem);
+        PyTuple_SET_ITEM(py_tuple, (Py_ssize_t)i, elem);
     }
 
     PyObject *result = PyObject_CallOneArg((PyObject *)Slow_VectorType, py_tuple);
@@ -1662,7 +1663,15 @@ fast_vector_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_symbol_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    PyObject *py_str = alloc_pyunicode_from_menai_string(vs, ((MenaiSymbol *)val)->name);
+    size_t length = 0;
+    char *utf8 = menai_vm_value_text(vs, val, &length);
+    if (!utf8) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+
+    PyObject *py_str = PyUnicode_FromStringAndSize(utf8, (Py_ssize_t)length);
+    menai_vm_free(vs, utf8);
     if (!py_str) {
         return NULL;
     }
@@ -1675,23 +1684,22 @@ fast_symbol_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_list_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    MenaiList *lst = (MenaiList *)val;
-    Py_ssize_t n = lst->length;
-    PyObject *py_tuple = PyTuple_New(n);
+    size_t n = menai_vm_value_length(val);
+    PyObject *py_tuple = PyTuple_New((Py_ssize_t)n);
     if (!py_tuple) {
         return NULL;
     }
 
-    MenaiList *cur = lst;
-    for (Py_ssize_t i = 0; i < n; i++) {
-        PyObject *elem = menai_value_to_slow_value(vs, cur->head);
+    MenaiValue *cell = val;
+    for (size_t i = 0; i < n; i++) {
+        PyObject *elem = menai_value_to_slow_value(vs, menai_vm_value_list_head(cell));
         if (!elem) {
             Py_DECREF(py_tuple);
             return NULL;
         }
 
-        PyTuple_SET_ITEM(py_tuple, i, elem);
-        cur = cur->tail;
+        PyTuple_SET_ITEM(py_tuple, (Py_ssize_t)i, elem);
+        cell = menai_vm_value_list_tail(cell);
     }
 
     PyObject *result = PyObject_CallOneArg((PyObject *)Slow_ListType, py_tuple);
@@ -1702,21 +1710,20 @@ fast_list_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_dict_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    MenaiDict *d = (MenaiDict *)val;
-    Py_ssize_t n = d->length;
-    PyObject *py_pairs = PyTuple_New(n);
+    size_t n = menai_vm_value_length(val);
+    PyObject *py_pairs = PyTuple_New((Py_ssize_t)n);
     if (!py_pairs) {
         return NULL;
     }
 
-    for (Py_ssize_t i = 0; i < n; i++) {
-        PyObject *slow_key = menai_value_to_slow_value(vs, d->elements[i]->key);
+    for (size_t i = 0; i < n; i++) {
+        PyObject *slow_key = menai_value_to_slow_value(vs, menai_vm_value_element(val, i));
         if (!slow_key) {
             Py_DECREF(py_pairs);
             return NULL;
         }
 
-        PyObject *slow_val = menai_value_to_slow_value(vs, d->elements[i]->value);
+        PyObject *slow_val = menai_value_to_slow_value(vs, menai_vm_value_map_value(val, i));
         if (!slow_val) {
             Py_DECREF(slow_key);
             Py_DECREF(py_pairs);
@@ -1731,7 +1738,7 @@ fast_dict_to_slow(MenaiVMState *vs, MenaiValue *val)
             return NULL;
         }
 
-        PyTuple_SET_ITEM(py_pairs, i, pair);
+        PyTuple_SET_ITEM(py_pairs, (Py_ssize_t)i, pair);
     }
 
     PyObject *result = PyObject_CallOneArg((PyObject *)Slow_DictType, py_pairs);
@@ -1742,21 +1749,20 @@ fast_dict_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_set_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    MenaiSet *s = (MenaiSet *)val;
-    Py_ssize_t n = s->length;
-    PyObject *py_tuple = PyTuple_New(n);
+    size_t n = menai_vm_value_length(val);
+    PyObject *py_tuple = PyTuple_New((Py_ssize_t)n);
     if (!py_tuple) {
         return NULL;
     }
 
-    for (Py_ssize_t i = 0; i < n; i++) {
-        PyObject *elem = menai_value_to_slow_value(vs, s->elements[i]->value);
+    for (size_t i = 0; i < n; i++) {
+        PyObject *elem = menai_value_to_slow_value(vs, menai_vm_value_element(val, i));
         if (!elem) {
             Py_DECREF(py_tuple);
             return NULL;
         }
 
-        PyTuple_SET_ITEM(py_tuple, i, elem);
+        PyTuple_SET_ITEM(py_tuple, (Py_ssize_t)i, elem);
     }
 
     PyObject *result = PyObject_CallOneArg((PyObject *)Slow_SetType, py_tuple);
@@ -1767,27 +1773,44 @@ fast_set_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_structtype_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    MenaiStructType *st = (MenaiStructType *)val;
-    PyObject *py_name = alloc_pyunicode_from_menai_string(vs, st->name);
+    char *name = menai_vm_value_type_name(vs, val);
+    if (!name) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+
+    PyObject *py_name = PyUnicode_FromString(name);
+    menai_vm_free(vs, name);
     if (!py_name) {
         return NULL;
     }
 
-    PyObject *py_tag = PyLong_FromLong((long)st->tag);
+    PyObject *py_tag = PyLong_FromLong((long)menai_vm_value_type_tag(val));
     if (!py_tag) {
         Py_DECREF(py_name);
         return NULL;
     }
 
-    PyObject *py_fields = PyTuple_New(st->nfields);
+    size_t nfields = menai_vm_value_length(val);
+    PyObject *py_fields = PyTuple_New((Py_ssize_t)nfields);
     if (!py_fields) {
         Py_DECREF(py_name);
         Py_DECREF(py_tag);
         return NULL;
     }
 
-    for (int i = 0; i < st->nfields; i++) {
-        PyObject *fname = alloc_pyunicode_from_menai_string(vs, st->fields[i].name);
+    for (size_t i = 0; i < nfields; i++) {
+        char *field = menai_vm_value_type_member_name(vs, val, i);
+        if (!field) {
+            Py_DECREF(py_name);
+            Py_DECREF(py_tag);
+            Py_DECREF(py_fields);
+            PyErr_NoMemory();
+            return NULL;
+        }
+
+        PyObject *fname = PyUnicode_FromString(field);
+        menai_vm_free(vs, field);
         if (!fname) {
             Py_DECREF(py_name);
             Py_DECREF(py_tag);
@@ -1795,7 +1818,7 @@ fast_structtype_to_slow(MenaiVMState *vs, MenaiValue *val)
             return NULL;
         }
 
-        PyTuple_SET_ITEM(py_fields, i, fname);
+        PyTuple_SET_ITEM(py_fields, (Py_ssize_t)i, fname);
     }
 
     PyObject *result = PyObject_CallFunctionObjArgs(
@@ -1809,27 +1832,27 @@ fast_structtype_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_struct_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    MenaiStruct *s = (MenaiStruct *)val;
-    PyObject *slow_st = menai_value_to_slow_value(vs, (MenaiValue *)s->struct_type);
+    PyObject *slow_st = menai_value_to_slow_value(vs, menai_vm_value_struct_type(vs, val));
     if (!slow_st) {
         return NULL;
     }
 
-    PyObject *py_fields = PyTuple_New(s->nfields);
+    size_t nfields = menai_vm_value_length(val);
+    PyObject *py_fields = PyTuple_New((Py_ssize_t)nfields);
     if (!py_fields) {
         Py_DECREF(slow_st);
         return NULL;
     }
 
-    for (int i = 0; i < s->nfields; i++) {
-        PyObject *fval = menai_value_to_slow_value(vs, s->items[i]);
+    for (size_t i = 0; i < nfields; i++) {
+        PyObject *fval = menai_value_to_slow_value(vs, menai_vm_value_element(val, i));
         if (!fval) {
             Py_DECREF(slow_st);
             Py_DECREF(py_fields);
             return NULL;
         }
 
-        PyTuple_SET_ITEM(py_fields, i, fval);
+        PyTuple_SET_ITEM(py_fields, (Py_ssize_t)i, fval);
     }
 
     PyObject *result = PyObject_CallFunctionObjArgs(
@@ -1842,27 +1865,44 @@ fast_struct_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_enumtype_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    MenaiEnumType *et = (MenaiEnumType *)val;
-    PyObject *py_name = alloc_pyunicode_from_menai_string(vs, et->name);
+    char *name = menai_vm_value_type_name(vs, val);
+    if (!name) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+
+    PyObject *py_name = PyUnicode_FromString(name);
+    menai_vm_free(vs, name);
     if (!py_name) {
         return NULL;
     }
 
-    PyObject *py_tag = PyLong_FromLong((long)et->tag);
+    PyObject *py_tag = PyLong_FromLong((long)menai_vm_value_type_tag(val));
     if (!py_tag) {
         Py_DECREF(py_name);
         return NULL;
     }
 
-    PyObject *py_variants = PyTuple_New(et->nvariants);
+    size_t nvariants = menai_vm_value_length(val);
+    PyObject *py_variants = PyTuple_New((Py_ssize_t)nvariants);
     if (!py_variants) {
         Py_DECREF(py_name);
         Py_DECREF(py_tag);
         return NULL;
     }
 
-    for (int i = 0; i < et->nvariants; i++) {
-        PyObject *vname = alloc_pyunicode_from_menai_string(vs, et->variants[i].name);
+    for (size_t i = 0; i < nvariants; i++) {
+        char *variant = menai_vm_value_type_member_name(vs, val, i);
+        if (!variant) {
+            Py_DECREF(py_name);
+            Py_DECREF(py_tag);
+            Py_DECREF(py_variants);
+            PyErr_NoMemory();
+            return NULL;
+        }
+
+        PyObject *vname = PyUnicode_FromString(variant);
+        menai_vm_free(vs, variant);
         if (!vname) {
             Py_DECREF(py_name);
             Py_DECREF(py_tag);
@@ -1870,7 +1910,7 @@ fast_enumtype_to_slow(MenaiVMState *vs, MenaiValue *val)
             return NULL;
         }
 
-        PyTuple_SET_ITEM(py_variants, i, vname);
+        PyTuple_SET_ITEM(py_variants, (Py_ssize_t)i, vname);
     }
 
     PyObject *result = PyObject_CallFunctionObjArgs(
@@ -1884,13 +1924,12 @@ fast_enumtype_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_enum_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    MenaiEnum *e = (MenaiEnum *)val;
-    PyObject *slow_et = menai_value_to_slow_value(vs, (MenaiValue *)e->enum_type);
+    PyObject *slow_et = menai_value_to_slow_value(vs, menai_vm_value_enum_type(vs, val));
     if (!slow_et) {
         return NULL;
     }
 
-    PyObject *py_index = PyLong_FromLong((long)e->variant_index);
+    PyObject *py_index = PyLong_FromLong((long)menai_vm_value_enum_variant(val));
     if (!py_index) {
         Py_DECREF(slow_et);
         return NULL;
@@ -1906,25 +1945,35 @@ fast_enum_to_slow(MenaiVMState *vs, MenaiValue *val)
 static inline PyObject *
 fast_function_to_slow(MenaiVMState *vs, MenaiValue *val)
 {
-    MenaiFunction *fn = (MenaiFunction *)val;
-    MenaiCodeObject *co = fn->bytecode;
+    MenaiCodeObject *co = menai_vm_value_function_code(vs, val);
+    if (co == NULL) {
+        PyErr_SetString(PyExc_TypeError, "menai_value_to_slow_value: not a function");
+        return NULL;
+    }
 
-    PyObject *py_params = PyTuple_New(co->nparam_names);
+    size_t nparams = menai_vm_code_param_count(co);
+    PyObject *py_params = PyTuple_New((Py_ssize_t)nparams);
     if (!py_params) {
         return NULL;
     }
 
-    for (Py_ssize_t i = 0; i < co->nparam_names; i++) {
-        PyObject *p = PyUnicode_FromString(co->param_names[i]);
+    for (size_t i = 0; i < nparams; i++) {
+        char *param = menai_vm_code_param_name(vs, co, i);
+        PyObject *p = param != NULL
+            ? PyUnicode_FromString(param)
+            : (Py_INCREF(Py_None), Py_None);
+        menai_vm_free(vs, param);
         if (!p) {
             Py_DECREF(py_params);
             return NULL;
         }
 
-        PyTuple_SET_ITEM(py_params, i, p);
+        PyTuple_SET_ITEM(py_params, (Py_ssize_t)i, p);
     }
 
-    PyObject *py_name = co->name ? PyUnicode_FromString(co->name) : (Py_INCREF(Py_None), Py_None);
+    char *name = menai_vm_code_name(vs, co);
+    PyObject *py_name = name != NULL ? PyUnicode_FromString(name) : (Py_INCREF(Py_None), Py_None);
+    menai_vm_free(vs, name);
     if (!py_name) {
         Py_DECREF(py_params);
         return NULL;
@@ -1937,7 +1986,7 @@ fast_function_to_slow(MenaiVMState *vs, MenaiValue *val)
         return NULL;
     }
 
-    PyObject *py_variadic = co->is_variadic ? Py_True : Py_False;
+    PyObject *py_variadic = menai_vm_code_is_variadic(co) ? Py_True : Py_False;
     PyObject *result = PyObject_CallFunctionObjArgs(
         (PyObject *)Slow_FunctionType,
         py_params,
@@ -1955,88 +2004,57 @@ fast_function_to_slow(MenaiVMState *vs, MenaiValue *val)
 static PyObject *
 menai_value_to_slow_value(MenaiVMState *vs, MenaiValue *val)
 {
-    switch (menai_tag(val)) {
-    case MENAI_TAG_POINTER:
-        break;
-
-    case MENAI_TAG_FLOAT:
-        return fast_float_to_slow(vs, val);
-
-    case MENAI_TAG_FIXNUM:
-        return fast_integer_to_slow(vs, val);
-
-    case MENAI_TAG_NONE:
+    switch (menai_vm_value_kind(val)) {
+    case MENAI_KIND_NONE:
         return fast_none_to_slow(vs, val);
 
-    case MENAI_TAG_TRUE:
-    case MENAI_TAG_FALSE:
+    case MENAI_KIND_BOOLEAN:
         return fast_boolean_to_slow(vs, val);
 
-    default:
-        assert(0);
-    }
-
-    MenaiPoolHeader *ph = menai_get_pool_header(val);
-    MenaiType t = ph->ob_type;
-
-    if (t == MENAITYPE_INTEGER) {
+    case MENAI_KIND_INTEGER:
         return fast_integer_to_slow(vs, val);
-    }
 
-    if (t == MENAITYPE_FLOAT) {
+    case MENAI_KIND_FLOAT:
         return fast_float_to_slow(vs, val);
-    }
 
-    if (t == MENAITYPE_STRING) {
+    case MENAI_KIND_STRING:
         return fast_string_to_slow(vs, val);
-    }
 
-    if (t == MENAITYPE_BYTES) {
-        return fast_bytes_to_slow(vs, val);
-    }
-
-    if (t == MENAITYPE_VECTOR) {
-        return fast_vector_to_slow(vs, val);
-    }
-
-    if (t == MENAITYPE_SYMBOL) {
+    case MENAI_KIND_SYMBOL:
         return fast_symbol_to_slow(vs, val);
-    }
 
-    if (t == MENAITYPE_LIST) {
+    case MENAI_KIND_BYTES:
+        return fast_bytes_to_slow(vs, val);
+
+    case MENAI_KIND_LIST:
         return fast_list_to_slow(vs, val);
-    }
 
-    if (t == MENAITYPE_DICT) {
+    case MENAI_KIND_VECTOR:
+        return fast_vector_to_slow(vs, val);
+
+    case MENAI_KIND_DICT:
         return fast_dict_to_slow(vs, val);
-    }
 
-    if (t == MENAITYPE_SET) {
+    case MENAI_KIND_SET:
         return fast_set_to_slow(vs, val);
-    }
 
-    if (t == MENAITYPE_STRUCTTYPE) {
-        return fast_structtype_to_slow(vs, val);
-    }
-
-    if (t == MENAITYPE_STRUCT) {
+    case MENAI_KIND_STRUCT:
         return fast_struct_to_slow(vs, val);
-    }
 
-    if (t == MENAITYPE_ENUMTYPE) {
-        return fast_enumtype_to_slow(vs, val);
-    }
+    case MENAI_KIND_STRUCTTYPE:
+        return fast_structtype_to_slow(vs, val);
 
-    if (t == MENAITYPE_ENUM) {
+    case MENAI_KIND_ENUM:
         return fast_enum_to_slow(vs, val);
-    }
 
-    if (t == MENAITYPE_FUNCTION) {
+    case MENAI_KIND_ENUMTYPE:
+        return fast_enumtype_to_slow(vs, val);
+
+    case MENAI_KIND_FUNCTION:
         return fast_function_to_slow(vs, val);
     }
 
-    PyErr_Format(PyExc_TypeError,
-        "menai_value_to_slow_value: unknown type tag 0x%08x", (unsigned)t);
+    PyErr_SetString(PyExc_TypeError, "menai_value_to_slow_value: unknown value kind");
     return NULL;
 }
 

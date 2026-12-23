@@ -163,7 +163,26 @@ integer_to_int64(MenaiValue *value, int64_t *out)
         magnitude = (magnitude << 32) | boxed->big.digits[i];
     }
 
-    *out = boxed->big.sign < 0 ? -(int64_t)magnitude : (int64_t)magnitude;
+    /*
+     * The range is asymmetric: a negative integer may reach 2^63 in magnitude
+     * and a positive one only 2^63 - 1.  A magnitude outside that belongs to the
+     * caller's arbitrary-precision path, so it is refused here rather than cast
+     * into a negative value that looks valid.
+     */
+    if (boxed->big.sign < 0) {
+        if (magnitude > ((uint64_t)1 << 63)) {
+            return -1;
+        }
+
+        *out = magnitude == ((uint64_t)1 << 63) ? INT64_MIN : -(int64_t)magnitude;
+        return 0;
+    }
+
+    if (magnitude > (uint64_t)INT64_MAX) {
+        return -1;
+    }
+
+    *out = (int64_t)magnitude;
     return 0;
 }
 
@@ -959,6 +978,56 @@ menai_vm_value_integer_text(MenaiVMState *vs, MenaiValue *value)
     char *text = copy_text(vs, digits, NULL);
     menai_value_release(vs, (MenaiValue *)digits);
     return text;
+}
+
+/*
+ * copy_c_string — a heap copy of a C string in the state's allocator, or NULL
+ * for a NULL string.  The code object's metadata is C strings (the names came
+ * from the compiler or the artefact's diagnostics table), so this is a copy and
+ * not a conversion.
+ */
+static char *
+copy_c_string(MenaiVMState *vs, const char *text)
+{
+    if (text == NULL) {
+        return NULL;
+    }
+
+    size_t length = menai_strlen(text);
+    char *copy = (char *)menai_vm_mem_alloc(vs, length + 1);
+    if (copy != NULL) {
+        memcpy(copy, text, length + 1);
+    }
+
+    return copy;
+}
+
+char *
+menai_vm_code_name(MenaiVMState *vs, MenaiCodeObject *code)
+{
+    return code != NULL ? copy_c_string(vs, code->name) : NULL;
+}
+
+size_t
+menai_vm_code_param_count(MenaiCodeObject *code)
+{
+    return code != NULL ? (size_t)code->nparam_names : 0;
+}
+
+char *
+menai_vm_code_param_name(MenaiVMState *vs, MenaiCodeObject *code, size_t index)
+{
+    if (code == NULL || index >= (size_t)code->nparam_names) {
+        return NULL;
+    }
+
+    return copy_c_string(vs, code->param_names[index]);
+}
+
+int
+menai_vm_code_is_variadic(MenaiCodeObject *code)
+{
+    return code != NULL && code->is_variadic != 0;
 }
 
 char *

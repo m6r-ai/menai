@@ -382,6 +382,18 @@ MenaiValue *menai_vm_value_list_tail(MenaiValue *list);
 char *menai_vm_value_integer_text(MenaiVMState *vs, MenaiValue *value);
 
 /*
+ * The metadata of a code object, for a binding marshalling a function value:
+ * its name, its parameters and whether it takes a rest parameter.  The name is
+ * NULL when the code object has none (a stripped artefact carries none), and a
+ * parameter without a name is NULL.  The strings are copies the caller frees
+ * with menai_vm_free.
+ */
+char *menai_vm_code_name(MenaiVMState *vs, MenaiCodeObject *code);
+size_t menai_vm_code_param_count(MenaiCodeObject *code);
+char *menai_vm_code_param_name(MenaiVMState *vs, MenaiCodeObject *code, size_t index);
+int menai_vm_code_is_variadic(MenaiCodeObject *code);
+
+/*
  * menai_vm_describe — render a value as text, for a host's diagnostics.
  *
  * Returns a malloc'd NUL-terminated string that the caller frees with
