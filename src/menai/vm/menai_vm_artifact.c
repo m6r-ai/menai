@@ -756,7 +756,7 @@ art_read_value(MenaiVMState *vs, ArtifactReader *r, MenaiCodeObject **units,
 
 static int
 art_walk_order(MenaiCodeObject *co, MenaiCodeObject **units, size_t unit_count, size_t *next,
-               int *seen, ArtifactReader *r)
+               int *next_instr, int *seen, ArtifactReader *r)
 {
     size_t index = unit_count;
     for (size_t i = 0; i < unit_count; i++) {
@@ -781,8 +781,21 @@ art_walk_order(MenaiCodeObject *co, MenaiCodeObject **units, size_t unit_count, 
     seen[index] = 1;
     *next += 1;
 
+    /*
+     * The ordinals the tracer indexes by, assigned here because this walk is
+     * the canonical one (ADR-0028): the unit table is required to be in the
+     * same order, so this object's index is its code ordinal and the running
+     * sum of the lengths of the objects before it is the ordinal of its first
+     * instruction.  The bridge's conversion assigns the same two numbers to
+     * the same tree; without them here, a decoded program would report every
+     * instruction as ordinal 0.
+     */
+    co->code_ordinal = (int)index;
+    co->instr_base = *next_instr;
+    *next_instr += co->code_len;
+
     for (ssize_t i = 0; i < co->nchildren; i++) {
-        if (art_walk_order(co->children[i], units, unit_count, next, seen, r) < 0) {
+        if (art_walk_order(co->children[i], units, unit_count, next, next_instr, seen, r) < 0) {
             return -1;
         }
     }
@@ -1133,7 +1146,8 @@ menai_artifact_decode(MenaiVMState *vs, const uint8_t *data, size_t length,
         }
 
         size_t next = 0;
-        int walk_status = art_walk_order(units[0], units, unit_count, &next, seen, &r);
+        int next_instr = 0;
+        int walk_status = art_walk_order(units[0], units, unit_count, &next, &next_instr, seen, &r);
         menai_vm_mem_free(vs, seen);
         if (walk_status < 0) {
             goto fail;
