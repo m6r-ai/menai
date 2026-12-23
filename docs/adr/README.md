@@ -169,3 +169,5 @@ What costs, risks, or constraints does this decision impose?
 | [0090](0090-a-schedule-is-derived-from-the-program.md) | A schedule over compiler objects is derived from the program, never from `id()` | Accepted |
 | [0091](0091-the-vm-is-the-embedding-boundary.md) | The VM is the embedding boundary, and bytecode is trusted by provenance | Proposed |
 | [0092](0092-the-compiled-artefact-format.md) | A compiled artefact is a canonical, versioned encoding | Proposed |
+| [0093](0093-the-transcendentals-are-the-languages-own.md) | The transcendentals are the language's own, to a stated bound | Proposed |
+| [0093](0093-the-transcendentals-are-the-languages-own.md) | The transcendentals are the language's own, to a stated bound | Proposed |
