@@ -333,6 +333,55 @@ MenaiValue *menai_vm_value_function_new(MenaiVMState *vs, MenaiCodeObject *code,
                                         const MenaiValue *const *captures, size_t count);
 
 /*
+ * The parts of a composite value: what a binding marshalling one needs beyond
+ * the kind, the length and the elements — a struct's type, an enum's type and
+ * variant, a type's identity and member names, a function's code object and
+ * captures, the link a list's cells are joined by, and the digits of an integer
+ * too large for the int64 accessor.  Each borrows what it returns; NULL (or -1,
+ * for the tag and the variant index) when the value is not of that kind.
+ */
+
+/* A struct's type, or an enum's type. */
+MenaiValue *menai_vm_value_struct_type(MenaiVMState *vs, MenaiValue *value);
+MenaiValue *menai_vm_value_enum_type(MenaiVMState *vs, MenaiValue *value);
+
+/* An enum's variant, as the index of the variant in its type, or -1. */
+int menai_vm_value_enum_variant(MenaiValue *value);
+
+/*
+ * A type's name, its tag and the name of one of its members — a field for a
+ * struct type, a variant for an enum type.  The name accessors return a copy
+ * the caller frees with menai_vm_free, and NULL when the type has no member at
+ * `index`.
+ */
+char *menai_vm_value_type_name(MenaiVMState *vs, MenaiValue *type);
+int menai_vm_value_type_tag(MenaiValue *type);
+char *menai_vm_value_type_member_name(MenaiVMState *vs, MenaiValue *type, size_t index);
+
+/*
+ * A function value's code object — borrowed, and valid while the function is —
+ * and its captures, which are the values the closure closed over.
+ */
+MenaiCodeObject *menai_vm_value_function_code(MenaiVMState *vs, MenaiValue *value);
+size_t menai_vm_value_function_capture_count(MenaiValue *value);
+MenaiValue *menai_vm_value_function_capture(MenaiValue *value, size_t index);
+
+/*
+ * The head and tail of a list, so that a binding walks a list as n steps
+ * rather than as n walks from the head.  Both return NULL for the empty list.
+ */
+MenaiValue *menai_vm_value_list_head(MenaiValue *list);
+MenaiValue *menai_vm_value_list_tail(MenaiValue *list);
+
+/*
+ * menai_vm_value_integer_text — an integer's decimal digits, for the integers
+ * that do not fit the int64 the plain accessor reaches.  Returns a copy the
+ * caller frees with menai_vm_free, or NULL when the value is not an integer or
+ * the allocation fails.
+ */
+char *menai_vm_value_integer_text(MenaiVMState *vs, MenaiValue *value);
+
+/*
  * menai_vm_describe — render a value as text, for a host's diagnostics.
  *
  * Returns a malloc'd NUL-terminated string that the caller frees with

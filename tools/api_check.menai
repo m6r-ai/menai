@@ -22,6 +22,10 @@
        (lambda (items)
          (list-length items)))
 
+      (big
+       (lambda ()
+         (integer-expn 2 100)))
+
       (boom
        (lambda (message)
          (error (dict "kind" "check-error" "message" message))))
@@ -29,4 +33,4 @@
       (spin
        (lambda (n)
          (spin (integer+ n 1)))))
-  (export add count read-key count-items boom spin))
+  (export add count read-key count-items big boom spin))

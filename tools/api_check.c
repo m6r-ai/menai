@@ -287,7 +287,19 @@ main(int argc, char *argv[])
            "a host builds a struct from its type");
     expect(describes_as(vs, menai_vm_value_element(instance, 1), "2"),
            "a struct's fields are the values the host gave");
+    expect(menai_vm_value_struct_type(vs, instance) == point,
+           "a struct reports the type it was built from");
     release(vs, instance);
+
+    char *text = menai_vm_value_type_name(vs, point);
+    expect(text != NULL && strcmp(text, "point") == 0, "a struct type reports its name");
+    menai_vm_free(vs, text);
+    expect(menai_vm_value_type_tag(point) == 9001, "a struct type reports its tag");
+    text = menai_vm_value_type_member_name(vs, point, 1);
+    expect(text != NULL && strcmp(text, "y") == 0, "a struct type reports its field names");
+    menai_vm_free(vs, text);
+    expect(menai_vm_value_type_member_name(vs, point, 2) == NULL,
+           "a struct type has no field past its count");
 
     instance = menai_vm_value_struct_new(vs, point, three_items, 1);
     expect(instance == NULL, "a struct with the wrong field count returns NULL");
@@ -303,6 +315,16 @@ main(int argc, char *argv[])
     MenaiValue *running = menai_vm_value_enum_new(vs, state, "running", 7);
     expect(running != NULL && menai_vm_value_kind(running) == MENAI_KIND_ENUM,
            "a host builds an enum instance at a named variant");
+    expect(menai_vm_value_enum_type(vs, running) == state,
+           "an enum reports the type it was built from");
+    expect(menai_vm_value_enum_variant(running) == 1,
+           "an enum reports its variant's index in its type");
+    text = menai_vm_value_type_name(vs, state);
+    expect(text != NULL && strcmp(text, "state") == 0, "an enum type reports its name");
+    menai_vm_free(vs, text);
+    text = menai_vm_value_type_member_name(vs, state, 0);
+    expect(text != NULL && strcmp(text, "idle") == 0, "an enum type reports its variant names");
+    menai_vm_free(vs, text);
     release(vs, running);
 
     running = menai_vm_value_enum_new(vs, state, "absent", 6);
@@ -330,6 +352,12 @@ main(int argc, char *argv[])
     MenaiValue *module = menai_vm_value_function_new(vs, again, NULL, 0);
     expect(module != NULL && menai_vm_value_kind(module) == MENAI_KIND_FUNCTION,
            "a host builds a closure from a decoded code object");
+    expect(menai_vm_value_function_code(vs, module) == again,
+           "a closure reports the code object it runs");
+    expect(menai_vm_value_function_capture_count(module) == 0,
+           "a closure reports how many captures it holds");
+    expect(menai_vm_value_function_capture(module, 0) == NULL,
+           "a closure has no capture past its count");
     result = menai_vm_call(vs, module, NULL, 0);
     expect(result != NULL && menai_vm_value_kind(result) == MENAI_KIND_DICT,
            "calling that closure runs the module again");
@@ -341,6 +369,29 @@ main(int argc, char *argv[])
     expect(menai_vm_error_code(vs) == MENAI_ERR_VALUE,
            "the error code for the wrong capture count is MENAI_ERR_VALUE");
     release(vs, module);
+
+    MenaiValue *walk = menai_vm_value_list_new(vs, three_items, 3);
+    expect(describes_as(vs, menai_vm_value_list_head(walk), "1"),
+           "a list's head is its first element");
+    MenaiValue *rest = menai_vm_value_list_tail(walk);
+    expect(rest != NULL && menai_vm_value_length(rest) == 2,
+           "a list's tail is the rest of the list");
+    expect(describes_as(vs, menai_vm_value_list_head(rest), "2"),
+           "walking a list reaches its second element");
+    MenaiValue *empty_list = menai_vm_value_list_new(vs, NULL, 0);
+    expect(menai_vm_value_list_head(empty_list) == NULL
+           && menai_vm_value_list_tail(empty_list) == NULL,
+           "the empty list has no head and no tail");
+    release(vs, empty_list);
+    release(vs, walk);
+
+    MenaiValue *big = menai_vm_value_map_get(vs, exports, "big", 3);
+    result = menai_vm_call(vs, big, NULL, 0);
+    text = result != NULL ? menai_vm_value_integer_text(vs, result) : NULL;
+    expect(text != NULL && strcmp(text, "1267650600228229401496703205376") == 0,
+           "an integer too large for int64 converts to its decimal digits");
+    menai_vm_free(vs, text);
+    release(vs, result);
 
     /*
      * The trace: enabling profiling, running the module and reading the counts
