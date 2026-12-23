@@ -307,3 +307,29 @@ menai-run: $(MENAI_RUN)
 
 $(MENAI_RUN): tools/menai_run.c $(LIBMENAI)
 	$(CC) -std=c11 -O2 -I src/menai/vm -o $(MENAI_RUN) tools/menai_run.c $(LIBMENAI)
+
+# The freestanding build of the core — ADR-0091 D6's "no libc dependency beyond
+# the freestanding subset".  The core is compiled with -ffreestanding and the
+# archive is then checked for the symbols outside that subset: allocation,
+# stdio, string-to-number conversion and the str* family.  What may remain
+# undefined is the mem* family the compiler lowers a struct copy or a block
+# move into, which the freestanding environment supplies, and libm's
+# transcendentals — ADR-0082 D2's separate, still-open item.
+#
+LIBMENAI_FREESTANDING := build/libmenai-freestanding.a
+FREESTANDING_FORBIDDEN := malloc|calloc|realloc|free|strdup|strndup|printf|fprintf|sprintf|snprintf|vsnprintf|vprintf|strtod|strtol|strtoul|strtoll|strtoull|atof|atoi|atol|strlen|strcmp|strncmp|strchr|strrchr|strcpy|strncpy|strcat
+
+.PHONY: libmenai-freestanding
+
+libmenai-freestanding: $(GEN_OPCODE_HEADER)
+	@rm -rf build/libmenai-freestanding
+	@mkdir -p build/libmenai-freestanding
+	@for src in $(ARTIFACT_CORE_SOURCES); do \
+		$(CC) -std=c11 -O2 -DNDEBUG -ffreestanding -I src/menai/vm -c $$src -o build/libmenai-freestanding/`basename $$src .c`.o || exit 1; \
+	done
+	$(AR) rcs $(LIBMENAI_FREESTANDING) build/libmenai-freestanding/*.o
+	@bad=`nm -u $(LIBMENAI_FREESTANDING) | awk '{print $$NF}' | grep -E '^($(FREESTANDING_FORBIDDEN))$$' | sort -u`; \
+	if [ -n "$$bad" ]; then \
+		echo "libmenai-freestanding: forbidden libc symbols:"; echo "$$bad"; exit 1; \
+	fi
+	@echo "libmenai-freestanding: no forbidden libc symbols"
