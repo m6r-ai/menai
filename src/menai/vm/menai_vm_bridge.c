@@ -689,7 +689,7 @@ menai_code_object_from_python(MenaiVMState *vs, PyObject *py_code)
 static inline MenaiValue *
 slow_none_to_fast(MenaiVMState *vs, PyObject *src)
 {
-    return menai_none();
+    return menai_vm_value_none(vs);
 }
 
 static inline MenaiValue *
@@ -706,7 +706,7 @@ slow_boolean_to_fast(MenaiVMState *vs, PyObject *src)
         return NULL;
     }
 
-    return b ? menai_boolean_true() : menai_boolean_false();
+    return menai_vm_value_boolean_new(vs, b);
 }
 
 static inline MenaiValue *
@@ -724,7 +724,7 @@ slow_integer_to_fast(MenaiVMState *vs, PyObject *src)
     }
 
     int overflow = 0;
-    long lv = PyLong_AsLongAndOverflow(v, &overflow);
+    long long lv = PyLong_AsLongLongAndOverflow(v, &overflow);
     if (!overflow) {
         if (lv == -1 && PyErr_Occurred()) {
             Py_DECREF(v);
@@ -732,93 +732,27 @@ slow_integer_to_fast(MenaiVMState *vs, PyObject *src)
         }
 
         Py_DECREF(v);
-        int64_t n = (int64_t)lv;
-        if (menai_fixnum_in_range(n)) {
-            return menai_make_fixnum(n);
-        }
-
-        return alloc_menai_integer_from_long(vs, n);
+        return menai_vm_value_integer_new(vs, (int64_t)lv);
     }
 
-    int sign = 0;
-#if PY_VERSION_HEX >= 0x030E00A1
-    PyLong_GetSign(v, &sign);
-#else
-    sign = _PyLong_Sign(v);
-#endif
-
-    int is_neg = (sign < 0);
-
-    size_t nbits = (size_t)_PyLong_NumBits(v);
-    if (nbits == (size_t)-1 && PyErr_Occurred()) {
-        Py_DECREF(v);
-        return NULL;
-    }
-
-    int needs_extra = (is_neg || (nbits % 8 == 0));
-    size_t nbytes = (nbits + (needs_extra ? 8 : 7)) / 8;
-    if (nbytes == 0) {
-        nbytes = 1;
-    }
-
-    unsigned char *buf = (unsigned char *)menai_pool_alloc(vs, nbytes);
-    if (buf == NULL) {
-        Py_DECREF(v);
-        PyErr_NoMemory();
-        return NULL;
-    }
-
-#if PY_VERSION_HEX >= 0x030D0000
-    int bytearray_ret = _PyLong_AsByteArray((PyLongObject *)v, buf, nbytes, 1, 1, 1);
-#else
-    int bytearray_ret = _PyLong_AsByteArray((PyLongObject *)v, buf, nbytes, 1, 1);
-#endif
-    if (bytearray_ret < 0) {
-        menai_pool_free(vs, buf);
-        Py_DECREF(v);
-        return NULL;
-    }
-
-    if (is_neg) {
-        int carry = 1;
-        for (size_t i = 0; i < nbytes; i++) {
-            int val = (~buf[i] & 0xFF) + carry;
-            buf[i] = (unsigned char)(val & 0xFF);
-            carry = val >> 8;
-        }
-    }
-
-    ssize_t ndigits = (ssize_t)((nbytes + 3) / 4);
-    uint32_t *digits = (uint32_t *)menai_pool_alloc(vs, (size_t)ndigits * sizeof(uint32_t));
-    if (digits == NULL) {
-        menai_pool_free(vs, buf);
-        Py_DECREF(v);
-        PyErr_NoMemory();
-        return NULL;
-    }
-
-    for (ssize_t i = 0; i < ndigits; i++) {
-        uint32_t d = 0;
-        for (int b = 0; b < 4; b++) {
-            size_t byte_idx = (size_t)(i * 4 + b);
-            if (byte_idx < nbytes) {
-                d |= ((uint32_t)buf[byte_idx]) << (b * 8);
-            }
-        }
-
-        digits[i] = d;
-    }
-
-    menai_pool_free(vs, buf);
+    /*
+     * A magnitude beyond int64 crosses as its decimal digits: the public
+     * interface builds an integer from text in any of the four bases, and
+     * narrows it to a fixnum where one fits.
+     */
+    PyObject *text = PyObject_Str(v);
     Py_DECREF(v);
+    if (text == NULL) {
+        return NULL;
+    }
 
-    MenaiBigInt big;
-    menai_bigint_init(&big);
-    big.digits = digits;
-    big.length = ndigits;
-    big.sign = is_neg ? -1 : 1;
-    menai_bigint_normalize(vs, &big);
-    return alloc_menai_integer_from_bigint(vs, big);
+    Py_ssize_t n = 0;
+    const char *digits = PyUnicode_AsUTF8AndSize(text, &n);
+    MenaiValue *result = digits != NULL
+        ? menai_vm_value_integer_from_text(vs, digits, (size_t)n, 10)
+        : NULL;
+    Py_DECREF(text);
+    return result;
 }
 
 static inline MenaiValue *
@@ -835,11 +769,7 @@ slow_float_to_fast(MenaiVMState *vs, PyObject *src)
         return NULL;
     }
 
-    if (menai_float_is_inline(d)) {
-        return menai_make_inline_float(d);
-    }
-
-    return alloc_menai_float(vs, d);
+    return menai_vm_value_float_new(vs, d);
 }
 
 static inline MenaiValue *
@@ -850,9 +780,13 @@ slow_string_to_fast(MenaiVMState *vs, PyObject *src)
         return NULL;
     }
 
-    MenaiString *r = alloc_menai_string_from_pyunicode(vs, v);
+    Py_ssize_t n = 0;
+    const char *utf8 = PyUnicode_AsUTF8AndSize(v, &n);
+    MenaiValue *result = utf8 != NULL
+        ? menai_vm_value_string_new(vs, utf8, (size_t)n)
+        : NULL;
     Py_DECREF(v);
-    return (MenaiValue *)r;
+    return result;
 }
 
 static inline MenaiValue *
@@ -870,9 +804,63 @@ slow_bytes_to_fast(MenaiVMState *vs, PyObject *src)
         return NULL;
     }
 
-    MenaiBytes *r = alloc_menai_bytes_from_raw(vs, (const uint8_t *)buf, (ssize_t)n);
+    MenaiValue *result = menai_vm_value_bytes_new(vs, (const uint8_t *)buf, (size_t)n);
     Py_DECREF(v);
-    return (MenaiValue *)r;
+    return result;
+}
+
+/*
+ * slow_sequence_to_fast_array — convert a list's or tuple's elements into an
+ * array of new references, which the caller lends to a constructor and then
+ * releases with slow_array_release.  Returns NULL with nothing allocated for an
+ * empty sequence, and NULL with a Python exception set when a conversion fails.
+ */
+static MenaiValue **
+slow_sequence_to_fast_array(MenaiVMState *vs, PyObject *elems, ConversionContext *ctx, size_t *out_n)
+{
+    if (!PyList_Check(elems) && !PyTuple_Check(elems)) {
+        PyErr_SetString(PyExc_TypeError, "expected a list or tuple of values");
+        return NULL;
+    }
+
+    Py_ssize_t n = PySequence_Fast_GET_SIZE(elems);
+    *out_n = (size_t)n;
+    if (n == 0) {
+        return NULL;
+    }
+
+    MenaiValue **items = (MenaiValue **)menai_pool_alloc(vs, (size_t)n * sizeof(MenaiValue *));
+    if (items == NULL) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+
+    memset(items, 0, (size_t)n * sizeof(MenaiValue *));
+    for (Py_ssize_t i = 0; i < n; i++) {
+        items[i] = slow_value_to_menai_value(vs, PySequence_Fast_GET_ITEM(elems, i), ctx);
+        if (items[i] == NULL) {
+            for (Py_ssize_t j = 0; j < i; j++) {
+                menai_value_release(vs, items[j]);
+            }
+
+            menai_pool_free(vs, items);
+            return NULL;
+        }
+    }
+
+    return items;
+}
+
+static void
+slow_array_release(MenaiVMState *vs, MenaiValue **items, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        menai_value_release(vs, items[i]);
+    }
+
+    if (items != NULL) {
+        menai_pool_free(vs, items);
+    }
 }
 
 static inline MenaiValue *
@@ -883,33 +871,16 @@ slow_vector_to_fast(MenaiVMState *vs, PyObject *src, ConversionContext *ctx)
         return NULL;
     }
 
-    Py_ssize_t n = PyTuple_GET_SIZE(elems);
-    MenaiVector *r = alloc_menai_vector(vs, (ssize_t)n);
-    if (!r) {
-        Py_DECREF(elems);
-        PyErr_NoMemory();
+    size_t n = 0;
+    MenaiValue **items = slow_sequence_to_fast_array(vs, elems, ctx, &n);
+    Py_DECREF(elems);
+    if (n > 0 && items == NULL) {
         return NULL;
     }
 
-    for (Py_ssize_t i = 0; i < n; i++) {
-        MenaiValue *item = slow_value_to_menai_value(vs, PyTuple_GET_ITEM(elems, i), ctx);
-        if (!item) {
-            /*
-             * Only the slots below i were written; a vector is allocated with
-             * its final length and uninitialised data, so the finaliser must
-             * see the populated prefix and nothing more.
-             */
-            r->length = i;
-            menai_value_release(vs, (MenaiValue *)r);
-            Py_DECREF(elems);
-            return NULL;
-        }
-
-        r->inline_data[i] = item;
-    }
-
-    Py_DECREF(elems);
-    return (MenaiValue *)r;
+    MenaiValue *result = menai_vm_value_vector_new(vs, (const MenaiValue *const *)items, n);
+    slow_array_release(vs, items, n);
+    return result;
 }
 
 static inline MenaiValue *
@@ -920,15 +891,13 @@ slow_symbol_to_fast(MenaiVMState *vs, PyObject *src)
         return NULL;
     }
 
-    MenaiString *name_str = alloc_menai_string_from_pyunicode(vs, n);
+    Py_ssize_t length = 0;
+    const char *utf8 = PyUnicode_AsUTF8AndSize(n, &length);
+    MenaiValue *result = utf8 != NULL
+        ? menai_vm_value_symbol_new(vs, utf8, (size_t)length)
+        : NULL;
     Py_DECREF(n);
-    if (!name_str) {
-        return NULL;
-    }
-
-    MenaiSymbol *r = alloc_menai_symbol(vs, name_str);
-    menai_value_release(vs, (MenaiValue *)name_str);
-    return (MenaiValue *)r;
+    return result;
 }
 
 static inline MenaiValue *
@@ -939,33 +908,16 @@ slow_list_to_fast(MenaiVMState *vs, PyObject *src, ConversionContext *ctx)
         return NULL;
     }
 
-    Py_ssize_t n = PyTuple_GET_SIZE(elems);
-    MenaiList *lst = menai_empty_list(vs);
-    menai_value_retain((MenaiValue *)lst);
-
-    for (Py_ssize_t i = n - 1; i >= 0; i--) {
-        MenaiValue *item = slow_value_to_menai_value(vs, PyTuple_GET_ITEM(elems, i), ctx);
-        if (!item) {
-            menai_value_release(vs, (MenaiValue *)lst);
-            Py_DECREF(elems);
-            return NULL;
-        }
-        MenaiList *cell = alloc_menai_list(vs);
-        if (!cell) {
-            menai_value_release(vs, item);
-            menai_value_release(vs, (MenaiValue *)lst);
-            Py_DECREF(elems);
-            PyErr_NoMemory();
-            return NULL;
-        }
-        cell->head = item;
-        cell->tail = lst;
-        cell->length = lst->length + 1;
-        lst = cell;
+    size_t n = 0;
+    MenaiValue **items = slow_sequence_to_fast_array(vs, elems, ctx, &n);
+    Py_DECREF(elems);
+    if (n > 0 && items == NULL) {
+        return NULL;
     }
 
-    Py_DECREF(elems);
-    return (MenaiValue *)lst;
+    MenaiValue *result = menai_vm_value_list_new(vs, (const MenaiValue *const *)items, n);
+    slow_array_release(vs, items, n);
+    return result;
 }
 
 static inline MenaiValue *
@@ -977,88 +929,66 @@ slow_dict_to_fast(MenaiVMState *vs, PyObject *src, ConversionContext *ctx)
     }
 
     Py_ssize_t n = PyTuple_GET_SIZE(pairs);
-
     if (n == 0) {
         Py_DECREF(pairs);
-        return (MenaiValue *)alloc_menai_dict(vs, 0);
+        return menai_vm_value_dict_new(vs, NULL, NULL, 0);
     }
 
-    MenaiDict *r = alloc_menai_dict(vs, (ssize_t)n);
-    if (!r) {
+    MenaiValue **keys = (MenaiValue **)menai_pool_alloc(vs, (size_t)n * sizeof(MenaiValue *));
+    MenaiValue **values = (MenaiValue **)menai_pool_alloc(vs, (size_t)n * sizeof(MenaiValue *));
+    if (keys == NULL || values == NULL) {
+        if (keys != NULL) {
+            menai_pool_free(vs, keys);
+        }
+
+        if (values != NULL) {
+            menai_pool_free(vs, values);
+        }
+
         Py_DECREF(pairs);
         PyErr_NoMemory();
         return NULL;
     }
 
-    MenaiDictElement **elems = r->elements;
-
-    Py_ssize_t populated = 0;
-
     for (Py_ssize_t i = 0; i < n; i++) {
         PyObject *pair = PyTuple_GET_ITEM(pairs, i);
-        MenaiValue *fk = slow_value_to_menai_value(vs, PyTuple_GET_ITEM(pair, 0), ctx);
-        if (!fk) {
-            Py_DECREF(pairs);
-            goto fail;
-        }
+        keys[i] = slow_value_to_menai_value(vs, PyTuple_GET_ITEM(pair, 0), ctx);
+        values[i] = keys[i] != NULL
+            ? slow_value_to_menai_value(vs, PyTuple_GET_ITEM(pair, 1), ctx)
+            : NULL;
+        if (keys[i] == NULL || values[i] == NULL) {
+            for (Py_ssize_t j = 0; j < i; j++) {
+                menai_value_release(vs, keys[j]);
+                menai_value_release(vs, values[j]);
+            }
 
-        MenaiValue *fv = slow_value_to_menai_value(vs, PyTuple_GET_ITEM(pair, 1), ctx);
-        if (!fv) {
-            menai_value_release(vs, fk);
-            Py_DECREF(pairs);
-            goto fail;
-        }
+            if (keys[i] != NULL) {
+                menai_value_release(vs, keys[i]);
+            }
 
-        hash_t h = menai_value_hash(fk);
-        if (h == -1) {
-            menai_value_release(vs, fk);
-            menai_value_release(vs, fv);
-            PyErr_SetString(PyExc_TypeError, "unhashable dict key");
+            menai_pool_free(vs, keys);
+            menai_pool_free(vs, values);
             Py_DECREF(pairs);
-            goto fail;
+            return NULL;
         }
-
-        MenaiDictElement *elem = alloc_menai_dict_element(vs, fk, fv, h);
-        if (!elem) {
-            menai_value_release(vs, fk);
-            menai_value_release(vs, fv);
-            Py_DECREF(pairs);
-            PyErr_NoMemory();
-            goto fail;
-        }
-
-        elems[i] = elem;
-        populated = i + 1;
     }
 
     Py_DECREF(pairs);
 
-    if (menai_ht_init(vs, &r->ht, (ssize_t)n) < 0) {
-        menai_value_free(vs, (MenaiValue *)r);
-        PyErr_NoMemory();
-        return NULL;
+    MenaiValue *result = menai_vm_value_dict_new(vs, (const MenaiValue *const *)keys,
+                                                 (const MenaiValue *const *)values, (size_t)n);
+    if (result == NULL && menai_vm_error_code(vs) == MENAI_ERR_UNHASHABLE_KEY) {
+        PyErr_SetString(PyExc_TypeError, "unhashable dict key");
     }
 
     for (Py_ssize_t i = 0; i < n; i++) {
-        menai_ht_insert(&r->ht, elems[i]->key, elems[i]->hash, (ssize_t)i);
+        menai_value_release(vs, keys[i]);
+        menai_value_release(vs, values[i]);
     }
 
-    r->length = (ssize_t)n;
-
-    return (MenaiValue *)r;
-
-fail:
-    for (Py_ssize_t j = 0; j < populated; j++) {
-        menai_value_release(vs, (MenaiValue *)elems[j]);
-    }
-
-    /*
-     * The elements were released above, so r->length is still 0 and its
-     * finaliser reclaims only the element array and the (uninitialised) hash
-     * table.
-     */
-    menai_value_free(vs, (MenaiValue *)r);
-    return NULL;
+    menai_pool_free(vs, keys);
+    menai_pool_free(vs, values);
+    return result;
 }
 
 static inline MenaiValue *
@@ -1069,68 +999,60 @@ slow_set_to_fast(MenaiVMState *vs, PyObject *src, ConversionContext *ctx)
         return NULL;
     }
 
-    Py_ssize_t n = PyTuple_GET_SIZE(elems);
-    MenaiSet *s = alloc_menai_set(vs, n);
-    if (!s) {
-        Py_DECREF(elems);
+    size_t n = 0;
+    MenaiValue **items = slow_sequence_to_fast_array(vs, elems, ctx, &n);
+    Py_DECREF(elems);
+    if (n > 0 && items == NULL) {
+        return NULL;
+    }
+
+    MenaiValue *result = menai_vm_value_set_new(vs, (const MenaiValue *const *)items, n);
+    if (result == NULL && menai_vm_error_code(vs) == MENAI_ERR_UNHASHABLE_KEY) {
+        PyErr_SetString(PyExc_TypeError, "unhashable set element");
+    }
+
+    slow_array_release(vs, items, n);
+    return result;
+}
+
+/*
+ * slow_names_array — UTF-8 pointers for a tuple of Python strings, for the type
+ * constructors, which copy the names they are given.
+ *
+ * Returns NULL for an empty tuple and NULL with an exception set on failure.
+ * The pointers are borrowed from the Python strings, so the caller keeps the
+ * tuple alive until the constructor has run.
+ */
+static const char **
+slow_names_array(PyObject *names, size_t *out_n)
+{
+    Py_ssize_t n = PyTuple_GET_SIZE(names);
+    *out_n = (size_t)n;
+    if (n == 0) {
+        return NULL;
+    }
+
+    const char **array = (const char **)PyMem_Malloc((size_t)n * sizeof(const char *));
+    if (array == NULL) {
         PyErr_NoMemory();
         return NULL;
     }
 
-    MenaiSetElement **elements = s->elements;
     for (Py_ssize_t i = 0; i < n; i++) {
-        MenaiValue *fe = slow_value_to_menai_value(vs, PyTuple_GET_ITEM(elems, i), ctx);
-        if (!fe) {
-            for (Py_ssize_t j = 0; j < i; j++) {
-                menai_value_release(vs, (MenaiValue *)elements[j]);
-            }
-
-            menai_value_release(vs, (MenaiValue *)s);
-            Py_DECREF(elems);
+        array[i] = PyUnicode_AsUTF8(PyTuple_GET_ITEM(names, i));
+        if (array[i] == NULL) {
+            PyMem_Free(array);
             return NULL;
         }
-
-        hash_t h = menai_value_hash(fe);
-        if (h == -1) {
-            menai_value_release(vs, fe);
-            for (Py_ssize_t j = 0; j < i; j++) {
-                menai_value_release(vs, (MenaiValue *)elements[j]);
-            }
-
-            menai_value_release(vs, (MenaiValue *)s);
-            Py_DECREF(elems);
-            PyErr_SetString(PyExc_TypeError, "unhashable set element");
-            return NULL;
-        }
-
-        MenaiSetElement *se = alloc_menai_set_element(vs, fe, h);
-        if (!se) {
-            menai_value_release(vs, fe);
-            for (Py_ssize_t j = 0; j < i; j++) {
-                menai_value_release(vs, (MenaiValue *)elements[j]);
-            }
-
-            menai_value_release(vs, (MenaiValue *)s);
-            Py_DECREF(elems);
-            PyErr_NoMemory();
-            return NULL;
-        }
-
-        elements[i] = se;
     }
 
-    Py_DECREF(elems);
-    s->length = n;
-    if (menai_ht_init(vs, &s->ht, n) < 0) {
-        menai_value_release(vs, (MenaiValue *)s);
-        return NULL;
-    }
+    return array;
+}
 
-    for (ssize_t i = 0; i < n; i++) {
-        menai_ht_insert(&s->ht, elements[i]->value, elements[i]->hash, i);
-    }
-
-    return (MenaiValue *)s;
+static void
+slow_names_array_release(const char **names)
+{
+    PyMem_Free(names);
 }
 
 static inline MenaiValue *
@@ -1141,75 +1063,44 @@ slow_structtype_to_fast(MenaiVMState *vs, PyObject *src)
         return NULL;
     }
 
-    MenaiString *name_str = alloc_menai_string_from_pyunicode(vs, name);
-    Py_DECREF(name);
-    if (!name_str) {
-        return NULL;
-    }
+    const char *name_utf8 = PyUnicode_AsUTF8(name);
 
     PyObject *tag = PyObject_GetAttrString(src, "tag");
-    if (!tag) {
-        menai_value_release(vs, (MenaiValue *)name_str);
+    if (!tag || !name_utf8) {
+        Py_XDECREF(tag);
+        Py_DECREF(name);
         return NULL;
     }
 
     int tag_val = (int)PyLong_AsLong(tag);
     Py_DECREF(tag);
     if (PyErr_Occurred()) {
-        menai_value_release(vs, (MenaiValue *)name_str);
+        Py_DECREF(name);
         return NULL;
     }
 
     PyObject *fn = PyObject_GetAttrString(src, "field_names");
     if (!fn) {
-        menai_value_release(vs, (MenaiValue *)name_str);
+        Py_DECREF(name);
         return NULL;
     }
 
     PyObject *fn_tup = PySequence_Tuple(fn);
     Py_DECREF(fn);
     if (!fn_tup) {
-        menai_value_release(vs, (MenaiValue *)name_str);
+        Py_DECREF(name);
         return NULL;
     }
 
-    ssize_t nfields = PyTuple_GET_SIZE(fn_tup);
-    MenaiString **field_names_arr = NULL;
-    if (nfields > 0) {
-        field_names_arr = (MenaiString **)menai_pool_alloc(vs, (size_t)nfields * sizeof(MenaiString *));
-        if (!field_names_arr) {
-            menai_value_release(vs, (MenaiValue *)name_str);
-            Py_DECREF(fn_tup);
-            return NULL;
-        }
-
-        memset(field_names_arr, 0, (size_t)nfields * sizeof(MenaiString *));
-        for (ssize_t i = 0; i < nfields; i++) {
-            PyObject *fname = PyTuple_GET_ITEM(fn_tup, i);
-            MenaiString *fname_str = alloc_menai_string_from_pyunicode(vs, fname);
-            if (!fname_str) {
-                for (ssize_t j = 0; j < i; j++) {
-                    menai_value_release(vs, (MenaiValue *)field_names_arr[j]);
-                }
-
-                menai_pool_free(vs, field_names_arr);
-                menai_value_release(vs, (MenaiValue *)name_str);
-                Py_DECREF(fn_tup);
-                return NULL;
-            }
-            field_names_arr[i] = fname_str;
-        }
-    }
-
-    MenaiStructType *result = alloc_menai_structtype(vs, name_str, tag_val, field_names_arr, nfields);
-    menai_value_release(vs, (MenaiValue *)name_str);
-    for (ssize_t i = 0; i < nfields; i++) {
-        menai_value_release(vs, (MenaiValue *)field_names_arr[i]);
-    }
-
-    menai_pool_free(vs, field_names_arr);
+    size_t nfields = 0;
+    const char **field_names_arr = slow_names_array(fn_tup, &nfields);
+    MenaiValue *result = field_names_arr != NULL || nfields == 0
+        ? menai_vm_value_structtype_new(vs, name_utf8, tag_val, field_names_arr, nfields)
+        : NULL;
+    slow_names_array_release(field_names_arr);
     Py_DECREF(fn_tup);
-    return (MenaiValue *)result;
+    Py_DECREF(name);
+    return result;
 }
 
 static inline MenaiValue *
@@ -1232,52 +1123,19 @@ slow_struct_to_fast(MenaiVMState *vs, PyObject *src, ConversionContext *ctx)
         return NULL;
     }
 
-    Py_ssize_t n = PyTuple_GET_SIZE(fields);
-    MenaiValue **fast_arr = n > 0 ? (MenaiValue **)menai_pool_alloc(vs, (size_t)n * sizeof(MenaiValue *)) : NULL;
-    if (n > 0 && !fast_arr) {
+    size_t n = 0;
+    MenaiValue **fast_arr = slow_sequence_to_fast_array(vs, fields, ctx, &n);
+    Py_DECREF(fields);
+    if (n > 0 && fast_arr == NULL) {
         menai_value_release(vs, (MenaiValue *)fast_st);
-        Py_DECREF(fields);
-        PyErr_NoMemory();
         return NULL;
     }
 
-    for (Py_ssize_t i = 0; i < n; i++) {
-        MenaiValue *ff = slow_value_to_menai_value(vs, PyTuple_GET_ITEM(fields, i), ctx);
-        if (!ff) {
-            for (Py_ssize_t j = 0; j < i; j++) {
-                menai_value_release(vs, fast_arr[j]);
-            }
-
-            menai_pool_free(vs, fast_arr);
-            menai_value_release(vs, (MenaiValue *)fast_st);
-            Py_DECREF(fields);
-            return NULL;
-        }
-
-        fast_arr[i] = ff;
-    }
-
-    Py_DECREF(fields);
-    /*
-     * fast_arr holds a new reference per field, so the instance is filled from
-     * it and that reference is kept; fast_st is only borrowed by the
-     * constructor, which retains its own, so ours is released.
-     */
-    MenaiStruct *r = alloc_menai_struct(vs, fast_st, n);
-    if (r) {
-        for (Py_ssize_t i = 0; i < n; i++) {
-            r->items[i] = fast_arr[i];
-        }
-
-    } else {
-        for (Py_ssize_t i = 0; i < n; i++) {
-            menai_value_release(vs, fast_arr[i]);
-        }
-    }
-
-    menai_pool_free(vs, fast_arr);
+    MenaiValue *result = menai_vm_value_struct_new(vs, (MenaiValue *)fast_st,
+                                                    (const MenaiValue *const *)fast_arr, n);
+    slow_array_release(vs, fast_arr, n);
     menai_value_release(vs, (MenaiValue *)fast_st);
-    return (MenaiValue *)r;
+    return result;
 }
 
 static inline MenaiValue *
@@ -1288,68 +1146,37 @@ slow_enumtype_to_fast(MenaiVMState *vs, PyObject *src)
         return NULL;
     }
 
-    MenaiString *name_str = alloc_menai_string_from_pyunicode(vs, name);
-    Py_DECREF(name);
-    if (!name_str) {
-        return NULL;
-    }
+    const char *name_utf8 = PyUnicode_AsUTF8(name);
 
     PyObject *tag = PyObject_GetAttrString(src, "tag");
-    if (!tag) {
-        menai_value_release(vs, (MenaiValue *)name_str);
+    if (!tag || !name_utf8) {
+        Py_XDECREF(tag);
+        Py_DECREF(name);
         return NULL;
     }
 
     long tag_val = PyLong_AsLong(tag);
     Py_DECREF(tag);
     if (tag_val == -1 && PyErr_Occurred()) {
-        menai_value_release(vs, (MenaiValue *)name_str);
+        Py_DECREF(name);
         return NULL;
     }
 
     PyObject *vn_tup = PyObject_GetAttrString(src, "variant_names");
     if (!vn_tup) {
-        menai_value_release(vs, (MenaiValue *)name_str);
+        Py_DECREF(name);
         return NULL;
     }
 
-    Py_ssize_t nvariants = PyTuple_GET_SIZE(vn_tup);
-    MenaiString **variant_names_arr = NULL;
-    if (nvariants > 0) {
-        variant_names_arr = (MenaiString **)menai_pool_alloc(vs, (size_t)nvariants * sizeof(MenaiString *));
-        if (!variant_names_arr) {
-            menai_value_release(vs, (MenaiValue *)name_str);
-            Py_DECREF(vn_tup);
-            return NULL;
-        }
-
-        memset(variant_names_arr, 0, (size_t)nvariants * sizeof(MenaiString *));
-        for (ssize_t i = 0; i < nvariants; i++) {
-            PyObject *vname = PyTuple_GET_ITEM(vn_tup, i);
-            MenaiString *vname_str = alloc_menai_string_from_pyunicode(vs, vname);
-            if (!vname_str) {
-                for (ssize_t j = 0; j < i; j++) {
-                    menai_value_release(vs, (MenaiValue *)variant_names_arr[j]);
-                }
-
-                menai_pool_free(vs, variant_names_arr);
-                menai_value_release(vs, (MenaiValue *)name_str);
-                Py_DECREF(vn_tup);
-                return NULL;
-            }
-            variant_names_arr[i] = vname_str;
-        }
-    }
-
-    MenaiEnumType *result = alloc_menai_enumtype(vs, name_str, (int)tag_val, variant_names_arr, nvariants);
-    menai_value_release(vs, (MenaiValue *)name_str);
-    for (ssize_t i = 0; i < nvariants; i++) {
-        menai_value_release(vs, (MenaiValue *)variant_names_arr[i]);
-    }
-
-    menai_pool_free(vs, variant_names_arr);
+    size_t nvariants = 0;
+    const char **variant_names_arr = slow_names_array(vn_tup, &nvariants);
+    MenaiValue *result = variant_names_arr != NULL || nvariants == 0
+        ? menai_vm_value_enumtype_new(vs, name_utf8, (int)tag_val, variant_names_arr, nvariants)
+        : NULL;
+    slow_names_array_release(variant_names_arr);
     Py_DECREF(vn_tup);
-    return (MenaiValue *)result;
+    Py_DECREF(name);
+    return result;
 }
 
 static inline MenaiValue *
@@ -1360,32 +1187,46 @@ slow_enum_to_fast(MenaiVMState *vs, PyObject *src, ConversionContext *ctx)
         return NULL;
     }
 
-    MenaiEnumType *fast_et = (MenaiEnumType *)slow_value_to_menai_value(vs, et, ctx);
-    Py_DECREF(et);
+    MenaiValue *fast_et = slow_value_to_menai_value(vs, et, ctx);
     if (!fast_et) {
+        Py_DECREF(et);
         return NULL;
     }
 
     PyObject *vi = PyObject_GetAttrString(src, "variant_index");
-    if (!vi) {
-        menai_value_release(vs, (MenaiValue *)fast_et);
+    PyObject *names = vi != NULL ? PyObject_GetAttrString(et, "variant_names") : NULL;
+    Py_DECREF(et);
+    if (vi == NULL || names == NULL) {
+        Py_XDECREF(vi);
+        Py_XDECREF(names);
+        menai_value_release(vs, fast_et);
         return NULL;
     }
 
     long variant_index = PyLong_AsLong(vi);
     Py_DECREF(vi);
-    if (variant_index == -1 && PyErr_Occurred()) {
-        menai_value_release(vs, (MenaiValue *)fast_et);
+    if ((variant_index == -1 && PyErr_Occurred())
+        || variant_index < 0 || variant_index >= PyTuple_GET_SIZE(names)) {
+        if (!PyErr_Occurred()) {
+            PyErr_SetString(PyExc_ValueError, "enum variant index out of range");
+        }
+
+        Py_DECREF(names);
+        menai_value_release(vs, fast_et);
         return NULL;
     }
 
     /*
-     * alloc_menai_enum retains fast_et internally, so we release our
-     * reference afterward.
+     * The interface names a variant rather than indexing it, so the name is
+     * read from the enum type's own list of variant names.
      */
-    MenaiEnum *r = alloc_menai_enum(vs, fast_et, (int)variant_index);
-    menai_value_release(vs, (MenaiValue *)fast_et);
-    return (MenaiValue *)r;
+    const char *variant = PyUnicode_AsUTF8(PyTuple_GET_ITEM(names, variant_index));
+    MenaiValue *result = variant != NULL
+        ? menai_vm_value_enum_new(vs, fast_et, variant, strlen(variant))
+        : NULL;
+    Py_DECREF(names);
+    menai_value_release(vs, fast_et);
+    return result;
 }
 
 static inline MenaiValue *
@@ -1420,31 +1261,25 @@ slow_function_to_fast(MenaiVMState *vs, PyObject *src, ConversionContext *ctx)
         }
     }
 
-    MenaiFunction *f = alloc_menai_function(vs, co);
-    menai_code_object_release(vs, co);
-    if (!f) {
-        return NULL;
-    }
-
     PyObject *cap = PyObject_GetAttrString(src, "captured_values");
     if (!cap) {
-        menai_value_release(vs, (MenaiValue *)f);
+        menai_code_object_release(vs, co);
         return NULL;
     }
 
-    for (Py_ssize_t ci = 0; ci < f->bytecode->ncap; ci++) {
-        MenaiValue *fast_cv = slow_value_to_menai_value(vs, PyList_GET_ITEM(cap, ci), ctx);
-        if (!fast_cv) {
-            menai_value_release(vs, (MenaiValue *)f);
-            Py_DECREF(cap);
-            return NULL;
-        }
-
-        f->captures[ci] = fast_cv;
+    size_t ncap = 0;
+    MenaiValue **captures = slow_sequence_to_fast_array(vs, cap, ctx, &ncap);
+    Py_DECREF(cap);
+    if (ncap > 0 && captures == NULL) {
+        menai_code_object_release(vs, co);
+        return NULL;
     }
 
-    Py_DECREF(cap);
-    return (MenaiValue *)f;
+    MenaiValue *result = menai_vm_value_function_new(vs, co,
+                                                      (const MenaiValue *const *)captures, ncap);
+    slow_array_release(vs, captures, ncap);
+    menai_code_object_release(vs, co);
+    return result;
 }
 
 static MenaiValue *

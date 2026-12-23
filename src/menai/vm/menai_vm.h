@@ -333,6 +333,17 @@ MenaiValue *menai_vm_value_function_new(MenaiVMState *vs, MenaiCodeObject *code,
                                         const MenaiValue *const *captures, size_t count);
 
 /*
+ * menai_vm_value_integer_from_text — an integer from its digits, for the
+ * magnitudes the int64 of menai_vm_value_integer_new does not reach.
+ *
+ * `digits` is in `base` (2, 8, 10 or 16), optionally signed, and is copied; the
+ * result is a fixnum when the value fits one and a bignum otherwise.  A text
+ * that is not an integer in that base is MENAI_ERR_VALUE.
+ */
+MenaiValue *menai_vm_value_integer_from_text(MenaiVMState *vs, const char *digits,
+                                             size_t length, int base);
+
+/*
  * The parts of a composite value: what a binding marshalling one needs beyond
  * the kind, the length and the elements — a struct's type, an enum's type and
  * variant, a type's identity and member names, a function's code object and

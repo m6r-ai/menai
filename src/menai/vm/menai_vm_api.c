@@ -810,6 +810,40 @@ menai_vm_value_function_new(MenaiVMState *vs, MenaiCodeObject *code,
     return (MenaiValue *)function;
 }
 
+MenaiValue *
+menai_vm_value_integer_from_text(MenaiVMState *vs, const char *digits, size_t length, int base)
+{
+    char *text = (char *)menai_vm_mem_alloc(vs, length + 1);
+    if (text == NULL) {
+        vs->error.code = MENAI_ERR_NOMEM;
+        return NULL;
+    }
+
+    memcpy(text, digits, length);
+    text[length] = '\0';
+
+    MenaiBigInt big;
+    menai_bigint_init(&big);
+    int status = menai_bigint_from_string(vs, text, base, &big);
+    menai_vm_mem_free(vs, text);
+    if (status != 0) {
+        vs->error.code = MENAI_ERR_VALUE;
+        return NULL;
+    }
+
+    /*
+     * alloc_menai_integer_from_bigint takes the digits and narrows the value to
+     * a fixnum when it fits one, which is the same narrowing the artefact
+     * reader applies.
+     */
+    MenaiValue *value = alloc_menai_integer_from_bigint(vs, big);
+    if (value == NULL) {
+        vs->error.code = MENAI_ERR_NOMEM;
+    }
+
+    return value;
+}
+
 void
 menai_vm_trace_data(MenaiVMState *vs, const uint64_t **instr_counts, size_t *n_instr,
                     const uint64_t **call_counts, size_t *n_code)
