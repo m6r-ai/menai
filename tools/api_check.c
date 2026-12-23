@@ -208,10 +208,180 @@ main(int argc, char *argv[])
            "the error code for an exhausted budget is MENAI_ERR_BUDGET_EXCEEDED");
     release(vs, result);
 
+    /*
+     * The constructors: the host builds each kind of value and reads it back.
+     * A container only counts as built if Menai itself sees the same thing, so
+     * the dict and the list are handed to exported functions that read them.
+     */
+    MenaiValue *symbol = menai_vm_value_symbol_new(vs, "ok", 2);
+    expect(symbol != NULL && menai_vm_value_kind(symbol) == MENAI_KIND_SYMBOL,
+           "a host builds a symbol");
+    expect(describes_as(vs, symbol, "ok"), "a symbol describes as its name");
+    release(vs, symbol);
+
+    MenaiValue *one = menai_vm_value_integer_new(vs, 1);
+    MenaiValue *two = menai_vm_value_integer_new(vs, 2);
+    const MenaiValue *three_items[3] = {one, two, one};
+    MenaiValue *list = menai_vm_value_list_new(vs, three_items, 3);
+    expect(list != NULL && menai_vm_value_kind(list) == MENAI_KIND_LIST,
+           "a host builds a list");
+    expect(menai_vm_value_length(list) == 3, "a list the host builds has its element count");
+    expect(describes_as(vs, menai_vm_value_element(list, 1), "2"),
+           "a list's elements are the values the host gave");
+
+    MenaiValue *count_items = menai_vm_value_map_get(vs, exports, "count-items", 11);
+    const MenaiValue *list_arg[1] = {list};
+    result = menai_vm_call(vs, count_items, list_arg, 1);
+    expect(describes_as(vs, result, "3"), "Menai reads a list the host built");
+    release(vs, result);
+    release(vs, list);
+
+    MenaiValue *vector = menai_vm_value_vector_new(vs, three_items, 3);
+    expect(vector != NULL && menai_vm_value_kind(vector) == MENAI_KIND_VECTOR,
+           "a host builds a vector");
+    expect(menai_vm_value_length(vector) == 3, "a vector the host builds has its element count");
+    expect(describes_as(vs, menai_vm_value_element(vector, 2), "1"),
+           "a vector's elements are the values the host gave");
+    release(vs, vector);
+
+    MenaiValue *key_n = menai_vm_value_string_new(vs, "n", 1);
+    MenaiValue *forty_two = menai_vm_value_integer_new(vs, 42);
+    MenaiValue *seven = menai_vm_value_integer_new(vs, 7);
+    const MenaiValue *dict_keys[2] = {key_n, key_n};
+    const MenaiValue *dict_values[2] = {forty_two, seven};
+    MenaiValue *dict = menai_vm_value_dict_new(vs, dict_keys, dict_values, 2);
+    expect(dict != NULL && menai_vm_value_length(dict) == 1,
+           "a repeated dict key keeps one position");
+    expect(describes_as(vs, menai_vm_value_map_get(vs, dict, "n", 1), "7"),
+           "a repeated dict key takes the last value");
+
+    MenaiValue *read_key = menai_vm_value_map_get(vs, exports, "read-key", 8);
+    const MenaiValue *read_args[2] = {dict, key_n};
+    result = menai_vm_call(vs, read_key, read_args, 2);
+    expect(describes_as(vs, result, "7"), "Menai reads a dict the host built");
+    release(vs, result);
+    release(vs, dict);
+
+    MenaiValue *set = menai_vm_value_set_new(vs, three_items, 3);
+    expect(set != NULL && menai_vm_value_length(set) == 2,
+           "a set the host builds holds one of each member");
+    release(vs, set);
+
+    MenaiValue *unhashable = menai_vm_value_list_new(vs, three_items, 1);
+    const MenaiValue *bad_keys[1] = {unhashable};
+    const MenaiValue *bad_values[1] = {one};
+    dict = menai_vm_value_dict_new(vs, bad_keys, bad_values, 1);
+    expect(dict == NULL, "a dict with an unhashable key returns NULL");
+    expect(menai_vm_error_code(vs) == MENAI_ERR_UNHASHABLE_KEY,
+           "the error code for an unhashable key is MENAI_ERR_UNHASHABLE_KEY");
+    release(vs, unhashable);
+
+    const char *const field_names[2] = {"x", "y"};
+    MenaiValue *point = menai_vm_value_structtype_new(vs, "point", 9001, field_names, 2);
+    expect(point != NULL && menai_vm_value_kind(point) == MENAI_KIND_STRUCTTYPE,
+           "a host builds a struct type");
+    expect(menai_vm_value_length(point) == 2, "a struct type knows its field count");
+
+    MenaiValue *instance = menai_vm_value_struct_new(vs, point, three_items, 2);
+    expect(instance != NULL && menai_vm_value_kind(instance) == MENAI_KIND_STRUCT,
+           "a host builds a struct from its type");
+    expect(describes_as(vs, menai_vm_value_element(instance, 1), "2"),
+           "a struct's fields are the values the host gave");
+    release(vs, instance);
+
+    instance = menai_vm_value_struct_new(vs, point, three_items, 1);
+    expect(instance == NULL, "a struct with the wrong field count returns NULL");
+    expect(menai_vm_error_code(vs) == MENAI_ERR_STRUCT_ARITY_MISMATCH,
+           "the error code for the wrong field count is MENAI_ERR_STRUCT_ARITY_MISMATCH");
+    release(vs, point);
+
+    const char *const variant_names[2] = {"idle", "running"};
+    MenaiValue *state = menai_vm_value_enumtype_new(vs, "state", 9002, variant_names, 2);
+    expect(state != NULL && menai_vm_value_kind(state) == MENAI_KIND_ENUMTYPE,
+           "a host builds an enum type");
+
+    MenaiValue *running = menai_vm_value_enum_new(vs, state, "running", 7);
+    expect(running != NULL && menai_vm_value_kind(running) == MENAI_KIND_ENUM,
+           "a host builds an enum instance at a named variant");
+    release(vs, running);
+
+    running = menai_vm_value_enum_new(vs, state, "absent", 6);
+    expect(running == NULL, "an enum variant the type does not have returns NULL");
+    expect(menai_vm_error_code(vs) == MENAI_ERR_ENUM_VARIANT_NOT_FOUND,
+           "the error code for a missing variant is MENAI_ERR_ENUM_VARIANT_NOT_FOUND");
+    release(vs, state);
+
+    /*
+     * A closure over the module's own root: the artefact decodes to a code
+     * object, and calling the closure runs the module again and returns the
+     * same exports dict.  It also stands in for the ordinals the decoder
+     * assigns, which the trace check below reads back.
+     */
+    MenaiCodeObject *again = NULL;
+    uint8_t *artefact = read_file(argv[1], &length);
+    expect(artefact != NULL, "the artefact can be read a second time");
+    if (artefact != NULL) {
+        error.message[0] = '\0';
+        expect(menai_artifact_decode(vs, artefact, length, &again, &error) == 0,
+               "the artefact decodes a second time");
+        free(artefact);
+    }
+
+    MenaiValue *module = menai_vm_value_function_new(vs, again, NULL, 0);
+    expect(module != NULL && menai_vm_value_kind(module) == MENAI_KIND_FUNCTION,
+           "a host builds a closure from a decoded code object");
+    result = menai_vm_call(vs, module, NULL, 0);
+    expect(result != NULL && menai_vm_value_kind(result) == MENAI_KIND_DICT,
+           "calling that closure runs the module again");
+    release(vs, result);
+    release(vs, module);
+
+    module = menai_vm_value_function_new(vs, again, one_arg, 1);
+    expect(module == NULL, "a closure with the wrong capture count returns NULL");
+    expect(menai_vm_error_code(vs) == MENAI_ERR_VALUE,
+           "the error code for the wrong capture count is MENAI_ERR_VALUE");
+    release(vs, module);
+
+    /*
+     * The trace: enabling profiling, running the module and reading the counts
+     * must account for the instructions that ran, at the ordinals the walk
+     * order gives them.
+     */
+    menai_vm_profiling_enable(vs);
+    menai_vm_clear_cancel(vs);
+    result = menai_vm_execute(vs, code);
+    release(vs, result);
+
+    const uint64_t *instr_counts = NULL;
+    const uint64_t *call_counts = NULL;
+    size_t n_instr = 0;
+    size_t n_code = 0;
+    menai_vm_trace_data(vs, &instr_counts, &n_instr, &call_counts, &n_code);
+    expect(instr_counts != NULL && n_instr > 0, "the trace has an entry per instruction");
+    expect(call_counts != NULL && n_code > 0, "the trace has an entry per code object");
+
+    uint64_t executed = 0;
+    for (size_t i = 0; i < n_instr; i++) {
+        executed += instr_counts[i];
+    }
+
+    expect(executed > 0, "the trace counts the instructions that ran");
+    expect(n_code > 0 && call_counts[0] == 1,
+           "the trace counts the module's own entry once, at ordinal 0");
+
     release(vs, raised_text);
     release(vs, twenty);
     release(vs, twentytwo);
+    release(vs, one);
+    release(vs, two);
+    release(vs, key_n);
+    release(vs, forty_two);
+    release(vs, seven);
     release(vs, exports);
+    if (again != NULL) {
+        menai_vm_code_release(vs, again);
+    }
+
     menai_vm_code_release(vs, code);
     menai_vm_state_free(vs);
 

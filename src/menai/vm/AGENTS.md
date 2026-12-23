@@ -493,8 +493,11 @@ Do not blur the two when adding a switch.
 An embedder includes `menai_vm.h` and links `libmenai` (built by `make libmenai`, with no
 CPython in it); everything else in this directory — the value layout, the opcode tables,
 the allocator — is private to the VM and may change without notice. `tools/menai_run.c` is
-the smallest host that includes only that header, so a need that cannot be expressed through
-it is a change to the embedding interface and not a detail of one tool.
+the smallest host that includes only that header, and `tools/api_check.c` (built by
+`make api-check`) is the conformance check that exercises the whole of it: decoding,
+validating, executing, calling an export, building every kind of value and reading the
+trace. A need that cannot be expressed through that header is a change to the embedding
+interface and not a detail of one tool.
 
 `menai_vm_api.c` is the facade: each function there is a thin adapter over an internal entry
 point, or the little a host needs that the core does not offer directly. The CPython bridge

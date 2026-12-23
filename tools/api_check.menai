@@ -3,8 +3,8 @@
 ;
 ; The check runs this module as a program, takes the exports dict the result
 ; is, and calls each function in it through menai_vm_call.  Each one gives the
-; host a different outcome: a value, a variadic call, a raised value, and a
-; call that outlives its instruction budget.
+; host a different outcome: a value, a variadic call, a container the host
+; built read back, a raised value, and a call that outlives its budget.
 
 (let ((add
        (lambda (a b)
@@ -14,6 +14,14 @@
        (lambda (. items)
          (list-length items)))
 
+      (read-key
+       (lambda (record key)
+         (dict-get record key)))
+
+      (count-items
+       (lambda (items)
+         (list-length items)))
+
       (boom
        (lambda (message)
          (error (dict "kind" "check-error" "message" message))))
@@ -21,4 +29,4 @@
       (spin
        (lambda (n)
          (spin (integer+ n 1)))))
-  (export add count boom spin))
+  (export add count read-key count-items boom spin))
