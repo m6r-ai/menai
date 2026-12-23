@@ -308,6 +308,29 @@ menai-run: $(MENAI_RUN)
 $(MENAI_RUN): tools/menai_run.c $(LIBMENAI)
 	$(CC) -std=c11 -O2 -I src/menai/vm -o $(MENAI_RUN) tools/menai_run.c $(LIBMENAI)
 
+#
+# api-check — the public interface exercised the way an embedder exercises it.
+# tools/api_check.c includes only menai_vm.h and links only libmenai, so
+# decoding an artefact, validating it, executing it, taking an export out of
+# the result and calling it with arguments are all reachable through what that
+# header declares.  The module it calls is tools/api_check.menai, compiled and
+# written by the corpus walker like any other program.
+#
+API_CHECK := build/api_check
+API_CHECK_ARTEFACT := build/api-artifacts/api_check.menai.mnar
+
+.PHONY: api-check
+
+api-check: $(API_CHECK) $(API_CHECK_ARTEFACT)
+	$(API_CHECK) $(API_CHECK_ARTEFACT)
+
+$(API_CHECK): tools/api_check.c $(LIBMENAI)
+	$(CC) -std=c11 -O2 -I src/menai/vm -o $(API_CHECK) tools/api_check.c $(LIBMENAI)
+
+$(API_CHECK_ARTEFACT): tools/api_check.menai $(GEN_OPCODE_HEADER)
+	@rm -rf build/api-artifacts
+	$(PYTHON) -m tools.corpus_walk --artefacts build/api-artifacts tools/api_check.menai > /dev/null
+
 # The freestanding build of the core — ADR-0091 D6's "no libc dependency beyond
 # the freestanding subset".  The core is compiled with -ffreestanding and the
 # archive is then checked for the symbols outside that subset: allocation,
