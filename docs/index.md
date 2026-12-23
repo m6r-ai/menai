@@ -53,3 +53,4 @@ and its result, like this:
 7. [Testing](testing.md) — `.test.menai` suites, node-lists, assertions
 8. [Examples](examples.md) — complete programs with explanation
 9. [Compiled artefact format](artefact_format.md) — the encoding a compiled program crosses a host boundary in (normative)
+10. [The compiler's entry point](compiler_interface.md) — how a host invokes the compiler and reads its diagnostics (normative)
