@@ -97,9 +97,18 @@ extensions = [
         # configuration they built and clear the objects when it changes.
         #
         depends=[f"{_MENAI_VM_SRC}/menai_vm_opcodes.h"],
+        #
+        # -falign-functions=64: the dispatch loop is one enormous function, and
+        # how the image lays it out against the cache lines moves its wall
+        # clock by several percent — measured at up to 8% median across the
+        # benchmark corpus, with identical instruction counts, when an unrelated
+        # change elsewhere in the library moved it.  Starting every function on
+        # a cache line recovers part of that and costs a little padding.  There
+        # is no equivalent on MSVC, which is left alone.
+        #
         extra_compile_args=(
             ["/O2", "/std:c11", "/WX"] if sys.platform == "win32"
-            else [_posix_optimisation_level(), "-std=c11", "-Werror"]
+            else [_posix_optimisation_level(), "-std=c11", "-Werror", "-falign-functions=64"]
         ),
         define_macros=(
             [("MENAI_CHECKED", "1")] if os.environ.get("MENAI_CHECKED") else []

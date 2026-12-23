@@ -297,7 +297,7 @@ $(LIBMENAI): $(ARTIFACT_CORE_SOURCES) $(GEN_OPCODE_HEADER)
 	@rm -rf build/libmenai
 	@mkdir -p build/libmenai
 	@for src in $(ARTIFACT_CORE_SOURCES); do \
-		$(CC) -std=c11 -O2 -DNDEBUG -I src/menai/vm -c $$src -o build/libmenai/`basename $$src .c`.o || exit 1; \
+		$(CC) -std=c11 -O2 -DNDEBUG -falign-functions=64 -I src/menai/vm -c $$src -o build/libmenai/`basename $$src .c`.o || exit 1; \
 	done
 	$(AR) rcs $(LIBMENAI) build/libmenai/*.o
 
