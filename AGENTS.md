@@ -88,6 +88,11 @@ If you need to use an API read the source code to understand it first.
   explain a failure, and it silently discards output you will need.  Run the command with no filtering and read the
   full output.  If output is genuinely too long to read, read it in full anyway, or ask the user how to narrow the
   command — do not filter it yourself.
+- A build or a test run prints far more than a terminal buffer holds: `make build` emits a compiler command line
+  per source file, and the standard library suite emits a line per leaf.  Redirect the run to a file and read that
+  file, rather than letting the terminal fill with lines that then take turns to scroll past:
+  `make build > /tmp/build.log 2>&1; tail -5 /tmp/build.log`.  The rule above is about not hiding a failure from
+  *yourself*; redirecting is how you get to read all of it.
 - The standard library module tests (`tests/src/menai/stdlib/`) are slow: each parametrised
   case compiles and runs a full Menai suite.  Use `make test-fast` to run everything except
   them when iterating.  `make test` runs the full suite, and CI runs the full suite, so the
