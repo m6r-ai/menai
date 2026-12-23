@@ -160,3 +160,88 @@ jobs:
       #
       - name: Run tests
         run: python -m pytest tests/ -x -q
+
+  artefact-conformance:
+    name: Artefact conformance & freestanding build
+    runs-on: ubuntu-latest
+    env:
+      # The tools import `menai` from the source tree; `make build` builds the
+      # extension in place, but nothing installs the package.
+      PYTHONPATH: src
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Install build dependencies
+        run: python -m pip install "setuptools>=77.0.0"
+
+      #
+      # One platform is enough.  The conformance check is a property of the
+      # codec and of the compiler's output, and the fuzzer a property of the
+      # decoder's handling of its input; neither reads the ABI.  The
+      # freestanding check asserts a list of symbol names, so what a second
+      # compiler would add is the one thing it is there to catch rather than a
+      # reason to run the check on every target: a target that emits a symbol
+      # the others do not is a change to revisit, not a routine failure.
+      #
+      - name: Build C extension
+        run: make build
+
+      - name: Artefacts decode, validate and re-encode byte-identically
+        run: make artifact-check
+
+      - name: Fuzz the artefact decoder
+        run: make artifact-fuzz
+
+      - name: Build libmenai
+        run: make libmenai
+
+      - name: Check the freestanding build names no forbidden libc symbol
+        run: make libmenai-freestanding
+
+      #
+      # The host that includes only menai_vm.h and links only libmenai: an
+      # artefact compiled here is decoded, validated and executed with no
+      # CPython involved.
+      #
+      - name: Run a compiled artefact through the standalone host
+        run: |
+          make menai-run
+          python - <<'PY'
+          from pathlib import Path
+
+          from menai import Menai
+          from menai.bytecode.menai_artifact import encode
+
+          Path("/tmp/answer.mnar").write_bytes(encode(Menai().compile("(integer+ 20 22)")))
+          PY
+          test "$(build/menai-run /tmp/answer.mnar)" = "42"
+
+  checked-configuration:
+    name: Checked configuration (MENAI_CHECKED)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Install build dependencies
+        run: python -m pip install "setuptools>=77.0.0" pytest pytest-cov
+
+      #
+      # A host that accepts bytecode it did not compile ships this
+      # configuration (ADR-0091 D4): its operand checks raise instead of
+      # reinterpreting, which is what makes an artefact from elsewhere safe to
+      # run at all.  The whole suite, standard library included, must pass
+      # under it — the decoders are where a wrong operand declaration shows up
+      # first.  `make test-checked` restores the release build afterwards.
+      #
+      - name: Run the full suite against the checked build
+        run: make test-checked
