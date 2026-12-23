@@ -281,6 +281,58 @@ MenaiValue *menai_vm_value_string_new(MenaiVMState *vs, const char *utf8, size_t
 MenaiValue *menai_vm_value_bytes_new(MenaiVMState *vs, const uint8_t *data, size_t length);
 
 /*
+ * Container constructors.  Each returns a new value the caller releases with
+ * menai_vm_value_release, or NULL on failure; each borrows the values it is
+ * given and retains what it keeps.
+ *
+ * A dict keeps the language's rules for its keys: a key that repeats keeps its
+ * first position and takes the last value, and a key that cannot be hashed is
+ * MENAI_ERR_UNHASHABLE_KEY.  A set drops a member it already holds.  A struct
+ * takes its field count from the type: `type` must be a MENAI_KIND_STRUCTTYPE
+ * value with exactly `count` fields (MENAI_ERR_STRUCT_ARITY_MISMATCH when it
+ * has a different number, MENAI_ERR_TYPE_MISMATCH when it is not a struct type).
+ */
+MenaiValue *menai_vm_value_symbol_new(MenaiVMState *vs, const char *utf8, size_t length);
+MenaiValue *menai_vm_value_list_new(MenaiVMState *vs, const MenaiValue *const *items, size_t count);
+MenaiValue *menai_vm_value_vector_new(MenaiVMState *vs, const MenaiValue *const *items, size_t count);
+MenaiValue *menai_vm_value_dict_new(MenaiVMState *vs, const MenaiValue *const *keys,
+                                    const MenaiValue *const *values, size_t count);
+MenaiValue *menai_vm_value_set_new(MenaiVMState *vs, const MenaiValue *const *items, size_t count);
+MenaiValue *menai_vm_value_struct_new(MenaiVMState *vs, MenaiValue *type,
+                                      const MenaiValue *const *items, size_t count);
+
+/*
+ * Type constructors.  `tag` is the type's nominal identity — two struct types,
+ * or two enum types, with the same tag are the same type, which is what
+ * struct-is-instance? and enum-is-instance? compare.  The compiler assigns a
+ * tag to each type a program declares and the artefact carries it, so a host
+ * building a type beside a loaded program's types must keep its tags clear of
+ * theirs.  Names are NUL-terminated UTF-8 and are copied.
+ */
+MenaiValue *menai_vm_value_structtype_new(MenaiVMState *vs, const char *name, int tag,
+                                          const char *const *field_names, size_t count);
+MenaiValue *menai_vm_value_enumtype_new(MenaiVMState *vs, const char *name, int tag,
+                                        const char *const *variant_names, size_t count);
+
+/*
+ * menai_vm_value_enum_new — an instance of `type` at the named variant.  A
+ * variant the enum type does not have is MENAI_ERR_ENUM_VARIANT_NOT_FOUND.
+ */
+MenaiValue *menai_vm_value_enum_new(MenaiVMState *vs, MenaiValue *type,
+                                    const char *variant, size_t length);
+
+/*
+ * menai_vm_value_function_new — a closure over `code` with `count` captures.
+ *
+ * `count` must be the code object's capture count, which the artefact carries
+ * (MENAI_ERR_VALUE otherwise).  The ordinals the tracer indexes by are
+ * assigned by whoever produced the code object — the bridge's conversion or
+ * the artefact decoder — so a code object from either traces correctly.
+ */
+MenaiValue *menai_vm_value_function_new(MenaiVMState *vs, MenaiCodeObject *code,
+                                        const MenaiValue *const *captures, size_t count);
+
+/*
  * menai_vm_describe — render a value as text, for a host's diagnostics.
  *
  * Returns a malloc'd NUL-terminated string that the caller frees with
@@ -304,6 +356,19 @@ void menai_vm_clear_cancel(MenaiVMState *vs);
  */
 void menai_vm_profiling_enable(MenaiVMState *vs);
 void menai_vm_profiling_counts(MenaiVMState *vs, uint64_t *counts, uint64_t *total);
+
+/*
+ * menai_vm_trace_data — the per-instruction and per-code-object counts of the
+ * last run, when profiling is enabled.
+ *
+ * Each array has one entry per instruction, or per code object, of the code
+ * tree that ran, in the walk order of ADR-0028; both are owned by the state
+ * and stay valid until the next run.  Either may be NULL with a count of zero
+ * when profiling has not been enabled.  A host profiles by enabling, running,
+ * and reading: the counts are a function of the program alone.
+ */
+void menai_vm_trace_data(MenaiVMState *vs, const uint64_t **instr_counts, size_t *n_instr,
+                         const uint64_t **call_counts, size_t *n_code);
 
 #ifdef __cplusplus
 }

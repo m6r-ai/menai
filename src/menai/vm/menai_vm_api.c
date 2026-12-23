@@ -444,6 +444,371 @@ menai_vm_value_bytes_new(MenaiVMState *vs, const uint8_t *data, size_t length)
     return (MenaiValue *)alloc_menai_bytes_from_raw(vs, data, (ssize_t)length);
 }
 
+MenaiValue *
+menai_vm_value_symbol_new(MenaiVMState *vs, const char *utf8, size_t length)
+{
+    MenaiString *name = alloc_menai_string_from_utf8(vs, utf8, (ssize_t)length);
+    if (name == NULL) {
+        vs->error.code = MENAI_ERR_NOMEM;
+        return NULL;
+    }
+
+    MenaiSymbol *symbol = alloc_menai_symbol(vs, name);
+    menai_value_release(vs, (MenaiValue *)name);
+    if (symbol == NULL) {
+        vs->error.code = MENAI_ERR_NOMEM;
+    }
+
+    return (MenaiValue *)symbol;
+}
+
+MenaiValue *
+menai_vm_value_list_new(MenaiVMState *vs, const MenaiValue *const *items, size_t count)
+{
+    MenaiList *list = menai_empty_list(vs);
+    menai_value_retain((MenaiValue *)list);
+
+    for (size_t i = count; i > 0; i--) {
+        MenaiList *cell = alloc_menai_list(vs);
+        if (cell == NULL) {
+            menai_value_release(vs, (MenaiValue *)list);
+            vs->error.code = MENAI_ERR_NOMEM;
+            return NULL;
+        }
+
+        MenaiValue *item = (MenaiValue *)items[i - 1];
+        menai_value_retain(item);
+        cell->head = item;
+        cell->tail = list;
+        cell->length = list->length + 1;
+        list = cell;
+    }
+
+    return (MenaiValue *)list;
+}
+
+MenaiValue *
+menai_vm_value_vector_new(MenaiVMState *vs, const MenaiValue *const *items, size_t count)
+{
+    MenaiVector *vector = alloc_menai_vector(vs, (ssize_t)count);
+    if (vector == NULL) {
+        vs->error.code = MENAI_ERR_NOMEM;
+        return NULL;
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        menai_value_retain((MenaiValue *)items[i]);
+        vector->inline_data[i] = (MenaiValue *)items[i];
+    }
+
+    return (MenaiValue *)vector;
+}
+
+MenaiValue *
+menai_vm_value_dict_new(MenaiVMState *vs, const MenaiValue *const *keys,
+                        const MenaiValue *const *values, size_t count)
+{
+    MenaiDict *dict = alloc_menai_dict(vs, (ssize_t)count);
+    if (dict == NULL) {
+        vs->error.code = MENAI_ERR_NOMEM;
+        return NULL;
+    }
+
+    if (menai_ht_init(vs, &dict->ht, (ssize_t)count) < 0) {
+        menai_value_free(vs, (MenaiValue *)dict);
+        vs->error.code = MENAI_ERR_NOMEM;
+        return NULL;
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        MenaiValue *key = (MenaiValue *)keys[i];
+        hash_t hash = menai_value_hash(key);
+        if (hash == -1) {
+            menai_value_release(vs, (MenaiValue *)dict);
+            vs->error.code = MENAI_ERR_UNHASHABLE_KEY;
+            return NULL;
+        }
+
+        ssize_t at = menai_ht_lookup(&dict->ht, key, hash);
+        if (at >= 0) {
+            /* A repeated key keeps its first position and takes the last value. */
+            MenaiValue *value = (MenaiValue *)values[i];
+            menai_value_retain(value);
+            menai_value_release(vs, dict->elements[at]->value);
+            dict->elements[at]->value = value;
+            continue;
+        }
+
+        MenaiDictElement *element = alloc_menai_dict_element(vs, key, (MenaiValue *)values[i], hash);
+        if (element == NULL) {
+            menai_value_release(vs, (MenaiValue *)dict);
+            vs->error.code = MENAI_ERR_NOMEM;
+            return NULL;
+        }
+
+        /* The element takes the reference it is given, so the dict owns one. */
+        menai_value_retain(key);
+        menai_value_retain((MenaiValue *)values[i]);
+        ssize_t slot = dict->length;
+        dict->elements[slot] = element;
+        dict->length = slot + 1;
+        menai_ht_insert(&dict->ht, element->key, element->hash, slot);
+    }
+
+    return (MenaiValue *)dict;
+}
+
+MenaiValue *
+menai_vm_value_set_new(MenaiVMState *vs, const MenaiValue *const *items, size_t count)
+{
+    MenaiSet *set = alloc_menai_set(vs, (ssize_t)count);
+    if (set == NULL) {
+        vs->error.code = MENAI_ERR_NOMEM;
+        return NULL;
+    }
+
+    if (menai_ht_init(vs, &set->ht, (ssize_t)count) < 0) {
+        menai_value_free(vs, (MenaiValue *)set);
+        vs->error.code = MENAI_ERR_NOMEM;
+        return NULL;
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        MenaiValue *item = (MenaiValue *)items[i];
+        hash_t hash = menai_value_hash(item);
+        if (hash == -1) {
+            menai_value_release(vs, (MenaiValue *)set);
+            vs->error.code = MENAI_ERR_UNHASHABLE_KEY;
+            return NULL;
+        }
+
+        if (menai_ht_lookup(&set->ht, item, hash) >= 0) {
+            continue;
+        }
+
+        MenaiSetElement *element = alloc_menai_set_element(vs, item, hash);
+        if (element == NULL) {
+            menai_value_release(vs, (MenaiValue *)set);
+            vs->error.code = MENAI_ERR_NOMEM;
+            return NULL;
+        }
+
+        /* The element takes the reference it is given, so the set owns one. */
+        menai_value_retain(item);
+        ssize_t slot = set->length;
+        set->elements[slot] = element;
+        set->length = slot + 1;
+        menai_ht_insert(&set->ht, element->value, element->hash, slot);
+    }
+
+    return (MenaiValue *)set;
+}
+
+MenaiValue *
+menai_vm_value_struct_new(MenaiVMState *vs, MenaiValue *type,
+                          const MenaiValue *const *items, size_t count)
+{
+    if (!IS_MENAI_STRUCTTYPE(type)) {
+        vs->error.code = MENAI_ERR_TYPE_MISMATCH;
+        return NULL;
+    }
+
+    MenaiStructType *struct_type = (MenaiStructType *)type;
+    if (count != (size_t)struct_type->nfields) {
+        vs->error.code = MENAI_ERR_STRUCT_ARITY_MISMATCH;
+        return NULL;
+    }
+
+    MenaiStruct *instance = alloc_menai_struct(vs, struct_type, (ssize_t)count);
+    if (instance == NULL) {
+        vs->error.code = MENAI_ERR_NOMEM;
+        return NULL;
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        menai_value_retain((MenaiValue *)items[i]);
+        instance->items[i] = (MenaiValue *)items[i];
+    }
+
+    return (MenaiValue *)instance;
+}
+
+/*
+ * alloc_name_array — the array of MenaiString the type allocators take.
+ *
+ * Returns 0 and stores a pool-allocated array of `count` strings, each with a
+ * reference the caller releases, or -1 after releasing what it made.
+ */
+static int
+alloc_name_array(MenaiVMState *vs, const char *const *names, size_t count, MenaiString ***out_strings)
+{
+    *out_strings = NULL;
+    if (count == 0) {
+        return 0;
+    }
+
+    MenaiString **strings = (MenaiString **)menai_pool_alloc(vs, count * sizeof(MenaiString *));
+    if (strings == NULL) {
+        return -1;
+    }
+
+    memset(strings, 0, count * sizeof(MenaiString *));
+    for (size_t i = 0; i < count; i++) {
+        strings[i] = alloc_menai_string_from_utf8(vs, names[i], (ssize_t)menai_strlen(names[i]));
+        if (strings[i] == NULL) {
+            for (size_t j = 0; j < i; j++) {
+                menai_value_release(vs, (MenaiValue *)strings[j]);
+            }
+
+            menai_pool_free(vs, strings);
+            return -1;
+        }
+    }
+
+    *out_strings = strings;
+    return 0;
+}
+
+static MenaiValue *
+value_type_new(MenaiVMState *vs, const char *name, int tag, const char *const *names,
+               size_t count, int is_enum)
+{
+    MenaiString *name_string = alloc_menai_string_from_utf8(vs, name, (ssize_t)menai_strlen(name));
+    if (name_string == NULL) {
+        vs->error.code = MENAI_ERR_NOMEM;
+        return NULL;
+    }
+
+    MenaiString **strings = NULL;
+    if (alloc_name_array(vs, names, count, &strings) < 0) {
+        menai_value_release(vs, (MenaiValue *)name_string);
+        vs->error.code = MENAI_ERR_NOMEM;
+        return NULL;
+    }
+
+    MenaiValue *type = is_enum
+        ? (MenaiValue *)alloc_menai_enumtype(vs, name_string, tag, strings, (ssize_t)count)
+        : (MenaiValue *)alloc_menai_structtype(vs, name_string, tag, strings, (ssize_t)count);
+
+    menai_value_release(vs, (MenaiValue *)name_string);
+    for (size_t i = 0; i < count; i++) {
+        menai_value_release(vs, (MenaiValue *)strings[i]);
+    }
+
+    menai_pool_free(vs, strings);
+    if (type == NULL) {
+        vs->error.code = MENAI_ERR_NOMEM;
+    }
+
+    return type;
+}
+
+MenaiValue *
+menai_vm_value_structtype_new(MenaiVMState *vs, const char *name, int tag,
+                              const char *const *field_names, size_t count)
+{
+    return value_type_new(vs, name, tag, field_names, count, 0);
+}
+
+MenaiValue *
+menai_vm_value_enumtype_new(MenaiVMState *vs, const char *name, int tag,
+                            const char *const *variant_names, size_t count)
+{
+    return value_type_new(vs, name, tag, variant_names, count, 1);
+}
+
+MenaiValue *
+menai_vm_value_enum_new(MenaiVMState *vs, MenaiValue *type, const char *variant, size_t length)
+{
+    if (!IS_MENAI_ENUMTYPE(type)) {
+        vs->error.code = MENAI_ERR_TYPE_MISMATCH;
+        return NULL;
+    }
+
+    MenaiEnumType *enum_type = (MenaiEnumType *)type;
+    MenaiString *name = alloc_menai_string_from_utf8(vs, variant, (ssize_t)length);
+    if (name == NULL) {
+        vs->error.code = MENAI_ERR_NOMEM;
+        return NULL;
+    }
+
+    ssize_t index = menai_ht_lookup(&enum_type->variant_ht, (MenaiValue *)name,
+                                    menai_string_hash(name));
+    menai_value_release(vs, (MenaiValue *)name);
+    if (index < 0) {
+        vs->error.code = MENAI_ERR_ENUM_VARIANT_NOT_FOUND;
+        return NULL;
+    }
+
+    MenaiEnum *instance = alloc_menai_enum(vs, enum_type, (int)index);
+    if (instance == NULL) {
+        vs->error.code = MENAI_ERR_NOMEM;
+    }
+
+    return (MenaiValue *)instance;
+}
+
+MenaiValue *
+menai_vm_value_function_new(MenaiVMState *vs, MenaiCodeObject *code,
+                            const MenaiValue *const *captures, size_t count)
+{
+    if (code == NULL) {
+        vs->error.code = MENAI_ERR_VALUE;
+        return NULL;
+    }
+
+    /*
+     * The closure is built before the count is checked, because the count it
+     * must match is the code object's and the closure is what reads it.
+     */
+    MenaiFunction *function = alloc_menai_function(vs, code);
+    if (function == NULL) {
+        vs->error.code = MENAI_ERR_NOMEM;
+        return NULL;
+    }
+
+    if (count != (size_t)function->ncap) {
+        menai_value_release(vs, (MenaiValue *)function);
+        vs->error.code = MENAI_ERR_VALUE;
+        return NULL;
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        menai_value_retain((MenaiValue *)captures[i]);
+        function->captures[i] = (MenaiValue *)captures[i];
+    }
+
+    return (MenaiValue *)function;
+}
+
+void
+menai_vm_trace_data(MenaiVMState *vs, const uint64_t **instr_counts, size_t *n_instr,
+                    const uint64_t **call_counts, size_t *n_code)
+{
+    uint64_t *instr = NULL;
+    uint64_t *calls = NULL;
+    size_t n = 0;
+    size_t m = 0;
+
+    menai_vm_get_trace_data(vs, &instr, &n, &calls, &m);
+
+    if (instr_counts != NULL) {
+        *instr_counts = instr;
+    }
+
+    if (n_instr != NULL) {
+        *n_instr = n;
+    }
+
+    if (call_counts != NULL) {
+        *call_counts = calls;
+    }
+
+    if (n_code != NULL) {
+        *n_code = m;
+    }
+}
+
 char *
 menai_vm_describe(MenaiVMState *vs, MenaiValue *value)
 {
