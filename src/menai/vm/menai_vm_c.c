@@ -3766,7 +3766,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_FLOAT_SIN: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            double value = sin(menai_float_value(a));
+            double value = menai_sin(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
@@ -3786,7 +3786,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_FLOAT_COS: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            double value = cos(menai_float_value(a));
+            double value = menai_cos(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
@@ -3806,7 +3806,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_FLOAT_TAN: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            double value = tan(menai_float_value(a));
+            double value = menai_tan(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
@@ -3962,7 +3962,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            double value = atan2(menai_float_value(a), menai_float_value(b));
+            double value = menai_atan2(menai_float_value(a), menai_float_value(b));
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
@@ -4048,7 +4048,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            double value = asin(v);
+            double value = menai_asin(v);
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
@@ -4074,7 +4074,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            double value = acos(v);
+            double value = menai_acos(v);
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
@@ -4094,7 +4094,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_FLOAT_ATAN: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            double value = atan(menai_float_value(a));
+            double value = menai_atan(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);

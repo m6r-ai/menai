@@ -36,6 +36,13 @@ from menai.vm.menai_vm_c import fold_cosh as _c_fold_cosh  # type: ignore[import
 from menai.vm.menai_vm_c import fold_tanh as _c_fold_tanh  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import fold_hypot as _c_fold_hypot  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import fold_cbrt as _c_fold_cbrt  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_sin as _c_fold_sin  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_cos as _c_fold_cos  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_tan as _c_fold_tan  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_asin as _c_fold_asin  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_acos as _c_fold_acos  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_atan as _c_fold_atan  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_atan2 as _c_fold_atan2  # type: ignore[import-not-found]
 
 
 class MenaiASTConstantFolder(MenaiASTOptimizationPass):
@@ -1123,21 +1130,33 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         if not isinstance(args[0], MenaiASTFloat):
             return None
 
-        return MenaiASTFloat(math.sin(args[0].value))
+        result = _c_fold_sin(self._get_vm_state(), args[0].value)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_cos(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-cos: arg must be float, returns float."""
         if not isinstance(args[0], MenaiASTFloat):
             return None
 
-        return MenaiASTFloat(math.cos(args[0].value))
+        result = _c_fold_cos(self._get_vm_state(), args[0].value)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_tan(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-tan: arg must be float, returns float."""
         if not isinstance(args[0], MenaiASTFloat):
             return None
 
-        return MenaiASTFloat(math.tan(args[0].value))
+        result = _c_fold_tan(self._get_vm_state(), args[0].value)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_sqrt(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-sqrt: arg must be non-negative float, returns float."""
@@ -1256,7 +1275,11 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         if not isinstance(args[0], MenaiASTFloat) or not isinstance(args[1], MenaiASTFloat):
             return None
 
-        return MenaiASTFloat(math.atan2(args[0].value, args[1].value))
+        result = _c_fold_atan2(self._get_vm_state(), args[0].value, args[1].value)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_cosh(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-cosh: arg must be float, returns float."""
@@ -1300,7 +1323,11 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         if val < -1.0 or val > 1.0:
             return None
 
-        return MenaiASTFloat(math.asin(val))
+        result = _c_fold_asin(self._get_vm_state(), val)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_acos(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-acos: arg must be float in [-1, 1], returns float."""
@@ -1311,14 +1338,22 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         if val < -1.0 or val > 1.0:
             return None
 
-        return MenaiASTFloat(math.acos(val))
+        result = _c_fold_acos(self._get_vm_state(), val)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_atan(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-atan: arg must be float, returns float."""
         if not isinstance(args[0], MenaiASTFloat):
             return None
 
-        return MenaiASTFloat(math.atan(args[0].value))
+        result = _c_fold_atan(self._get_vm_state(), args[0].value)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_hypot(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-hypot: (float-hypot a b) -> float."""

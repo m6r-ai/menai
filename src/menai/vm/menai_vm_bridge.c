@@ -3156,6 +3156,103 @@ menai_vm_c_fold_hypot(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+menai_vm_c_fold_sin(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_sin);
+}
+
+static PyObject *
+menai_vm_c_fold_cos(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_cos);
+}
+
+static PyObject *
+menai_vm_c_fold_tan(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_tan);
+}
+
+static PyObject *
+menai_vm_c_fold_asin(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_asin);
+}
+
+static PyObject *
+menai_vm_c_fold_acos(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_acos);
+}
+
+static PyObject *
+menai_vm_c_fold_atan(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_atan);
+}
+
+/*
+ * menai_vm_c_fold_atan2 — compile-time fold of (float-atan2 y x).
+ */
+static PyObject *
+menai_vm_c_fold_atan2(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_a;
+    PyObject *py_b;
+    if (!PyArg_ParseTuple(args, "OOO", &capsule, &py_a, &py_b)) {
+        return NULL;
+    }
+
+    MenaiVMState *vs = (MenaiVMState *)PyCapsule_GetPointer(capsule, "menai_vm_state");
+    if (!vs) {
+        return NULL;
+    }
+
+    if (!PyFloat_Check(py_a) || !PyFloat_Check(py_b)) {
+        Py_RETURN_NONE;
+    }
+
+    return PyFloat_FromDouble(menai_atan2(PyFloat_AS_DOUBLE(py_a), PyFloat_AS_DOUBLE(py_b)));
+}
+
+static PyObject *
 menai_vm_c_fold_trim_left(PyObject *self, PyObject *args)
 {
     PyObject *capsule;
@@ -3781,6 +3878,48 @@ static PyMethodDef menai_vm_c_methods[] = {
         menai_vm_c_fold_cbrt,
         METH_VARARGS,
         "Compile-time fold: float-cbrt using the C VM's own implementation."
+    },
+    {
+        "fold_sin",
+        menai_vm_c_fold_sin,
+        METH_VARARGS,
+        "Compile-time fold: float-sin using the C VM's own implementation."
+    },
+    {
+        "fold_cos",
+        menai_vm_c_fold_cos,
+        METH_VARARGS,
+        "Compile-time fold: float-cos using the C VM's own implementation."
+    },
+    {
+        "fold_tan",
+        menai_vm_c_fold_tan,
+        METH_VARARGS,
+        "Compile-time fold: float-tan using the C VM's own implementation."
+    },
+    {
+        "fold_asin",
+        menai_vm_c_fold_asin,
+        METH_VARARGS,
+        "Compile-time fold: float-asin using the C VM's own implementation."
+    },
+    {
+        "fold_acos",
+        menai_vm_c_fold_acos,
+        METH_VARARGS,
+        "Compile-time fold: float-acos using the C VM's own implementation."
+    },
+    {
+        "fold_atan",
+        menai_vm_c_fold_atan,
+        METH_VARARGS,
+        "Compile-time fold: float-atan using the C VM's own implementation."
+    },
+    {
+        "fold_atan2",
+        menai_vm_c_fold_atan2,
+        METH_VARARGS,
+        "Compile-time fold: float-atan2 using the C VM's own implementation."
     },
     {
         "decode_artifact",

@@ -1041,3 +1041,462 @@ menai_cbrt(double x)
     double r = y.hi + y.lo;
     return x < 0.0 ? -r : r;
 }
+
+/*
+ * pi/2, pi/4 and pi in three parts each: a first part with 33 significant bits
+ * so that k * first is exact for |k| < 2^20, then two 53-bit remainders.  The
+ * three parts agree with pi to about 139 bits, which keeps the trigonometric
+ * argument reduction exact over the range the documentation states.
+ *
+ * The parts were computed from pi by Machin's formula in 130-digit decimal
+ * arithmetic and split as described.
+ */
+#define MN_PIO2_A 1.5707963267341256
+#define MN_PIO2_B 6.077100506506192e-11
+#define MN_PIO2_C 3.5215598651832e-27
+#define MN_PIO4_A 0.7853981633670628
+#define MN_PIO4_B 3.038550253253096e-11
+#define MN_PIO4_C 1.7607799325916e-27
+#define MN_PI_A 3.1415926534682512
+#define MN_PI_B 1.2154201013012384e-10
+#define MN_PI_C 7.0431197303664e-27
+
+/* tan(pi/8): the reflection of atan brings its argument below this. */
+#define MN_TAN_PI8 0.41421356237309503
+
+/* Above this magnitude the reduction's exactness is not claimed. */
+#define MN_TRIG_EXACT_LIMIT 1048576.0
+
+/* |x| above this cannot be reduced to a quadrant index in a 64-bit integer. */
+#define MN_TRIG_RANGE_LIMIT 1.0e18
+
+/* series terms: the remainder is below 2^-130 relative over the reduced range. */
+#define MN_TRIG_TERMS 18
+#define MN_ATAN_TERMS 45
+
+/* a + b + c, normalised into a double-double. */
+static mn_dd
+mn_sum3(double a, double b, double c)
+{
+    double e1;
+    double e2;
+    double s1 = mn_two_sum(a, b, &e1);
+    double s2 = mn_two_sum(s1, c, &e2);
+    double rest = e1 + e2;
+    double lo;
+    double hi = mn_quick_two_sum(s2, rest, &lo);
+
+    mn_dd r = {hi, lo};
+    return r;
+}
+
+static mn_dd
+mn_pio2_dd(void)
+{
+    return mn_sum3(MN_PIO2_A, MN_PIO2_B, MN_PIO2_C);
+}
+
+static mn_dd
+mn_pio4_dd(void)
+{
+    return mn_sum3(MN_PIO4_A, MN_PIO4_B, MN_PIO4_C);
+}
+
+static mn_dd
+mn_pi_dd(void)
+{
+    return mn_sum3(MN_PI_A, MN_PI_B, MN_PI_C);
+}
+
+/*
+ * mn_reduce_quadrant — x = k * (pi/2) + r with |r| <= pi/4, k mod 4 returned.
+ */
+static mn_dd
+mn_reduce_quadrant(double x, int *quadrant)
+{
+    double scaled = x * 0.63661977236758134308;        /* 2 / pi */
+    long long k = (long long)(scaled >= 0.0 ? scaled + 0.5 : scaled - 0.5);
+
+    double kf = (double)k;
+    mn_dd r = {x, 0.0};
+    mn_dd t = {-kf * MN_PIO2_A, 0.0};
+    r = mn_dd_add(r, t);
+    t.hi = -kf * MN_PIO2_B;
+    r = mn_dd_add(r, t);
+    t.hi = -kf * MN_PIO2_C;
+    r = mn_dd_add(r, t);
+
+    *quadrant = (int)(k & 3);
+    return r;
+}
+
+static mn_dd
+mn_sin_series(mn_dd r)
+{
+    mn_dd r2 = mn_dd_mul(r, r);
+    mn_dd step = {-r2.hi, -r2.lo};
+    mn_dd term = r;
+    mn_dd sum = r;
+    for (int k = 1; k <= MN_TRIG_TERMS; k++) {
+        term = mn_dd_mul(term, step);
+        term = mn_dd_div_int(term, (double)((2 * k) * (2 * k + 1)));
+        sum = mn_dd_add(sum, term);
+    }
+
+    return sum;
+}
+
+static mn_dd
+mn_cos_series(mn_dd r)
+{
+    mn_dd r2 = mn_dd_mul(r, r);
+    mn_dd step = {-r2.hi, -r2.lo};
+    mn_dd term = {1.0, 0.0};
+    mn_dd sum = {1.0, 0.0};
+    for (int k = 1; k <= MN_TRIG_TERMS; k++) {
+        term = mn_dd_mul(term, step);
+        term = mn_dd_div_int(term, (double)((2 * k - 1) * (2 * k)));
+        sum = mn_dd_add(sum, term);
+    }
+
+    return sum;
+}
+
+/*
+ * mn_sin_cos_dd — the sine and cosine of x as double-doubles.
+ *
+ * Returns 0 when x is outside the range a quadrant index can be computed for.
+ */
+static int
+mn_sin_cos_dd(double x, mn_dd *out_sin, mn_dd *out_cos)
+{
+    double ax = x < 0.0 ? -x : x;
+    if (ax > MN_TRIG_RANGE_LIMIT) {
+        return 0;
+    }
+
+    int quadrant = 0;
+    mn_dd r = mn_reduce_quadrant(x, &quadrant);
+    mn_dd s = mn_sin_series(r);
+    mn_dd c = mn_cos_series(r);
+    mn_dd neg_s = {-s.hi, -s.lo};
+    mn_dd neg_c = {-c.hi, -c.lo};
+
+    switch (quadrant) {
+    case 0:
+        *out_sin = s;
+        *out_cos = c;
+        break;
+    case 1:
+        *out_sin = c;
+        *out_cos = neg_s;
+        break;
+    case 2:
+        *out_sin = neg_s;
+        *out_cos = neg_c;
+        break;
+    default:
+        *out_sin = neg_c;
+        *out_cos = s;
+        break;
+    }
+
+    return 1;
+}
+
+/*
+ * menai_sin — the sine, to within one unit in the last place for |x| at most
+ * 2^20.  Beyond that the reduction loses precision in proportion to |x|.
+ */
+double
+menai_sin(double x)
+{
+    if (x != x || x == mn_inf(0) || x == mn_inf(1)) {
+        return mn_nan();
+    }
+
+    mn_dd s;
+    mn_dd c;
+    if (!mn_sin_cos_dd(x, &s, &c)) {
+        return mn_nan();
+    }
+
+    return s.hi + s.lo;
+}
+
+double
+menai_cos(double x)
+{
+    if (x != x || x == mn_inf(0) || x == mn_inf(1)) {
+        return mn_nan();
+    }
+
+    mn_dd s;
+    mn_dd c;
+    if (!mn_sin_cos_dd(x, &s, &c)) {
+        return mn_nan();
+    }
+
+    return c.hi + c.lo;
+}
+
+double
+menai_tan(double x)
+{
+    if (x != x || x == mn_inf(0) || x == mn_inf(1)) {
+        return mn_nan();
+    }
+
+    mn_dd s;
+    mn_dd c;
+    if (!mn_sin_cos_dd(x, &s, &c)) {
+        return mn_nan();
+    }
+
+    mn_dd q = mn_dd_div(s, c);
+    return q.hi + q.lo;
+}
+
+/*
+ * mn_atan_series — atan(u) for |u| <= tan(pi/8), in double-double.
+ */
+static mn_dd
+mn_atan_series(mn_dd u)
+{
+    mn_dd u2 = mn_dd_mul(u, u);
+    mn_dd step = {-u2.hi, -u2.lo};
+    mn_dd power = u;
+    mn_dd sum = u;
+    for (int k = 1; k <= MN_ATAN_TERMS; k++) {
+        power = mn_dd_mul(power, step);
+        mn_dd term = mn_dd_div_int(power, (double)(2 * k + 1));
+        sum = mn_dd_add(sum, term);
+    }
+
+    return sum;
+}
+
+/* atan on [0, 1], by the pi/4 reflection and the series. */
+static mn_dd
+mn_atan_unit(mn_dd a)
+{
+    if (a.hi > MN_TAN_PI8) {
+        mn_dd one = {1.0, 0.0};
+        mn_dd num = mn_dd_sub(one, a);
+        mn_dd den = mn_dd_add(one, a);
+        mn_dd u = mn_dd_div(num, den);
+        return mn_dd_sub(mn_pio4_dd(), mn_atan_series(u));
+    }
+
+    return mn_atan_series(a);
+}
+
+/*
+ * mn_atan_dd — atan(x) as a double-double for any finite x.
+ */
+static mn_dd
+mn_atan_dd(mn_dd x)
+{
+    int negative = x.hi < 0.0;
+    mn_dd a = negative ? (mn_dd){-x.hi, -x.lo} : x;
+    mn_dd sum;
+
+    if (a.hi > 1.0) {
+        mn_dd one = {1.0, 0.0};
+        mn_dd inv = mn_dd_div(one, a);
+        sum = mn_dd_sub(mn_pio2_dd(), mn_atan_unit(inv));
+    } else {
+        sum = mn_atan_unit(a);
+    }
+
+    if (negative) {
+        mn_dd negated = {-sum.hi, -sum.lo};
+        return negated;
+    }
+
+    return sum;
+}
+
+double
+menai_atan(double x)
+{
+    if (x != x) {
+        return x;
+    }
+
+    if (x == mn_inf(0)) {
+        return mn_pio2_dd().hi;
+    }
+
+    if (x == mn_inf(1)) {
+        return -mn_pio2_dd().hi;
+    }
+
+    mn_dd r = mn_atan_dd((mn_dd){x, 0.0});
+    return r.hi + r.lo;
+}
+
+/*
+ * menai_atan2 — the four-quadrant inverse tangent, to within one unit in the
+ * last place.  The quadrant comes from the signs; atan of the ratio supplies the
+ * angle, and the axes are answered exactly.
+ */
+double
+menai_atan2(double y, double x)
+{
+    if (x != x || y != y) {
+        return mn_nan();
+    }
+
+    mn_dd half_dd = mn_pio2_dd();
+    mn_dd whole_dd = mn_pi_dd();
+    mn_dd quarter_dd = mn_pio4_dd();
+    double half = half_dd.hi + half_dd.lo;
+    double whole = whole_dd.hi + whole_dd.lo;
+    double quarter = quarter_dd.hi + quarter_dd.lo;
+
+    int x_inf = (x == mn_inf(0) || x == mn_inf(1));
+    int y_inf = (y == mn_inf(0) || y == mn_inf(1));
+
+    if (x_inf && y_inf) {
+        /* +-pi/4 or +-3pi/4, by the quadrant the signs name. */
+        mn_dd three = mn_dd_add(half_dd, quarter_dd);
+        double angle = x > 0.0 ? quarter : three.hi + three.lo;
+        return y > 0.0 ? angle : -angle;
+    }
+
+    if (x_inf) {
+        if (y == 0.0) {
+            return x > 0.0 ? y : whole;
+        }
+
+        if (x > 0.0) {
+            return y > 0.0 ? 0.0 : -0.0;
+        }
+
+        return y > 0.0 ? whole : -whole;
+    }
+
+    if (y_inf) {
+        return y > 0.0 ? half : -half;
+    }
+
+    if (y == 0.0) {
+        if (x > 0.0) {
+            return y;                    /* keeps the sign of zero */
+        }
+
+        return y < 0.0 ? -whole : whole;
+    }
+
+    if (x == 0.0) {
+        return y > 0.0 ? half : -half;
+    }
+
+    mn_dd q = mn_dd_div((mn_dd){y, 0.0}, (mn_dd){x, 0.0});
+    mn_dd a = mn_atan_dd(q);
+    if (x > 0.0) {
+        return a.hi + a.lo;
+    }
+
+    mn_dd r = y > 0.0 ? mn_dd_add(a, whole_dd) : mn_dd_sub(a, whole_dd);
+    return r.hi + r.lo;
+}
+
+/*
+ * menai_asin — the inverse sine, to within one unit in the last place.
+ *
+ * |x| <= 0.5 is atan(x / sqrt(1 - x^2)) in double-double, where nothing
+ * cancels.  Above that the half-angle identity moves the argument below 0.5,
+ * which is what keeps the result accurate as |x| approaches 1.
+ */
+double
+menai_asin(double x)
+{
+    if (x != x) {
+        return x;
+    }
+
+    if (x > 1.0 || x < -1.0) {
+        return mn_nan();
+    }
+
+    double ax = x < 0.0 ? -x : x;
+    if (ax == 1.0) {
+        mn_dd half = mn_pio2_dd();
+        double v = half.hi + half.lo;
+        return x > 0.0 ? v : -v;
+    }
+
+    if (ax <= 0.5) {
+        mn_dd xd = {x, 0.0};
+        mn_dd one = {1.0, 0.0};
+        mn_dd x2 = mn_dd_mul(xd, xd);
+        mn_dd rad = mn_dd_sub(one, x2);
+        mn_dd root = mn_dd_sqrt(rad);
+        mn_dd q = mn_dd_div(xd, root);
+        mn_dd r = mn_atan_dd(q);
+        return r.hi + r.lo;
+    }
+
+    /* asin(x) = sign(x) * (pi/2 - 2 * asin(sqrt((1 - |x|) / 2))) */
+    mn_dd one = {1.0, 0.0};
+    mn_dd axd = {ax, 0.0};
+    mn_dd num = mn_dd_sub(one, axd);
+    mn_dd half = mn_dd_div_int(num, 2.0);
+    mn_dd root = mn_dd_sqrt(half);
+    double reduced = menai_asin(root.hi + root.lo);
+    mn_dd pio2 = mn_pio2_dd();
+    mn_dd twice = {reduced * 2.0, 0.0};
+    mn_dd r = mn_dd_sub(pio2, twice);
+    double v = r.hi + r.lo;
+    return x < 0.0 ? -v : v;
+}
+
+/*
+ * menai_acos — the inverse cosine, to within one unit in the last place.
+ *
+ * Computed from asin away from 1, where acos is not small; near 1 the half-angle
+ * identity gives the small result directly rather than as the difference of two
+ * numbers close to pi/2.
+ */
+double
+menai_acos(double x)
+{
+    if (x != x) {
+        return x;
+    }
+
+    if (x > 1.0 || x < -1.0) {
+        return mn_nan();
+    }
+
+    if (x > 0.5) {
+        mn_dd one = {1.0, 0.0};
+        mn_dd xd = {x, 0.0};
+        mn_dd num = mn_dd_sub(one, xd);
+        mn_dd half = mn_dd_div_int(num, 2.0);
+        mn_dd root = mn_dd_sqrt(half);
+        double reduced = menai_asin(root.hi + root.lo);
+        return reduced * 2.0;
+    }
+
+    if (x < -0.5) {
+        mn_dd one = {1.0, 0.0};
+        mn_dd xd = {x, 0.0};
+        mn_dd num = mn_dd_add(one, xd);
+        mn_dd half = mn_dd_div_int(num, 2.0);
+        mn_dd root = mn_dd_sqrt(half);
+        double reduced = menai_asin(root.hi + root.lo);
+        mn_dd pi = mn_pi_dd();
+        mn_dd twice = {reduced * 2.0, 0.0};
+        mn_dd r = mn_dd_sub(pi, twice);
+        return r.hi + r.lo;
+    }
+
+    mn_dd pio2 = mn_pio2_dd();
+    double a = menai_asin(x);
+    mn_dd ad = {a, 0.0};
+    mn_dd r = mn_dd_sub(pio2, ad);
+    return r.hi + r.lo;
+}

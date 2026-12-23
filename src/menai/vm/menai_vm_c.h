@@ -1361,6 +1361,13 @@ double menai_cosh(double x);
 double menai_tanh(double x);
 double menai_hypot(double x, double y);
 double menai_cbrt(double x);
+double menai_sin(double x);
+double menai_cos(double x);
+double menai_tan(double x);
+double menai_asin(double x);
+double menai_acos(double x);
+double menai_atan(double x);
+double menai_atan2(double y, double x);
 
 /*
  * menai_pool_block_size — recover the size of a block from its header.

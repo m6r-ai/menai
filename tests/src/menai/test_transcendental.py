@@ -150,6 +150,147 @@ def _oracle_cbrt(x: float) -> float:
         return -magnitude if x < 0.0 else magnitude
 
 
+def _decimal_pi() -> Decimal:
+    """pi to the current context precision, by Machin's formula."""
+    def atan_inv(n: int) -> Decimal:
+        x = Decimal(1) / Decimal(n)
+        total = x
+        term = x
+        x2 = x * x
+        k = 1
+        while True:
+            term = -term * x2
+            add = term / Decimal(2 * k + 1)
+            if add == 0:
+                break
+            total += add
+            k += 1
+        return total
+
+    return 16 * atan_inv(5) - 4 * atan_inv(239)
+
+
+def _atan_series_decimal(u: Decimal) -> Decimal:
+    """atan(u) for |u| <= 0.42 by the alternating series."""
+    term = u
+    total = u
+    k = 1
+    while True:
+        term = -term * u * u
+        add = term / Decimal(2 * k + 1)
+        if add == 0:
+            break
+        total += add
+        k += 1
+    return total
+
+
+def _atan_of_decimal(q: Decimal) -> Decimal:
+    """atan of a Decimal argument, to the context precision."""
+    pi = _decimal_pi()
+    sign = q < 0
+    a = abs(q)
+    invert = a > 1
+    if invert:
+        a = 1 / a
+    if a > Decimal("0.41421356237309504880168872420969807856967187537"):
+        s = pi / 4 - _atan_series_decimal((1 - a) / (1 + a))
+    else:
+        s = _atan_series_decimal(a)
+    if invert:
+        s = pi / 2 - s
+    return -s if sign else s
+
+
+def _oracle_sin(x: float) -> float:
+    """sin x to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 90
+        pi = _decimal_pi()
+        t = Decimal(x)
+        turns = int((t / (2 * pi)).to_integral_value())
+        t = t - turns * 2 * pi
+        term = t
+        total = t
+        k = 1
+        while True:
+            term = -term * t * t / Decimal((2 * k) * (2 * k + 1))
+            if term == 0:
+                break
+            total += term
+            k += 1
+        return float(total)
+
+
+def _oracle_cos(x: float) -> float:
+    """cos x to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 90
+        pi = _decimal_pi()
+        t = Decimal(x)
+        turns = int((t / (2 * pi)).to_integral_value())
+        t = t - turns * 2 * pi
+        term = Decimal(1)
+        total = Decimal(1)
+        k = 1
+        while True:
+            term = -term * t * t / Decimal((2 * k - 1) * (2 * k))
+            if term == 0:
+                break
+            total += term
+            k += 1
+        return float(total)
+
+
+def _oracle_atan(x: float) -> float:
+    """atan x to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 90
+        return float(_atan_of_decimal(Decimal(x)))
+
+
+def _oracle_asin(x: float) -> float:
+    """asin x to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 90
+        pi = _decimal_pi()
+        a = Decimal(x)
+        if abs(a) >= 1:
+            return float(pi / 2 if a > 0 else -pi / 2)
+        return float(_atan_of_decimal(a / (1 - a * a).sqrt()))
+
+
+def _oracle_acos(x: float) -> float:
+    """acos x to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 90
+        pi = _decimal_pi()
+        a = Decimal(x)
+        if abs(a) >= 1:
+            return float(0.0 if a > 0 else pi)
+        return float(pi / 2 - _atan_of_decimal(a / (1 - a * a).sqrt()))
+
+
+def _oracle_atan2(y: float, x: float) -> float:
+    """atan2(y, x) to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 90
+        pi = _decimal_pi()
+        dy = Decimal(y)
+        dx = Decimal(x)
+        if dx > 0:
+            return float(_atan_of_decimal(dy / dx))
+        if dx < 0:
+            if dy >= 0:
+                return float(_atan_of_decimal(dy / dx) + pi)
+            return float(_atan_of_decimal(dy / dx) - pi)
+        if dy > 0:
+            return float(pi / 2)
+        if dy < 0:
+            return float(-pi / 2)
+        return 0.0
+
+
 def _runtime_list(literals: list[str], body: str) -> str:
     """
     Apply `body` to every literal at run time.
@@ -521,3 +662,105 @@ class TestHyperbolicAndRoots:
         assert math.isinf(menai.evaluate("(float-hypot (float-neg (float-log 0.0)) 1.0)"))
         assert menai.evaluate("(float-cbrt -8.0)") == -2.0
         assert menai.evaluate("(float-cbrt 0.0)") == 0.0
+
+
+_TRIG_INPUTS = [
+    0.0,
+    1e-10,
+    0.5,
+    -0.5,
+    1.0,
+    -1.0,
+    2.0,
+    3.141592653589793,
+    0.7853981633974483,
+    100.0,
+    -100.0,
+    1048576.0,
+]
+
+
+class TestTrig:
+    """float-sin, float-cos, float-tan, float-asin, float-acos, float-atan and
+    float-atan2, each to one ulp."""
+
+    def test_sin_fixed(self, menai):
+        """sin over a fixed set is within the bound of the oracle."""
+        body = "(float-sin (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in _TRIG_INPUTS], body))
+        for x, value in zip(_TRIG_INPUTS, got):
+            assert _ulps(value, _oracle_sin(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_cos_fixed(self, menai):
+        """cos over a fixed set is within the bound of the oracle."""
+        body = "(float-cos (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in _TRIG_INPUTS], body))
+        for x, value in zip(_TRIG_INPUTS, got):
+            assert _ulps(value, _oracle_cos(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_tan_fixed(self, menai):
+        """tan over a fixed set is within the bound of the oracle."""
+        inputs = [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, 1.5707963267948966, 2.0, -2.5707963267948966]
+        body = "(float-tan (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in inputs], body))
+        for x, value in zip(inputs, got):
+            assert _ulps(value, _oracle_sin(x) / _oracle_cos(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_asin_fixed(self, menai):
+        """asin over a fixed set is within the bound of the oracle."""
+        inputs = [0.0, 1e-10, 0.25, 0.5, -0.5, 0.75, -0.75, 0.9999, 1.0, -1.0]
+        body = "(float-asin (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in inputs], body))
+        for x, value in zip(inputs, got):
+            assert _ulps(value, _oracle_asin(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_acos_fixed(self, menai):
+        """acos over a fixed set is within the bound of the oracle."""
+        inputs = [0.0, 0.25, 0.5, -0.5, 0.75, -0.75, 0.9999, -0.9999, 1.0, -1.0]
+        body = "(float-acos (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in inputs], body))
+        for x, value in zip(inputs, got):
+            assert _ulps(value, _oracle_acos(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_atan_fixed(self, menai):
+        """atan over a fixed set is within the bound of the oracle."""
+        inputs = [0.0, 1e-10, 0.4142, 0.5, 1.0, -1.0, 2.0, 1e10, -1e10]
+        body = "(float-atan (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in inputs], body))
+        for x, value in zip(inputs, got):
+            assert _ulps(value, _oracle_atan(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_atan2_fixed(self, menai):
+        """atan2 over a fixed set is within the bound of the oracle."""
+        pairs = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0), (0.0, 1.0),
+                 (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0), (3.0, 4.0), (-3.0, -4.0)]
+        expressions = " ".join(f"(float-atan2 {a!r} {b!r})" for a, b in pairs)
+        got = menai.evaluate(f"(list {expressions})")
+        for (a, b), value in zip(pairs, got):
+            assert _ulps(value, _oracle_atan2(a, b)) <= _BOUND_ULPS, (a, b, value)
+
+    def test_folded_and_runtime_agree(self, menai):
+        """Folded constants match the run-time instructions."""
+        cases = [
+            ("(float-sin 1.0)", ["1.0"], "(float-sin (struct-get box 'f{index}))"),
+            ("(float-cos 1.0)", ["1.0"], "(float-cos (struct-get box 'f{index}))"),
+            ("(float-tan 1.0)", ["1.0"], "(float-tan (struct-get box 'f{index}))"),
+            ("(float-asin 0.5)", ["0.5"], "(float-asin (struct-get box 'f{index}))"),
+            ("(float-acos 0.5)", ["0.5"], "(float-acos (struct-get box 'f{index}))"),
+            ("(float-atan 1.0)", ["1.0"], "(float-atan (struct-get box 'f{index}))"),
+            ("(float-atan2 1.0 1.0)", ["1.0"], "(float-atan2 (struct-get box 'f{index}) 1.0)"),
+        ]
+        for expression, literals, body in cases:
+            folded = menai.evaluate(expression)
+            runtime = menai.evaluate(_runtime_list(literals, body))[0]
+            assert folded == runtime, expression
+
+    def test_special_cases(self, menai):
+        """Zero, the quadrants and the axes."""
+        assert menai.evaluate("(float-sin 0.0)") == 0.0
+        assert menai.evaluate("(float-cos 0.0)") == 1.0
+        assert menai.evaluate("(float-tan 0.0)") == 0.0
+        assert menai.evaluate("(float-atan 0.0)") == 0.0
+        assert menai.evaluate("(float-atan2 0.0 1.0)") == 0.0
+        assert menai.evaluate("(float-acos 1.0)") == 0.0
+        assert menai.evaluate("(float-asin 0.0)") == 0.0
