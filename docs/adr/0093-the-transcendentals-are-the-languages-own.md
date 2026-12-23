@@ -22,7 +22,8 @@ ADR-0082 left the mechanism open, in its own words: "How are the transcendentals
 specified? To the last bit by a named algorithm, or to a documented error bound? The
 first is verifiable and expensive to write; the second is cheap but admits
 disagreement unless the bound is met exactly, which is a stronger requirement than it
-sounds." This ADR answers that question.
+sounds." This ADR answers that question. It supersedes nothing: ADR-0082's decisions
+stand, and this one is a mechanism that satisfies D2 rather than a replacement for it.
 
 ## Decision
 

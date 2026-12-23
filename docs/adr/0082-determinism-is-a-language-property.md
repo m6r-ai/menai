@@ -75,8 +75,9 @@ second implementation depends on it: ADR-0028 makes the code-object walk order a
 contract between the Python compiler and the C VM precisely because two implementations
 that drift produce silently wrong results.
 
-This ADR is Proposed rather than Accepted because the obligation below is settled but
-the mechanisms that satisfy it are not, and each is a decision of its own.
+The obligation below is settled, and this ADR records it as Accepted. The mechanisms
+that satisfy it are decisions of their own and are recorded in their own ADRs; where
+one of them answers a question left open here, the question says so.
 
 ## Decision
 
@@ -257,9 +258,13 @@ Each of these is a decision in its own right, and none is settled here.
   a documented error bound? The first is verifiable and expensive to write; the second is
   cheap but admits disagreement unless the bound is met exactly, which is a stronger
   requirement than it sounds.
+  *Answered by [ADR-0093](0093-the-transcendentals-are-the-languages-own.md): a stated
+  error bound per operation, met by construction.*
 - **Which decimal conversion algorithm, and is the output the shortest round-tripping
   form?** The current implementation asks the platform, which is what D2 forbids. The
   replacement has to be named, and its exponent format and rounding fixed.
+  *Answered: the VM converts in both directions itself — shortest round-trip out, exact
+  rounding in, Python's `repr` layout and grammar.*
 - **What is the canonical value encoding?** It must cover arbitrary-precision integers,
   a single NaN pattern, signed zero, key order for maps, insertion order for sets, and
   nominal struct and enum identity — a struct's type is a run-time tag, so either the
