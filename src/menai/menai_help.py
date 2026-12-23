@@ -142,9 +142,12 @@ Syntax: (operator arg1 arg2 ...)
 - (float-exp2 3.0) → 8.0 (2^x)
 - (float-expm1 0.0) → 0.0 (e^x − 1, numerically stable for small x)
 - (float-log 1.0) → 0.0 (log base e)
-- (float-log2 8.0) → 3.0 (log base 2, correctly rounded via math.log2)
+- (float-log2 8.0) → 3.0 (log base 2)
 - (float-log10 100.0) → 2.0 (log base 10)
-- (float-logn 8.0 2.0) → 3.0 (log base n; general case, slightly less precise than float-log2/float-log10)
+- (float-logn 8.0 2.0) → 3.0 (log base n)
+- The transcendentals are the language's own, not the host library's: each is
+  within one unit in the last place of the exact value (ADR-0093), and the
+  trigonometric ones hold that bound for |x| up to 2^20
 - (float-log1p 0.0) → 0.0 (log(1+x), numerically stable for small x; x < -1 is a runtime error, -1.0 → -inf)
 - float-log/float-log10/float-log2/float-logn of zero → -inf; negative arg is a runtime error
 - float-logn requires a positive base not equal to 1; invalid base is a runtime error

@@ -1,7 +1,7 @@
 # ADR-0093: The transcendentals are the language's own, to a stated bound
 
 Date: 2026-12-23
-Status: Proposed
+Status: Accepted
 
 ## Context
 
