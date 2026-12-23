@@ -336,8 +336,10 @@ $(API_CHECK_ARTEFACT): tools/api_check.menai $(GEN_OPCODE_HEADER)
 # archive is then checked for the symbols outside that subset: allocation,
 # stdio, string-to-number conversion and the str* family.  What may remain
 # undefined is the mem* family the compiler lowers a struct copy or a block
-# move into, which the freestanding environment supplies, and libm's
-# transcendentals — ADR-0082 D2's separate, still-open item.
+# move into, which the freestanding environment supplies.  Nothing else: the
+# transcendentals are the language's own (ADR-0093) and the IEEE-pinned float
+# operations are implemented in the core too (menai_vm_exact.c), so the archive
+# names no math library either.
 #
 LIBMENAI_FREESTANDING := build/libmenai-freestanding.a
 FREESTANDING_FORBIDDEN := malloc|calloc|realloc|free|strdup|strndup|printf|fprintf|sprintf|snprintf|vsnprintf|vprintf|strtod|strtol|strtoul|strtoll|strtoull|atof|atoi|atol|strlen|strcmp|strncmp|strchr|strrchr|strcpy|strncpy|strcat

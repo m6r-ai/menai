@@ -25,7 +25,6 @@
 #endif
 
 #include <stdint.h>
-#include <math.h>
 
 #include "menai_vm_c.h"
 
@@ -807,7 +806,7 @@ mn_exp_dd_general(mn_dd x)
 static mn_dd
 mn_dd_sqrt(mn_dd a)
 {
-    double y = sqrt(a.hi);
+    double y = menai_sqrt(a.hi);
     if (y == 0.0) {
         mn_dd zero = {0.0, 0.0};
         return zero;

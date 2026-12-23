@@ -81,6 +81,7 @@ extensions = [
             f"{_MENAI_VM_SRC}/menai_vm_symbol.c",
             f"{_MENAI_VM_SRC}/menai_vm_validate.c",
             f"{_MENAI_VM_SRC}/menai_vm_transcendental.c",
+            f"{_MENAI_VM_SRC}/menai_vm_exact.c",
             f"{_MENAI_VM_SRC}/menai_vm_value.c",
             f"{_MENAI_VM_SRC}/menai_vm_vector.c",
         ],

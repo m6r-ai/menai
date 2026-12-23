@@ -1370,6 +1370,26 @@ double menai_atan(double x);
 double menai_atan2(double y, double x);
 
 /*
+ * The IEEE-754-pinned float operations (menai_vm_exact.c): exact, and here
+ * rather than delegated so that a host with no C library has them.
+ */
+double menai_fabs(double x);
+double menai_copysign(double x, double y);
+double menai_trunc(double x);
+double menai_floor(double x);
+double menai_ceil(double x);
+double menai_round(double x);
+double menai_fmod(double x, double y);
+double menai_modf(double x, double *integral);
+double menai_frexp(double x, int *exponent);
+double menai_ldexp(double x, int exponent);
+double menai_sqrt(double x);
+int menai_float_is_nan(double x);
+int menai_float_is_inf(double x);
+int menai_float_is_finite(double x);
+double menai_infinite(void);
+
+/*
  * menai_pool_block_size — recover the size of a block from its header.
  *
  * Returns the total block size in bytes, header included.  For an out-of-pool

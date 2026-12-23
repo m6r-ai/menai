@@ -6,7 +6,6 @@
  * uint32_t arrays.  Python string conversion is handled in the bridge layer
  * (menai_vm_bridge.c) via alloc_menai_string_from_utf8 / alloc_utf8_from_menai_string.
  */
-#include <math.h>
 #include <stdint.h>
 #include <string.h>
 

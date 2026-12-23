@@ -8,7 +8,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-#include <math.h>
 #include <limits.h>
 
 #include "menai_vm_c.h"
@@ -649,12 +648,28 @@ fail:
  * Slow path: decompose the magnitude via frexp into 32-bit limbs, then
  * set the sign.
  */
+/*
+ * mn_exact_finite — isfinite without <math.h>: the exponent field is not all
+ * ones, which is what a NaN or an infinity has.
+ */
+static int
+mn_exact_finite(double v)
+{
+    union {
+        uint64_t bits;
+        double value;
+    } u;
+
+    u.value = v;
+    return (u.bits & 0x7FF0000000000000ULL) != 0x7FF0000000000000ULL;
+}
+
 int
 menai_bigint_from_double(MenaiVMState *vs, double v, MenaiBigInt *a)
 {
     /* Work with the magnitude; v is already trunc()'d by the caller. */
     double t = v < 0.0 ? -v : v;
-    if (!isfinite(t)) {
+    if (!mn_exact_finite(t)) {
         return MENAI_ERR_VALUE;
     }
 
@@ -666,7 +681,7 @@ menai_bigint_from_double(MenaiVMState *vs, double v, MenaiBigInt *a)
 
     /* Slow path: decompose into 32-bit base-2^32 limbs using ldexp/frexp. */
     int exp;
-    double frac = frexp(t, &exp);  /* t == frac * 2^exp, 0.5 <= frac < 1.0 */
+    double frac = menai_frexp(t, &exp);  /* t == frac * 2^exp, 0.5 <= frac < 1.0 */
 
     /* Number of 32-bit limbs needed: ceil(exp / 32) */
     ssize_t nlimbs = (exp + 31) / 32;
@@ -800,7 +815,7 @@ menai_bigint_to_double(const MenaiBigInt *a, double *out)
         scale *= base;
     }
 
-    if (!isfinite(result)) {
+    if (!mn_exact_finite(result)) {
         return MENAI_ERR_OVERFLOW;
     }
 
