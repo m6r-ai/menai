@@ -245,3 +245,24 @@ jobs:
       #
       - name: Run the full suite against the checked build
         run: make test-checked
+
+  static-analysis:
+    name: Static analysis (mypy, pylint, style)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Install analysis dependencies
+        run: python -m pip install mypy pylint
+
+      #
+      # The rules CONTRIBUTING.md states, run where they cannot be skipped.
+      # Neither tool imports the extension, so nothing is built for this job.
+      #
+      - name: Run the code checker
+        run: python -m tools.code_checker
