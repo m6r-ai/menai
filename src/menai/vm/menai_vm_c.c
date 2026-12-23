@@ -3634,7 +3634,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            double value = pow(menai_float_value(a), menai_float_value(b));
+            double value = menai_pow(menai_float_value(a), menai_float_value(b));
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
@@ -4136,7 +4136,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_FLOAT_EXP2: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            double value = exp2(menai_float_value(a));
+            double value = menai_exp2(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
@@ -4176,7 +4176,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_FLOAT_EXPM1: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            double value = expm1(menai_float_value(a));
+            double value = menai_expm1(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_is_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);

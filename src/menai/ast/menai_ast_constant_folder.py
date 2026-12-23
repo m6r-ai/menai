@@ -28,20 +28,9 @@ from menai.vm.menai_vm_c import fold_log2 as _c_fold_log2  # type: ignore[import
 from menai.vm.menai_vm_c import fold_log10 as _c_fold_log10  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import fold_log1p as _c_fold_log1p  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import fold_logn as _c_fold_logn  # type: ignore[import-not-found]
-
-
-def _float_exp2(value: float) -> float:
-    """
-    Return 2 raised to value, matching the VM's exp2.
-
-    math.exp2 was added in Python 3.11 and this package supports 3.10, so the
-    fallback keeps the fold available on every supported interpreter.
-    """
-    exp2 = getattr(math, 'exp2', None)
-    if exp2 is not None:
-        return exp2(value)
-
-    return 2.0 ** value
+from menai.vm.menai_vm_c import fold_exp2 as _c_fold_exp2  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_expm1 as _c_fold_expm1  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import fold_expn as _c_fold_expn  # type: ignore[import-not-found]
 
 
 def _float_cbrt(value: float) -> float:
@@ -1049,11 +1038,11 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
             if not isinstance(a, MenaiASTFloat):
                 return None
 
-            try:
-                result = result ** a.value
+            folded = _c_fold_expn(self._get_vm_state(), result, a.value)
+            if folded is None:
+                return None
 
-            except OverflowError:
-                result = math.inf
+            result = folded
 
         return MenaiASTFloat(result)
 
@@ -1342,7 +1331,11 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         if not isinstance(args[0], MenaiASTFloat):
             return None
 
-        return MenaiASTFloat(_float_exp2(args[0].value))
+        result = _c_fold_exp2(self._get_vm_state(), args[0].value)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_cbrt(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-cbrt: arg must be float, returns float."""
@@ -1356,7 +1349,11 @@ class MenaiASTConstantFolder(MenaiASTOptimizationPass):
         if not isinstance(args[0], MenaiASTFloat):
             return None
 
-        return MenaiASTFloat(math.expm1(args[0].value))
+        result = _c_fold_expm1(self._get_vm_state(), args[0].value)
+        if result is None:
+            return None
+
+        return MenaiASTFloat(result)
 
     def _fold_float_log1p(self, args: list[MenaiASTNode]) -> MenaiASTNode | None:
         """Fold float-log1p: arg must be float > -1, returns float."""

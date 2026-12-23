@@ -202,6 +202,9 @@ mn_pow2(int k)
 #define MN_LN2_LO 1.90821492927058770002e-10
 #define MN_INV_LN2 1.44269504088896338700e+00
 
+/* The logarithm is defined below; pow reaches for it here. */
+static mn_dd mn_log_dd(double x);
+
 /* exp overflows above this and rounds to zero below the second. */
 #define MN_EXP_OVERFLOW 7.09782712893383973096e+02
 #define MN_EXP_UNDERFLOW (-7.45133219101941108420e+02)
@@ -219,37 +222,41 @@ mn_pow2(int k)
  * result is within one ulp of the exact value everywhere, and within half an
  * ulp except in the subnormal range, where the scaling rounds twice.
  */
-double
-menai_exp(double x)
+/*
+ * A quiet NaN and an infinity as bit patterns: the constants the special cases
+ * return, written this way so the compiler cannot fold a value the standard
+ * leaves unspecified.
+ */
+static double
+mn_nan(void)
 {
-    if (x != x) {
-        return x;
-    }
+    union {
+        uint64_t bits;
+        double value;
+    } u;
 
-    if (x > MN_EXP_OVERFLOW) {
-        union {
-            uint64_t bits;
-            double value;
-        } inf;
-        inf.bits = (uint64_t)0x7FF << 52;
-        return inf.value;
-    }
+    u.bits = (uint64_t)0x7FF8000000000000ULL;
+    return u.value;
+}
 
-    if (x < MN_EXP_UNDERFLOW) {
-        return 0.0;
-    }
+static double
+mn_inf(int negative)
+{
+    union {
+        uint64_t bits;
+        double value;
+    } u;
 
-    double scaled = x * MN_INV_LN2;
-    int k = (int)(scaled >= 0.0 ? scaled + 0.5 : scaled - 0.5);
+    u.bits = (uint64_t)(negative ? 0xFFF : 0x7FF) << 52;
+    return u.value;
+}
 
-    double kd = (double)k;
-    mn_dd r = {x, 0.0};
-    mn_dd t = {-kd * MN_LN2_HI, 0.0};
-    r = mn_dd_add(r, t);
-    t.hi = -kd * MN_LN2_LO;
-    t.lo = 0.0;
-    r = mn_dd_add(r, t);
-
+/*
+ * mn_exp_dd — exp(r) as a double-double, for |r| at most ln2/2.
+ */
+static mn_dd
+mn_exp_dd(mn_dd r)
+{
     mn_dd term = {1.0, 0.0};
     mn_dd sum = {1.0, 0.0};
     for (int n = 1; n <= MN_EXP_TERMS; n++) {
@@ -258,32 +265,224 @@ menai_exp(double x)
         sum = mn_dd_add(sum, term);
     }
 
+    return sum;
+}
+
+/*
+ * mn_scale_pow2 — v * 2^k, rounded once.
+ *
+ * The normal range scales both halves by 2^k, which is exact, and rounds once
+ * on the sum.  The subnormal range scales by 2^(k+512), combines, and scales by
+ * 2^-512: the first step is exact and the second is the rounding into the
+ * subnormal range.
+ */
+static double
+mn_scale_pow2(mn_dd v, int k)
+{
     if (k > 1023) {
-        union {
-            uint64_t bits;
-            double value;
-        } inf;
-        inf.bits = (uint64_t)0x7FF << 52;
-        return inf.value;
+        return mn_inf(0);
     }
 
     if (k >= -1021) {
         double scale = mn_pow2(k);
-        double hi = sum.hi * scale;
-        double lo = sum.lo * scale;
+        double hi = v.hi * scale;
+        double lo = v.lo * scale;
         return hi + lo;
     }
 
-    /*
-     * The result is subnormal.  Scale by 2^(k+512), combine, then by 2^-512:
-     * the first step is exact and the second is the rounding into the subnormal
-     * range, so at most one rounding is lost here beyond the usual one.
-     */
     double scale = mn_pow2(k + 512);
-    double hi = sum.hi * scale;
-    double lo = sum.lo * scale;
+    double hi = v.hi * scale;
+    double lo = v.lo * scale;
     double combined = hi + lo;
     return combined * mn_pow2(-512);
+}
+
+/*
+ * mn_exp_general — exp(x) for a double-double argument, to within one unit in
+ * the last place.
+ *
+ * The reduction takes k = round(x / ln2) from the high half and subtracts
+ * k * ln2 exactly in two parts, leaving a double-double remainder that the
+ * series evaluates.  The exponent is recovered by scaling.
+ */
+static double
+mn_exp_general(mn_dd x)
+{
+    if (!(x.hi - x.hi == 0.0)) {
+        if (x.hi != x.hi) {
+            return mn_nan();
+        }
+
+        return x.hi > 0.0 ? mn_inf(0) : 0.0;
+    }
+
+    if (x.hi > MN_EXP_OVERFLOW + 1.0) {
+        return mn_inf(0);
+    }
+
+    if (x.hi < MN_EXP_UNDERFLOW - 1.0) {
+        return 0.0;
+    }
+
+    double scaled = x.hi * MN_INV_LN2;
+    int k = (int)(scaled >= 0.0 ? scaled + 0.5 : scaled - 0.5);
+
+    double kd = (double)k;
+    mn_dd t = {-kd * MN_LN2_HI, 0.0};
+    mn_dd r = mn_dd_add(x, t);
+    t.hi = -kd * MN_LN2_LO;
+    r = mn_dd_add(r, t);
+
+    return mn_scale_pow2(mn_exp_dd(r), k);
+}
+
+double
+menai_exp(double x)
+{
+    mn_dd argument = {x, 0.0};
+    return mn_exp_general(argument);
+}
+
+/*
+ * menai_exp2 — 2^x, to within one unit in the last place.
+ *
+ * 2^x is e^(x ln2): the product x * ln2 is taken to double-double before the
+ * exponential, which is what keeps an argument near the ends of the range from
+ * losing the bits that the multiplication would round away.
+ */
+double
+menai_exp2(double x)
+{
+    if (x != x) {
+        return x;
+    }
+
+    if (x > 1024.0) {
+        return mn_inf(0);
+    }
+
+    if (x < -1075.0) {
+        return 0.0;
+    }
+
+    mn_dd ln2 = {MN_LN2_HI, MN_LN2_LO};
+    mn_dd argument = mn_dd_mul((mn_dd){x, 0.0}, ln2);
+    return mn_exp_general(argument);
+}
+
+/* |x| at or below this evaluates expm1 from the series rather than exp(x) - 1. */
+#define MN_EXPM1_SMALL 0.34657359027997264
+
+/*
+ * menai_expm1 — e^x - 1, to within one unit in the last place.
+ *
+ * A small argument subtracts 1 from the double-double exponential, which keeps
+ * every bit the subtraction would otherwise cancel; a larger one is at least
+ * 0.4 in magnitude, so subtracting 1 from the rounded exponential loses
+ * nothing observable.
+ */
+double
+menai_expm1(double x)
+{
+    if (x != x) {
+        return x;
+    }
+
+    if (x == 0.0) {
+        return x;
+    }
+
+    if (x == mn_inf(0)) {
+        return x;
+    }
+
+    if (x == mn_inf(1)) {
+        return -1.0;
+    }
+
+    double ax = x < 0.0 ? -x : x;
+    if (ax <= MN_EXPM1_SMALL) {
+        mn_dd e = mn_exp_dd((mn_dd){x, 0.0});
+        mn_dd one = {1.0, 0.0};
+        mn_dd d = mn_dd_sub(e, one);
+        return d.hi + d.lo;
+    }
+
+    return menai_exp(x) - 1.0;
+}
+
+/*
+ * mn_integer_parity — -1 when y is not an integer, 1 when it is an odd one and
+ * 0 when it is an even one.  Every double at or above 2^53 is an even integer,
+ * so only the range below it is inspected.
+ */
+static int
+mn_integer_parity(double y)
+{
+    if (y >= 9007199254740992.0 || y <= -9007199254740992.0) {
+        return 0;
+    }
+
+    long long value = (long long)y;
+    if ((double)value != y) {
+        return -1;
+    }
+
+    return (value & 1) != 0 ? 1 : 0;
+}
+
+/*
+ * menai_pow — x^y, to within one unit in the last place.
+ *
+ * |x|^y is e^(y ln |x|) with the logarithm and the product both carried in
+ * double-double.  A negative base has a real power only for an integer
+ * exponent, where the sign is the exponent's parity; anything else is NaN, as
+ * the C library's pow returns.
+ */
+double
+menai_pow(double x, double y)
+{
+    if (x != x || y != y) {
+        return mn_nan();
+    }
+
+    if (y == 0.0) {
+        return 1.0;
+    }
+
+    if (x == 1.0) {
+        return 1.0;
+    }
+
+    if (y == 1.0) {
+        return x;
+    }
+
+    if (x == 0.0) {
+        return y > 0.0 ? 0.0 : mn_inf(0);
+    }
+
+    int sign = 0;
+    double ax = x;
+    if (x < 0.0) {
+        int parity = mn_integer_parity(y);
+        if (parity < 0) {
+            return mn_nan();
+        }
+
+        sign = parity;
+        ax = -x;
+    }
+
+    if (ax == mn_inf(0)) {
+        double r = y > 0.0 ? mn_inf(0) : 0.0;
+        return sign != 0 ? -r : r;
+    }
+
+    mn_dd lnx = mn_log_dd(ax);
+    mn_dd product = mn_dd_mul((mn_dd){y, 0.0}, lnx);
+    double r = mn_exp_general(product);
+    return sign != 0 ? -r : r;
 }
 
 /* sqrt(2): the mantissa is reduced below this so that |log m| <= ln2/2. */

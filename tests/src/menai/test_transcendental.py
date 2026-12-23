@@ -88,6 +88,30 @@ def _oracle_logn(a: float, b: float) -> float:
         return float(Decimal(a).ln() / Decimal(b).ln())
 
 
+def _oracle_exp2(x: float) -> float:
+    """2^x to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        return float((Decimal(x) * Decimal(2).ln()).exp())
+
+
+def _oracle_expm1(x: float) -> float:
+    """e^x - 1 to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 130
+        return float(Decimal(x).exp() - Decimal(1))
+
+
+def _oracle_pow(x: float, y: float) -> float:
+    """x^y to the nearest double, computed in decimal arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        if x < 0.0:
+            magnitude = float(Decimal(-x) ** Decimal(y))
+            return -magnitude if int(y) % 2 != 0 else magnitude
+        return float(Decimal(x) ** Decimal(y))
+
+
 def _runtime_list(literals: list[str], body: str) -> str:
     """
     Apply `body` to every literal at run time.
@@ -324,3 +348,68 @@ class TestLogFamily:
         assert menai.evaluate("(float-log1p -1.0)") == float("-inf")
         assert menai.evaluate("(float-log2 8.0)") == 3.0
         assert menai.evaluate("(float-log10 1000.0)") == 3.0
+
+
+class TestExpFamily:
+    """float-exp2, float-expm1 and float-expn (pow), each to one ulp."""
+
+    def test_exp2_fixed(self, menai):
+        """exp2 over a fixed set is within the bound of the oracle."""
+        inputs = [0.0, 1.0, -1.0, 0.5, -0.5, 10.0, -10.0, 300.0, -300.0, 1023.0, -1074.0, 1e-10]
+        body = "(float-exp2 (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in inputs], body))
+        for x, value in zip(inputs, got):
+            assert _ulps(value, _oracle_exp2(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_expm1_fixed(self, menai):
+        """expm1 over a fixed set is within the bound of the oracle."""
+        inputs = [1e-20, 1e-10, -1e-10, 0.1, -0.1, 0.5, -0.5, 1.0, -1.0, 20.0, -20.0, 700.0, -700.0]
+        body = "(float-expm1 (struct-get box 'f{index}))"
+        got = menai.evaluate(_runtime_list([repr(x) for x in inputs], body))
+        for x, value in zip(inputs, got):
+            assert _ulps(value, _oracle_expm1(x)) <= _BOUND_ULPS, (x, value)
+
+    def test_pow_fixed(self, menai):
+        """expn (pow) over a fixed set is within the bound of the oracle."""
+        pairs = [
+            (2.0, 10.0),
+            (2.0, 0.5),
+            (10.0, 3.0),
+            (0.5, -2.0),
+            (-2.0, 3.0),
+            (-2.0, 2.0),
+            (1.5, 100.0),
+            (10.0, 0.0),
+            (9.0, -0.5),
+            (0.9, 1000.0),
+            (7.0, -3.0),
+        ]
+        expressions = " ".join(f"(float-expn {a!r} {b!r})" for a, b in pairs)
+        got = menai.evaluate(f"(list {expressions})")
+        for (a, b), value in zip(pairs, got):
+            assert _ulps(value, _oracle_pow(a, b)) <= _BOUND_ULPS, (a, b, value)
+
+    def test_folded_and_runtime_agree(self, menai):
+        """Folded constants match the run-time instructions."""
+        cases = [
+            ("(float-exp2 3.0)", ["3.0"], "(float-exp2 (struct-get box 'f{index}))"),
+            ("(float-expm1 0.5)", ["0.5"], "(float-expm1 (struct-get box 'f{index}))"),
+            ("(float-expn 2.0 10.0)", ["2.0"], "(float-expn (struct-get box 'f{index}) 10.0)"),
+        ]
+        for expression, literals, body in cases:
+            folded = menai.evaluate(expression)
+            runtime = menai.evaluate(_runtime_list(literals, body))[0]
+            assert folded == runtime, expression
+
+    def test_special_cases(self, menai):
+        """The ends of the range and the degenerate powers."""
+        assert menai.evaluate("(float-exp2 0.0)") == 1.0
+        assert menai.evaluate("(float-exp2 10.0)") == 1024.0
+        assert math.isinf(menai.evaluate("(float-exp2 1024.0)"))
+        assert menai.evaluate("(float-exp2 -1075.0)") == 0.0
+        assert menai.evaluate("(float-expm1 0.0)") == 0.0
+        assert menai.evaluate("(float-expn 0.0 0.0)") == 1.0
+        assert menai.evaluate("(float-expn 5.0 0.0)") == 1.0
+        assert menai.evaluate("(float-expn 5.0 1.0)") == 5.0
+        assert menai.evaluate("(float-expn 0.0 3.0)") == 0.0
+        assert math.isnan(menai.evaluate("(float-expn -8.0 0.5)"))

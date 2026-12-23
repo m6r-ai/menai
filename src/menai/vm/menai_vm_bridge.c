@@ -3034,6 +3034,55 @@ menai_vm_c_fold_logn(PyObject *self, PyObject *args)
 }
 
 static PyObject *
+menai_vm_c_fold_exp2(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_exp2);
+}
+
+static PyObject *
+menai_vm_c_fold_expm1(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_expm1);
+}
+
+/*
+ * menai_vm_c_fold_expn — compile-time fold of (float-expn a b).
+ */
+static PyObject *
+menai_vm_c_fold_expn(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_a;
+    PyObject *py_b;
+    if (!PyArg_ParseTuple(args, "OOO", &capsule, &py_a, &py_b)) {
+        return NULL;
+    }
+
+    MenaiVMState *vs = (MenaiVMState *)PyCapsule_GetPointer(capsule, "menai_vm_state");
+    if (!vs) {
+        return NULL;
+    }
+
+    if (!PyFloat_Check(py_a) || !PyFloat_Check(py_b)) {
+        Py_RETURN_NONE;
+    }
+
+    return PyFloat_FromDouble(menai_pow(PyFloat_AS_DOUBLE(py_a), PyFloat_AS_DOUBLE(py_b)));
+}
+
+static PyObject *
 menai_vm_c_fold_trim_left(PyObject *self, PyObject *args)
 {
     PyObject *capsule;
@@ -3611,6 +3660,24 @@ static PyMethodDef menai_vm_c_methods[] = {
         menai_vm_c_fold_logn,
         METH_VARARGS,
         "Compile-time fold: float-logn using the C VM's own implementation."
+    },
+    {
+        "fold_exp2",
+        menai_vm_c_fold_exp2,
+        METH_VARARGS,
+        "Compile-time fold: float-exp2 using the C VM's own implementation."
+    },
+    {
+        "fold_expm1",
+        menai_vm_c_fold_expm1,
+        METH_VARARGS,
+        "Compile-time fold: float-expm1 using the C VM's own implementation."
+    },
+    {
+        "fold_expn",
+        menai_vm_c_fold_expn,
+        METH_VARARGS,
+        "Compile-time fold: float-expn using the C VM's own implementation."
     },
     {
         "decode_artifact",
