@@ -1335,8 +1335,8 @@ encode_value(MenaiVMState *vs, const CodeList *units, MenaiValue *value, Artifac
             return -1;
         }
 
-        if (menai_is_fixnum(value)) {
-            int64_t n = menai_fixnum_value(value);
+        if (menai_integer_is_inline(value)) {
+            int64_t n = menai_inline_integer_value(value);
             if (n == 0) {
                 return buf_u8(buf, 0, error) | buf_u32(buf, 0, error);
             }

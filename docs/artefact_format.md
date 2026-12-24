@@ -21,13 +21,13 @@ The encoding is deliberately close to the VM's own representation, but it is not
 representation, and an implementation must not conflate the two.
 
 - **Integers.** A magnitude is stored exactly as `MenaiBigInt` stores it: base-2³² limbs,
-  least significant first. A C implementation copies the limb array. Whether a value is a
-  fixnum is a property of the value, not of the encoding: a reader must *narrow* a decoded
-  integer to the fixnum range when it fits there, and the tag it then carries is an
+  least significant first. A C implementation copies the limb array. Whether a value is an
+  inline integer is a property of the value, not of the encoding: a reader must *narrow* a
+  decoded integer to the inline range when it fits there, and the tag it then carries is an
   implementation detail that the artefact never records. Storing every integer as a limb
-  array and leaving it boxed would be a correct but wasteful reader; storing a fixnum's
-  value in the record would be incorrect, because it would make the encoding depend on a
-  width that differs between targets.
+  array and leaving it boxed would be a correct but wasteful reader; storing an inline
+  integer's value in the record would be incorrect, because it would make the encoding depend
+  on a width that differs between targets.
 - **Strings.** Stored as UTF-8 and expanded on load. The VM's strings are sequences of
   code points, so the expansion is a conversion, not a memcpy, and a reader must refuse
   malformed UTF-8 rather than substituting.

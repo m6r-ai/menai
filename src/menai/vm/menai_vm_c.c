@@ -32,9 +32,9 @@
 #endif
 
 /*
- * Portable overflow-detecting arithmetic for the fixnum fast paths.
+ * Portable overflow-detecting arithmetic for the inline integer fast paths.
  *
- * The operands and the result are int64_t rather than long because the fixnum
+ * The operands and the result are int64_t rather than long because the inline integer
  * payload is 61 bits wide on every target, while a C long is 32 bits on Windows.
  * Computing in long would narrow the operands, so a value the payload already
  * holds would be reported as overflowing.
@@ -43,10 +43,10 @@
  * _menai_shl_overflow(a, shift, &result) returns 1 if a<<shift overflows int64_t.
  * The caller must ensure 0 <= shift < (int64_t)(sizeof(int64_t) * 8).
  *
- * Addition and subtraction of two fixnums need no equivalent.  Each operand is
+ * Addition and subtraction of two inline integers need no equivalent.  Each operand is
  * within +/-2^60, so the result is within +/-2^61 and cannot overflow an
- * int64_t: those opcodes compute in the int64_t scratch and then build a fixnum,
- * boxing only the results that leave the fixnum range.
+ * int64_t: those opcodes compute in the int64_t scratch and then build an inline integer,
+ * boxing only the results that leave the inline integer range.
  */
 #if defined(__GNUC__) || defined(__clang__)
 #define _menai_mul_overflow(a, b, rp) __builtin_mul_overflow((a), (b), (rp))
@@ -56,7 +56,7 @@ _menai_mul_overflow(int64_t a, int64_t b, int64_t *r) {
     /*
      * Multiply with wrapping unsigned arithmetic, then verify the product by
      * dividing it back.  A double cannot do this check: the product of two
-     * fixnums needs far more than a double's 53-bit mantissa, so an out-of-range
+     * inline integers needs far more than a double's 53-bit mantissa, so an out-of-range
      * product rounds to a value that still compares inside the range.
      */
     *r = (int64_t)((uint64_t)a * (uint64_t)b);
@@ -288,15 +288,16 @@ reserve_trace(MenaiVMState *vs, MenaiCodeObject *code)
 /*
  * Integer accessors that span both representations.
  *
- * An integer is a fixnum immediate, or a boxed MenaiInteger holding a MenaiBigInt.
- * Callers that only look at fixnums (the fast paths) use menai_is_fixnum directly;
- * everything below is for the general case, where a value may be either form.
+ * An integer is either an inline integer or a boxed MenaiInteger holding a
+ * MenaiBigInt.  Callers that only look at inline integers (the fast paths) use
+ * menai_integer_is_inline directly; everything below is for the general case, where
+ * a value may be either form.
  */
 
 /*
- * menai_integer_boxed — the boxed view of an integer known not to be a fixnum.
+ * menai_integer_boxed — the boxed view of an integer known not to be an inline integer.
  *
- * A slow path that has already established that a value is not a fixnum needs the
+ * A slow path that has already established that a value is not an inline integer needs the
  * MenaiInteger view to reach the bignum.  Naming the narrowing keeps the claim in
  * one place per handler rather than repeating a cast at every field access, and
  * mirrors how the type predicates treat the two representations as one type.
@@ -309,13 +310,13 @@ menai_integer_boxed(MenaiValue *val)
 
 /*
  * menai_integer_is_big — the value is a bignum, which is the only boxed integer
- * form, so this is simply "not a fixnum" for a value already known to be an
+ * form, so this is simply "not an inline integer" for a value already known to be an
  * integer.
  */
 static inline int
 menai_integer_is_big(MenaiValue *val)
 {
-    return !menai_is_fixnum(val);
+    return !menai_integer_is_inline(val);
 }
 
 /*
@@ -326,19 +327,19 @@ menai_integer_is_big(MenaiValue *val)
 static inline int
 menai_integer_to_menai_bigint(MenaiVMState *vs, MenaiValue *val, MenaiBigInt *out)
 {
-    if (menai_is_fixnum(val)) {
-        return menai_bigint_from_int64(vs, menai_fixnum_value(val), out);
+    if (menai_integer_is_inline(val)) {
+        return menai_bigint_from_int64(vs, menai_inline_integer_value(val), out);
     }
 
     return menai_bigint_copy(vs, &menai_integer_boxed(val)->big, out);
 }
 
 /*
- * menai_integer_to_int64 — the value as an int64_t, whether fixnum or boxed.
+ * menai_integer_to_int64 — the value as an int64_t, whether inline or boxed.
  *
  * Returns 0 on success and MENAI_ERR_OVERFLOW if the value is a bignum too wide
- * for an int64_t.  The fixnum payload is exactly the width of an int64_t, so a
- * fixnum always succeeds.
+ * for an int64_t.  The inline integer payload is exactly the width of an int64_t, so
+ * an inline integer always succeeds.
  *
  * This is for an operand that carries a value, where a bignum is a legitimate
  * argument and must be decoded: SWITCH_INTEGER compares the scrutinee against a
@@ -347,14 +348,14 @@ menai_integer_to_menai_bigint(MenaiVMState *vs, MenaiValue *val, MenaiBigInt *ou
  *
  * An operand that carries a size — an index, an offset, a slice bound, a radix,
  * a codepoint or a shift count — can never be satisfied by a bignum.  Those
- * opcodes use menai_integer_to_fixnum instead, which refuses one without
+ * opcodes use menai_integer_to_inline instead, which refuses one without
  * decoding it.
  */
 static inline int
 menai_integer_to_int64(MenaiValue *val, int64_t *out)
 {
-    if (menai_is_fixnum(val)) {
-        *out = menai_fixnum_value(val);
+    if (menai_integer_is_inline(val)) {
+        *out = menai_inline_integer_value(val);
         return 0;
     }
 
@@ -409,8 +410,8 @@ menai_integer_to_uint64(MenaiValue *val, uint64_t *out)
      * unsigned range reaches past INT64_MAX, and an unsigned 64-bit value above
      * that is stored as a bignum.
      */
-    if (menai_is_fixnum(val)) {
-        int64_t wide = menai_fixnum_value(val);
+    if (menai_integer_is_inline(val)) {
+        int64_t wide = menai_inline_integer_value(val);
         if (wide < 0) {
             return -1;
         }
@@ -423,8 +424,8 @@ menai_integer_to_uint64(MenaiValue *val, uint64_t *out)
 }
 
 /*
- * menai_integer_to_fixnum — extract the value of an integer that must be a
- * fixnum, treating a bignum as a failure.
+ * menai_integer_to_inline — extract the value of an integer that must be inline,
+ * treating a bignum as a failure.
  *
  * Returns 0 on success and MENAI_ERR_OVERFLOW for a bignum.  Every opcode that
  * takes a size uses this: an index, an offset, a slice bound, a field index, a
@@ -439,19 +440,19 @@ menai_integer_to_uint64(MenaiValue *val, uint64_t *out)
  * menai_integer_to_int64 and its own range check instead.
  *
  * A value that is not an integer at all must never reach this: the guard
- * opcodes prove the operand's type first, so for the caller "not a fixnum" is
+ * opcodes prove the operand's type first, so for the caller "not an inline integer" is
  * exactly "bignum".
  *
  * The destination is a ssize_t because that is what the surrounding length,
- * capability and offset arithmetic uses.  A fixnum payload is 61 bits and a
+ * capability and offset arithmetic uses.  An inline integer payload is 61 bits and a
  * ssize_t is pointer-width; the two agree in width on every supported platform,
  * which menai_vm_c.h asserts at compile time.
  */
 static inline int
-menai_integer_to_fixnum(MenaiValue *val, ssize_t *out)
+menai_integer_to_inline(MenaiValue *val, ssize_t *out)
 {
-    if (MENAI_LIKELY(menai_is_fixnum(val))) {
-        *out = (ssize_t)menai_fixnum_value(val);
+    if (MENAI_LIKELY(menai_integer_is_inline(val))) {
+        *out = (ssize_t)menai_inline_integer_value(val);
         return 0;
     }
 
@@ -465,8 +466,8 @@ menai_integer_to_fixnum(MenaiValue *val, ssize_t *out)
 static inline int
 menai_integer_is_zero(MenaiValue *val)
 {
-    if (menai_is_fixnum(val)) {
-        return menai_fixnum_value(val) == 0;
+    if (menai_integer_is_inline(val)) {
+        return menai_inline_integer_value(val) == 0;
     }
 
     return ((MenaiInteger *)val)->big.sign == 0;
@@ -475,8 +476,8 @@ menai_integer_is_zero(MenaiValue *val)
 static inline int
 menai_integer_sign(MenaiValue *val)
 {
-    if (menai_is_fixnum(val)) {
-        int64_t v = menai_fixnum_value(val);
+    if (menai_integer_is_inline(val)) {
+        int64_t v = menai_inline_integer_value(val);
         return v < 0 ? -1 : (v > 0 ? 1 : 0);
     }
 
@@ -2045,7 +2046,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiFunction *f = (MenaiFunction *)frame_regs[src0];
             int min_a = f->bytecode->is_variadic ? f->bytecode->param_count - 1 : f->bytecode->param_count;
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum(min_a);
+            frame_regs[dest] = menai_make_inline_integer(min_a);
             break;
         }
 
@@ -2100,8 +2101,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
-            if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b))) {
-                bool_store(vs, frame_regs, dest, menai_fixnum_value(a) < menai_fixnum_value(b));
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
+                bool_store(vs, frame_regs, dest, menai_inline_integer_value(a) < menai_inline_integer_value(b));
                 break;
             }
 
@@ -2123,8 +2124,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            const MenaiBigInt *pa = !menai_is_fixnum(a) ? ma : &tmp_a;
-            const MenaiBigInt *pb = !menai_is_fixnum(b) ? mb : &tmp_b;
+            const MenaiBigInt *pa = !menai_integer_is_inline(a) ? ma : &tmp_a;
+            const MenaiBigInt *pb = !menai_integer_is_inline(b) ? mb : &tmp_b;
             bool_store(vs, frame_regs, dest, menai_bigint_lt(pa, pb));
 
             menai_bigint_final(vs, &tmp_a);
@@ -2137,8 +2138,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
-            if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b))) {
-                bool_store(vs, frame_regs, dest, menai_fixnum_value(a) > menai_fixnum_value(b));
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
+                bool_store(vs, frame_regs, dest, menai_inline_integer_value(a) > menai_inline_integer_value(b));
                 break;
             }
 
@@ -2160,8 +2161,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            const MenaiBigInt *pa = !menai_is_fixnum(a) ? ma : &tmp_a;
-            const MenaiBigInt *pb = !menai_is_fixnum(b) ? mb : &tmp_b;
+            const MenaiBigInt *pa = !menai_integer_is_inline(a) ? ma : &tmp_a;
+            const MenaiBigInt *pb = !menai_integer_is_inline(b) ? mb : &tmp_b;
             bool_store(vs, frame_regs, dest, menai_bigint_gt(pa, pb));
 
             menai_bigint_final(vs, &tmp_a);
@@ -2174,8 +2175,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
-            if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b))) {
-                bool_store(vs, frame_regs, dest, menai_fixnum_value(a) <= menai_fixnum_value(b));
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
+                bool_store(vs, frame_regs, dest, menai_inline_integer_value(a) <= menai_inline_integer_value(b));
                 break;
             }
 
@@ -2197,8 +2198,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            const MenaiBigInt *pa = !menai_is_fixnum(a) ? ma : &tmp_a;
-            const MenaiBigInt *pb = !menai_is_fixnum(b) ? mb : &tmp_b;
+            const MenaiBigInt *pa = !menai_integer_is_inline(a) ? ma : &tmp_a;
+            const MenaiBigInt *pb = !menai_integer_is_inline(b) ? mb : &tmp_b;
             bool_store(vs, frame_regs, dest, menai_bigint_le(pa, pb));
 
             menai_bigint_final(vs, &tmp_a);
@@ -2211,8 +2212,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
-            if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b))) {
-                bool_store(vs, frame_regs, dest, menai_fixnum_value(a) >= menai_fixnum_value(b));
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
+                bool_store(vs, frame_regs, dest, menai_inline_integer_value(a) >= menai_inline_integer_value(b));
                 break;
             }
 
@@ -2234,8 +2235,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            const MenaiBigInt *pa = !menai_is_fixnum(a) ? ma : &tmp_a;
-            const MenaiBigInt *pb = !menai_is_fixnum(b) ? mb : &tmp_b;
+            const MenaiBigInt *pa = !menai_integer_is_inline(a) ? ma : &tmp_a;
+            const MenaiBigInt *pb = !menai_integer_is_inline(b) ? mb : &tmp_b;
             bool_store(vs, frame_regs, dest, menai_bigint_ge(pa, pb));
 
             menai_bigint_final(vs, &tmp_a);
@@ -2246,22 +2247,22 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_INTEGER_ABS: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
 
-            if (menai_is_fixnum(a)) {
+            if (menai_integer_is_inline(a)) {
                 /*
-                 * A fixnum is within +/-2^60, so negating the magnitude cannot
-                 * overflow the int64_t scratch.  |MENAI_FIXNUM_MIN| is one more
-                 * than MENAI_FIXNUM_MAX, so that magnitude is the only result
-                 * that leaves the fixnum range.
+                 * An inline integer is within +/-2^60, so negating the magnitude cannot
+                 * overflow the int64_t scratch.  |MENAI_INLINE_INTEGER_MIN| is one more
+                 * than MENAI_INLINE_INTEGER_MAX, so that magnitude is the only result
+                 * that leaves the inline integer range.
                  */
-                int64_t sv = menai_fixnum_value(a);
+                int64_t sv = menai_inline_integer_value(a);
                 int64_t magnitude = sv < 0 ? -sv : sv;
-                if (MENAI_LIKELY(menai_fixnum_in_range(magnitude))) {
+                if (MENAI_LIKELY(menai_integer_fits_inline(magnitude))) {
                     menai_value_release(vs, frame_regs[dest]);
-                    frame_regs[dest] = menai_make_fixnum(magnitude);
+                    frame_regs[dest] = menai_make_inline_integer(magnitude);
                     break;
                 }
 
-                MenaiValue *r = alloc_menai_integer_from_long(vs, magnitude);
+                MenaiValue *r = alloc_menai_integer_from_int64(vs, magnitude);
                 if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
@@ -2293,21 +2294,21 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_INTEGER_NEG: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
 
-            if (menai_is_fixnum(a)) {
+            if (menai_integer_is_inline(a)) {
                 /*
-                 * A fixnum is within +/-2^60, so negating it cannot overflow the
-                 * int64_t scratch.  Negating MENAI_FIXNUM_MIN is the only case
-                 * that leaves the fixnum range.
+                 * An inline integer is within +/-2^60, so negating it cannot overflow the
+                 * int64_t scratch.  Negating MENAI_INLINE_INTEGER_MIN is the only case
+                 * that leaves the inline integer range.
                  */
-                int64_t sv = menai_fixnum_value(a);
+                int64_t sv = menai_inline_integer_value(a);
                 int64_t negated = -sv;
-                if (MENAI_LIKELY(menai_fixnum_in_range(negated))) {
+                if (MENAI_LIKELY(menai_integer_fits_inline(negated))) {
                     menai_value_release(vs, frame_regs[dest]);
-                    frame_regs[dest] = menai_make_fixnum(negated);
+                    frame_regs[dest] = menai_make_inline_integer(negated);
                     break;
                 }
 
-                MenaiValue *r = alloc_menai_integer_from_long(vs, negated);
+                MenaiValue *r = alloc_menai_integer_from_int64(vs, negated);
                 if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
@@ -2339,14 +2340,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_INTEGER_BIT_NOT: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
 
-            if (MENAI_LIKELY(menai_is_fixnum(a))) {
+            if (MENAI_LIKELY(menai_integer_is_inline(a))) {
                 /*
-                 * ~x is -x - 1, which maps MENAI_FIXNUM_MIN and MENAI_FIXNUM_MAX
+                 * ~x is -x - 1, which maps MENAI_INLINE_INTEGER_MIN and MENAI_INLINE_INTEGER_MAX
                  * onto each other and every value between onto a value between, so
-                 * the result of a fixnum operand is always a fixnum.
+                 * the result of an inline integer operand is always an inline integer.
                  */
                 menai_value_release(vs, frame_regs[dest]);
-                frame_regs[dest] = menai_make_fixnum(~menai_fixnum_value(a));
+                frame_regs[dest] = menai_make_inline_integer(~menai_inline_integer_value(a));
                 break;
             }
 
@@ -2382,20 +2383,20 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
-            if (menai_is_fixnum(a) && menai_is_fixnum(b)) {
+            if (menai_integer_is_inline(a) && menai_integer_is_inline(b)) {
                 /*
-                 * Two fixnums are within +/-2^60, so their sum is within +/-2^61
+                 * Two inline integers are within +/-2^60, so their sum is within +/-2^61
                  * and the int64_t scratch cannot overflow.  A sum that leaves the
-                 * fixnum range is the only case that needs a boxed integer.
+                 * inline integer range is the only case that needs a boxed integer.
                  */
-                int64_t lr = menai_fixnum_value(a) + menai_fixnum_value(b);
-                if (MENAI_LIKELY(menai_fixnum_in_range(lr))) {
+                int64_t lr = menai_inline_integer_value(a) + menai_inline_integer_value(b);
+                if (MENAI_LIKELY(menai_integer_fits_inline(lr))) {
                     menai_value_release(vs, frame_regs[dest]);
-                    frame_regs[dest] = menai_make_fixnum(lr);
+                    frame_regs[dest] = menai_make_inline_integer(lr);
                     break;
                 }
 
-                MenaiValue *r = alloc_menai_integer_from_long(vs, lr);
+                MenaiValue *r = alloc_menai_integer_from_int64(vs, lr);
                 if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
@@ -2448,21 +2449,21 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
-            if (menai_is_fixnum(a) && menai_is_fixnum(b)) {
+            if (menai_integer_is_inline(a) && menai_integer_is_inline(b)) {
                 /*
-                 * The difference of two fixnums is bounded by the same +/-2^61,
+                 * The difference of two inline integers is bounded by the same +/-2^61,
                  * so the int64_t scratch cannot overflow, and a difference that
-                 * leaves the fixnum range is the only case that needs a boxed
+                 * leaves the inline integer range is the only case that needs a boxed
                  * integer.
                  */
-                int64_t lr = menai_fixnum_value(a) - menai_fixnum_value(b);
-                if (MENAI_LIKELY(menai_fixnum_in_range(lr))) {
+                int64_t lr = menai_inline_integer_value(a) - menai_inline_integer_value(b);
+                if (MENAI_LIKELY(menai_integer_fits_inline(lr))) {
                     menai_value_release(vs, frame_regs[dest]);
-                    frame_regs[dest] = menai_make_fixnum(lr);
+                    frame_regs[dest] = menai_make_inline_integer(lr);
                     break;
                 }
 
-                MenaiValue *r = alloc_menai_integer_from_long(vs, lr);
+                MenaiValue *r = alloc_menai_integer_from_int64(vs, lr);
                 if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
@@ -2515,18 +2516,18 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
-            if (menai_is_fixnum(a) && menai_is_fixnum(b)) {
-                int64_t la = menai_fixnum_value(a);
-                int64_t lb = menai_fixnum_value(b);
+            if (menai_integer_is_inline(a) && menai_integer_is_inline(b)) {
+                int64_t la = menai_inline_integer_value(a);
+                int64_t lb = menai_inline_integer_value(b);
                 int64_t lr;
                 if (!_menai_mul_overflow(la, lb, &lr)) {
-                    if (MENAI_LIKELY(menai_fixnum_in_range(lr))) {
+                    if (MENAI_LIKELY(menai_integer_fits_inline(lr))) {
                         menai_value_release(vs, frame_regs[dest]);
-                        frame_regs[dest] = menai_make_fixnum(lr);
+                        frame_regs[dest] = menai_make_inline_integer(lr);
                         break;
                     }
 
-                    MenaiValue *r = alloc_menai_integer_from_long(vs, lr);
+                    MenaiValue *r = alloc_menai_integer_from_int64(vs, lr);
                     if (MENAI_UNLIKELY(!r)) {
                         vm_err = MENAI_ERR_NOMEM;
                         goto error;
@@ -2586,9 +2587,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            if (menai_is_fixnum(a) && menai_is_fixnum(b)) {
-                int64_t la = menai_fixnum_value(a);
-                int64_t lb = menai_fixnum_value(b);
+            if (menai_integer_is_inline(a) && menai_integer_is_inline(b)) {
+                int64_t la = menai_inline_integer_value(a);
+                int64_t lb = menai_inline_integer_value(b);
 
                 /* Floor division: round toward negative infinity. */
                 int64_t lq = la / lb;
@@ -2597,14 +2598,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                     lq--;
                 }
 
-                /* MENAI_FIXNUM_MIN / -1 is the only quotient that leaves the range. */
-                if (MENAI_LIKELY(menai_fixnum_in_range(lq))) {
+                /* MENAI_INLINE_INTEGER_MIN / -1 is the only quotient that leaves the range. */
+                if (MENAI_LIKELY(menai_integer_fits_inline(lq))) {
                     menai_value_release(vs, frame_regs[dest]);
-                    frame_regs[dest] = menai_make_fixnum(lq);
+                    frame_regs[dest] = menai_make_inline_integer(lq);
                     break;
                 }
 
-                MenaiValue *r = alloc_menai_integer_from_long(vs, lq);
+                MenaiValue *r = alloc_menai_integer_from_int64(vs, lq);
                 if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
@@ -2663,9 +2664,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            if (menai_is_fixnum(a) && menai_is_fixnum(b)) {
-                int64_t la = menai_fixnum_value(a);
-                int64_t lb = menai_fixnum_value(b);
+            if (menai_integer_is_inline(a) && menai_integer_is_inline(b)) {
+                int64_t la = menai_inline_integer_value(a);
+                int64_t lb = menai_inline_integer_value(b);
 
                 /* Floor modulo: result takes sign of divisor. */
                 int64_t lr = la % lb;
@@ -2675,7 +2676,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
                 /* The result has the divisor's sign and a smaller magnitude. */
                 menai_value_release(vs, frame_regs[dest]);
-                frame_regs[dest] = menai_make_fixnum(lr);
+                frame_regs[dest] = menai_make_inline_integer(lr);
                 break;
             }
 
@@ -2768,16 +2769,16 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
-            if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b))) {
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
                 /*
-                 * A bit operation on two fixnums cannot leave the fixnum range: if
+                 * A bit operation on two inline integers cannot leave the inline integer range: if
                  * either operand is negative the result has bits 61-63 set and is
-                 * therefore no less than MENAI_FIXNUM_MIN, and if neither is, the
+                 * therefore no less than MENAI_INLINE_INTEGER_MIN, and if neither is, the
                  * result has none of those bits set and is no greater than
-                 * MENAI_FIXNUM_MAX.
+                 * MENAI_INLINE_INTEGER_MAX.
                  */
                 menai_value_release(vs, frame_regs[dest]);
-                frame_regs[dest] = menai_make_fixnum(menai_fixnum_value(a) | menai_fixnum_value(b));
+                frame_regs[dest] = menai_make_inline_integer(menai_inline_integer_value(a) | menai_inline_integer_value(b));
                 break;
             }
 
@@ -2822,9 +2823,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
-            if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b))) {
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
                 menai_value_release(vs, frame_regs[dest]);
-                frame_regs[dest] = menai_make_fixnum(menai_fixnum_value(a) & menai_fixnum_value(b));
+                frame_regs[dest] = menai_make_inline_integer(menai_inline_integer_value(a) & menai_inline_integer_value(b));
                 break;
             }
 
@@ -2870,9 +2871,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
-            if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b))) {
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
                 menai_value_release(vs, frame_regs[dest]);
-                frame_regs[dest] = menai_make_fixnum(menai_fixnum_value(a) ^ menai_fixnum_value(b));
+                frame_regs[dest] = menai_make_inline_integer(menai_inline_integer_value(a) ^ menai_inline_integer_value(b));
                 break;
             }
 
@@ -2919,7 +2920,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
             ssize_t shift;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(b, &shift) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(b, &shift) < 0)) {
                 vm_err = MENAI_ERR_SHIFT_TOO_LARGE;
                 goto error;
             }
@@ -2929,17 +2930,17 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b))) {
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
                 int64_t lr;
                 if (shift < (int64_t)(sizeof(int64_t) * 8) &&
-                        !_menai_shl_overflow(menai_fixnum_value(a), shift, &lr)) {
-                    if (MENAI_LIKELY(menai_fixnum_in_range(lr))) {
+                        !_menai_shl_overflow(menai_inline_integer_value(a), shift, &lr)) {
+                    if (MENAI_LIKELY(menai_integer_fits_inline(lr))) {
                         menai_value_release(vs, frame_regs[dest]);
-                        frame_regs[dest] = menai_make_fixnum(lr);
+                        frame_regs[dest] = menai_make_inline_integer(lr);
                         break;
                     }
 
-                    MenaiValue *r = alloc_menai_integer_from_long(vs, lr);
+                    MenaiValue *r = alloc_menai_integer_from_int64(vs, lr);
                     if (MENAI_UNLIKELY(!r)) {
                         vm_err = MENAI_ERR_NOMEM;
                         goto error;
@@ -2984,7 +2985,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
             ssize_t shift;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(b, &shift) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(b, &shift) < 0)) {
                 vm_err = MENAI_ERR_SHIFT_TOO_LARGE;
                 goto error;
             }
@@ -2994,8 +2995,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b))) {
-                int64_t la = menai_fixnum_value(a);
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
+                int64_t la = menai_inline_integer_value(a);
                 int64_t lr;
                 if (shift >= (int64_t)(sizeof(int64_t) * 8)) {
                     /* Arithmetic shift saturates: 0 for non-negative, -1 for negative. */
@@ -3010,9 +3011,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                     lr = (int64_t)~((~(uint64_t)la) >> shift);
                 }
 
-                /* Shifting right cannot increase the magnitude, so lr is a fixnum. */
+                /* Shifting right cannot increase the magnitude, so lr is an inline integer. */
                 menai_value_release(vs, frame_regs[dest]);
-                frame_regs[dest] = menai_make_fixnum(lr);
+                frame_regs[dest] = menai_make_inline_integer(lr);
                 break;
             }
 
@@ -3048,8 +3049,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
-            if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b))) {
-                MenaiValue *val = menai_fixnum_value(a) <= menai_fixnum_value(b) ? (MenaiValue *)a : (MenaiValue *)b;
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
+                MenaiValue *val = menai_inline_integer_value(a) <= menai_inline_integer_value(b) ? (MenaiValue *)a : (MenaiValue *)b;
                 menai_value_retain(val);
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = val;
@@ -3074,8 +3075,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            const MenaiBigInt *pa = !menai_is_fixnum(a) ? ma : &tmp_a;
-            const MenaiBigInt *pb = !menai_is_fixnum(b) ? mb : &tmp_b;
+            const MenaiBigInt *pa = !menai_integer_is_inline(a) ? ma : &tmp_a;
+            const MenaiBigInt *pb = !menai_integer_is_inline(b) ? mb : &tmp_b;
             MenaiValue *val = menai_bigint_le(pa, pb) ? (MenaiValue *)a : (MenaiValue *)b;
             menai_value_retain(val);
             menai_value_release(vs, frame_regs[dest]);
@@ -3091,8 +3092,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
-            if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b))) {
-                MenaiValue *val = menai_fixnum_value(a) >= menai_fixnum_value(b) ? (MenaiValue *)a : (MenaiValue *)b;
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
+                MenaiValue *val = menai_inline_integer_value(a) >= menai_inline_integer_value(b) ? (MenaiValue *)a : (MenaiValue *)b;
                 menai_value_retain(val);
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = val;
@@ -3117,8 +3118,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error;
             }
 
-            const MenaiBigInt *pa = !menai_is_fixnum(a) ? ma : &tmp_a;
-            const MenaiBigInt *pb = !menai_is_fixnum(b) ? mb : &tmp_b;
+            const MenaiBigInt *pa = !menai_integer_is_inline(a) ? ma : &tmp_a;
+            const MenaiBigInt *pb = !menai_integer_is_inline(b) ? mb : &tmp_b;
             MenaiValue *val = menai_bigint_ge(pa, pb) ? (MenaiValue *)a : (MenaiValue *)b;
             menai_value_retain(val);
             menai_value_release(vs, frame_regs[dest]);
@@ -3136,10 +3137,10 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             /* INT64_MIN has no positive counterpart in an int64_t, so its
              * magnitude is not representable and the fast path must not negate it. */
-            if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b) &&
-                             menai_fixnum_value(a) != INT64_MIN && menai_fixnum_value(b) != INT64_MIN)) {
-                uint64_t ua = menai_fixnum_value(a) < 0 ? (uint64_t)(-menai_fixnum_value(a)) : (uint64_t)menai_fixnum_value(a);
-                uint64_t ub = menai_fixnum_value(b) < 0 ? (uint64_t)(-menai_fixnum_value(b)) : (uint64_t)menai_fixnum_value(b);
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b) &&
+                             menai_inline_integer_value(a) != INT64_MIN && menai_inline_integer_value(b) != INT64_MIN)) {
+                uint64_t ua = menai_inline_integer_value(a) < 0 ? (uint64_t)(-menai_inline_integer_value(a)) : (uint64_t)menai_inline_integer_value(a);
+                uint64_t ub = menai_inline_integer_value(b) < 0 ? (uint64_t)(-menai_inline_integer_value(b)) : (uint64_t)menai_inline_integer_value(b);
 
                 while (ub != 0) {
                     uint64_t t = ua % ub;
@@ -3148,13 +3149,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 }
 
                 int64_t gcd = (int64_t)ua;
-                if (MENAI_LIKELY(menai_fixnum_in_range(gcd))) {
+                if (MENAI_LIKELY(menai_integer_fits_inline(gcd))) {
                     menai_value_release(vs, frame_regs[dest]);
-                    frame_regs[dest] = menai_make_fixnum(gcd);
+                    frame_regs[dest] = menai_make_inline_integer(gcd);
                     break;
                 }
 
-                MenaiValue *r = alloc_menai_integer_from_long(vs, gcd);
+                MenaiValue *r = alloc_menai_integer_from_int64(vs, gcd);
                 if (MENAI_UNLIKELY(!r)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
@@ -3209,14 +3210,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             /* lcm(0, n) is 0 for every n, including the case where the other
              * argument is INT64_MIN and its magnitude is not representable. */
-            if (MENAI_LIKELY(menai_is_fixnum(a) && menai_is_fixnum(b) &&
-                             menai_fixnum_value(a) != INT64_MIN && menai_fixnum_value(b) != INT64_MIN)) {
-                uint64_t ua = menai_fixnum_value(a) < 0 ? (uint64_t)(-menai_fixnum_value(a)) : (uint64_t)menai_fixnum_value(a);
-                uint64_t ub = menai_fixnum_value(b) < 0 ? (uint64_t)(-menai_fixnum_value(b)) : (uint64_t)menai_fixnum_value(b);
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b) &&
+                             menai_inline_integer_value(a) != INT64_MIN && menai_inline_integer_value(b) != INT64_MIN)) {
+                uint64_t ua = menai_inline_integer_value(a) < 0 ? (uint64_t)(-menai_inline_integer_value(a)) : (uint64_t)menai_inline_integer_value(a);
+                uint64_t ub = menai_inline_integer_value(b) < 0 ? (uint64_t)(-menai_inline_integer_value(b)) : (uint64_t)menai_inline_integer_value(b);
 
                 if (ua == 0 || ub == 0) {
                     menai_value_release(vs, frame_regs[dest]);
-                    frame_regs[dest] = menai_make_fixnum(0);
+                    frame_regs[dest] = menai_make_inline_integer(0);
                     break;
                 }
 
@@ -3230,9 +3231,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
                 /* Divide before multiplying so the product cannot overflow. */
                 uint64_t lcm = (ua / x) * ub;
-                if (lcm <= (uint64_t)MENAI_FIXNUM_MAX) {
+                if (lcm <= (uint64_t)MENAI_INLINE_INTEGER_MAX) {
                     menai_value_release(vs, frame_regs[dest]);
-                    frame_regs[dest] = menai_make_fixnum((int64_t)lcm);
+                    frame_regs[dest] = menai_make_inline_integer((int64_t)lcm);
                     break;
                 }
             }
@@ -3278,8 +3279,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
 
             double d;
-            if (menai_is_fixnum(a)) {
-                d = (double)menai_fixnum_value(a);
+            if (menai_integer_is_inline(a)) {
+                d = (double)menai_inline_integer_value(a);
             } else {
                 vm_err = menai_bigint_to_double(&menai_integer_boxed(a)->big, &d);
                 if (MENAI_UNLIKELY(vm_err < 0)) {
@@ -3287,7 +3288,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 }
             }
 
-            if (MENAI_LIKELY(menai_float_is_inline(d))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(d))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(d);
                 break;
@@ -3310,7 +3311,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
             ssize_t radix;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(b, &radix) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(b, &radix) < 0)) {
                 vm_err = MENAI_ERR_INVALID_RADIX;
                 goto error;
             }
@@ -3343,7 +3344,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
 
             ssize_t cp;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(a, &cp) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(a, &cp) < 0)) {
                 vm_err = MENAI_ERR_INVALID_CODEPOINT;
                 goto error;
             }
@@ -3422,7 +3423,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_NEG: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = -menai_float_value(a);
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3442,7 +3443,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_ABS: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_fabs(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3464,7 +3465,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             double value = menai_float_value(a) + menai_float_value(b);
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3486,7 +3487,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             double value = menai_float_value(a) - menai_float_value(b);
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3508,7 +3509,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             double value = menai_float_value(a) * menai_float_value(b);
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3536,7 +3537,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             double value = menai_float_value(a) / bv;
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3564,7 +3565,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             double value = menai_floor(menai_float_value(a) / bv);
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3592,7 +3593,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             double value = menai_fmod(menai_float_value(a), bv);
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3612,7 +3613,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_EXP: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_exp(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3634,7 +3635,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             double value = menai_pow(menai_float_value(a), menai_float_value(b));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3660,7 +3661,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             double value = v == 0.0 ? -menai_infinite() : menai_log(v);
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3686,7 +3687,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             double value = v == 0.0 ? -menai_infinite() : menai_log10(v);
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3712,7 +3713,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             double value = v == 0.0 ? -menai_infinite() : menai_log2(v);
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3746,7 +3747,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             double value = av == 0.0 ? -menai_infinite() : menai_logn(av, bv);
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3766,7 +3767,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_SIN: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_sin(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3786,7 +3787,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_COS: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_cos(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3806,7 +3807,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_TAN: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_tan(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3832,7 +3833,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             double value = menai_sqrt(v);
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3852,7 +3853,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_FLOOR: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_floor(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3872,7 +3873,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_CEIL: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_ceil(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3892,7 +3893,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_ROUND: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_round(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3916,7 +3917,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             double av = menai_float_value(a);
             double bv = menai_float_value(b);
             double value = av <= bv ? av : bv;
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3940,7 +3941,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             double av = menai_float_value(a);
             double bv = menai_float_value(b);
             double value = av >= bv ? av : bv;
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3962,7 +3963,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             double value = menai_atan2(menai_float_value(a), menai_float_value(b));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -3982,7 +3983,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_COSH: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_cosh(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -4002,7 +4003,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_SINH: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_sinh(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -4022,7 +4023,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_TANH: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_tanh(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -4048,7 +4049,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             double value = menai_asin(v);
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -4074,7 +4075,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             double value = menai_acos(v);
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -4094,7 +4095,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_ATAN: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_atan(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -4116,7 +4117,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             double value = menai_hypot(menai_float_value(a), menai_float_value(b));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -4136,7 +4137,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_EXP2: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_exp2(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -4156,7 +4157,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_CBRT: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_cbrt(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -4176,7 +4177,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_EXPM1: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_expm1(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -4202,7 +4203,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             double value = v == -1.0 ? -menai_infinite() : menai_log1p(v);
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -4222,7 +4223,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_TRUNC: {
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_trunc(menai_float_value(a));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -4244,7 +4245,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             double value = menai_copysign(menai_float_value(a), menai_float_value(b));
-            if (MENAI_LIKELY(menai_float_is_inline(value))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(value);
                 break;
@@ -4285,7 +4286,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             double frac = menai_modf(menai_float_value(a), &whole);
 
             MenaiValue *r_frac;
-            if (MENAI_LIKELY(menai_float_is_inline(frac))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(frac))) {
                 r_frac = menai_make_inline_float(frac);
             } else {
                 r_frac = alloc_menai_float(vs, frac);
@@ -4296,7 +4297,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             MenaiValue *r_whole;
-            if (MENAI_LIKELY(menai_float_is_inline(whole))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(whole))) {
                 r_whole = menai_make_inline_float(whole);
             } else {
                 r_whole = alloc_menai_float(vs, whole);
@@ -4347,8 +4348,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             /* |mantissa| is in [0.5, 1), which is always inside the inline window. */
             MenaiValue *r_mantissa = menai_make_inline_float(mantissa);
 
-            /* frexp's exponent is in [-1073, 1024], so it is always a fixnum. */
-            MenaiValue *r_exponent = menai_make_fixnum(exponent);
+            /* frexp's exponent is in [-1073, 1024], so it is always an inline integer. */
+            MenaiValue *r_exponent = menai_make_inline_integer(exponent);
 
             MenaiList *head = alloc_menai_list(vs);
             if (MENAI_UNLIKELY(!head)) {
@@ -4404,7 +4405,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int exp = exp_l > INT_MAX ? INT_MAX : (exp_l < INT_MIN ? INT_MIN : (int)exp_l);
             double result = menai_ldexp(menai_float_value(a), exp);
 
-            if (MENAI_LIKELY(menai_float_is_inline(result))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(result))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(result);
                 break;
@@ -4558,7 +4559,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int64_t len = (int64_t)a->length;
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum(len);
+            frame_regs[dest] = menai_make_inline_integer(len);
             break;
         }
 
@@ -4716,7 +4717,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
             ssize_t idx;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(b, &idx) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(b, &idx) < 0)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -4747,7 +4748,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiString *ch = (MenaiString *)operand(constants_items, frame_regs, src2, tag & 4);
 
             ssize_t idx;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(idx_val, &idx) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(idx_val, &idx) < 0)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -4817,13 +4818,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *c = (MenaiValue *)operand(constants_items, frame_regs, src2, tag & 4);
 
             ssize_t start;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(b, &start) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(b, &start) < 0)) {
                 vm_err = MENAI_ERR_SLICE_START_OUT_OF_RANGE;
                 goto error;
             }
 
             ssize_t end;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(c, &end) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(c, &end) < 0)) {
                 vm_err = MENAI_ERR_SLICE_END_OUT_OF_RANGE;
                 goto error;
             }
@@ -4895,7 +4896,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum((int64_t)idx);
+            frame_regs[dest] = menai_make_inline_integer((int64_t)idx);
             break;
         }
 
@@ -5000,7 +5001,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum((int64_t)found);
+            frame_regs[dest] = menai_make_inline_integer((int64_t)found);
             break;
         }
 
@@ -5014,7 +5015,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             int64_t codepoint = (int64_t)a->data[0];
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum(codepoint);
+            frame_regs[dest] = menai_make_inline_integer(codepoint);
             break;
         }
 
@@ -5024,7 +5025,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
             ssize_t radix;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(b, &radix) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(b, &radix) < 0)) {
                 vm_err = MENAI_ERR_INVALID_RADIX;
                 goto error;
             }
@@ -5084,7 +5085,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 break;
             }
 
-            if (MENAI_LIKELY(menai_float_is_inline(dv))) {
+            if (MENAI_LIKELY(menai_float_fits_inline(dv))) {
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = menai_make_inline_float(dv);
                 break;
@@ -5234,7 +5235,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int64_t len = (int64_t)a->length;
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum(len);
+            frame_regs[dest] = menai_make_inline_integer(len);
             break;
         }
 
@@ -5243,7 +5244,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *idx_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             ssize_t offset;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(idx_val, &offset) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(idx_val, &offset) < 0)) {
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS;
                 goto error;
             }
@@ -5256,7 +5257,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             int64_t byte = (int64_t)b->data[offset];
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum(byte);
+            frame_regs[dest] = menai_make_inline_integer(byte);
             break;
         }
 
@@ -5361,13 +5362,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             ssize_t blen = b->length;
 
             ssize_t start;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(start_val, &start) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(start_val, &start) < 0)) {
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS;
                 goto error;
             }
 
             ssize_t end;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(end_val, &end) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(end_val, &end) < 0)) {
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS;
                 goto error;
             }
@@ -5540,7 +5541,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             menai_value_retain((MenaiValue *)result);
             const uint8_t *data = b->data;
             for (ssize_t i = nbytes - 1; i >= 0; i--) {
-                MenaiValue *ival = menai_make_fixnum((int64_t)data[i]);
+                MenaiValue *ival = menai_make_inline_integer((int64_t)data[i]);
                 MenaiList *cell = alloc_menai_list(vs);
                 if (MENAI_UNLIKELY(!cell)) {
                     menai_value_release(vs, ival);
@@ -5705,7 +5706,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             uint32_t crc = menai_crc32(b->data, (size_t)b->length);
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum((int64_t)crc);
+            frame_regs[dest] = menai_make_inline_integer((int64_t)crc);
             break;
         }
 
@@ -5761,7 +5762,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             ssize_t hlen = haystack->length;
             if (nlen == 0) {
                 menai_value_release(vs, frame_regs[dest]);
-                frame_regs[dest] = menai_make_fixnum(0);
+                frame_regs[dest] = menai_make_inline_integer(0);
                 break;
             }
 
@@ -5791,7 +5792,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum((int64_t)found);
+            frame_regs[dest] = menai_make_inline_integer((int64_t)found);
             break;
         }
 
@@ -5829,7 +5830,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum((int64_t)found);
+            frame_regs[dest] = menai_make_inline_integer((int64_t)found);
             break;
         }
 
@@ -5870,7 +5871,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *off_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             ssize_t offset;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(off_val, &offset) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(off_val, &offset) < 0)) {
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS;
                 goto error;
             }
@@ -5883,7 +5884,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             int8_t val = (int8_t)b->data[offset];
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum((int64_t)val);
+            frame_regs[dest] = menai_make_inline_integer((int64_t)val);
             break;
         }
 
@@ -5896,7 +5897,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK); \
             MenaiValue *off_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2); \
             ssize_t offset; \
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(off_val, &offset) < 0)) { \
+            if (MENAI_UNLIKELY(menai_integer_to_inline(off_val, &offset) < 0)) { \
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS; \
                 goto error; \
             } \
@@ -5927,11 +5928,11 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 } \
 \
                 int64_t val64 = (int64_t)sval; \
-                if (MENAI_LIKELY(menai_fixnum_in_range(val64))) { \
+                if (MENAI_LIKELY(menai_integer_fits_inline(val64))) { \
                     menai_value_release(vs, frame_regs[dest]); \
-                    frame_regs[dest] = menai_make_fixnum(val64); \
+                    frame_regs[dest] = menai_make_inline_integer(val64); \
                 } else { \
-                    MenaiValue *r = alloc_menai_integer_from_long(vs, val64); \
+                    MenaiValue *r = alloc_menai_integer_from_int64(vs, val64); \
                     if (MENAI_UNLIKELY(!r)) { \
                         vm_err = MENAI_ERR_NOMEM; \
                         goto error; \
@@ -5961,11 +5962,11 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                     frame_regs[dest] = (MenaiValue *)r; \
                 } else { \
                     int64_t val64 = (int64_t)uval; \
-                    if (MENAI_LIKELY(menai_fixnum_in_range(val64))) { \
+                    if (MENAI_LIKELY(menai_integer_fits_inline(val64))) { \
                         menai_value_release(vs, frame_regs[dest]); \
-                        frame_regs[dest] = menai_make_fixnum(val64); \
+                        frame_regs[dest] = menai_make_inline_integer(val64); \
                     } else { \
-                        MenaiValue *r = alloc_menai_integer_from_long(vs, val64); \
+                        MenaiValue *r = alloc_menai_integer_from_int64(vs, val64); \
                         if (MENAI_UNLIKELY(!r)) { \
                             vm_err = MENAI_ERR_NOMEM; \
                             goto error; \
@@ -6010,7 +6011,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK); \
             MenaiValue *off_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2); \
             ssize_t offset; \
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(off_val, &offset) < 0)) { \
+            if (MENAI_UNLIKELY(menai_integer_to_inline(off_val, &offset) < 0)) { \
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS; \
                 goto error; \
             } \
@@ -6027,7 +6028,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             ctype fval; \
             memcpy(&fval, &bits, sizeof(ctype)); \
             double value = (double)fval; \
-            if (MENAI_LIKELY(menai_float_is_inline(value))) { \
+            if (MENAI_LIKELY(menai_float_fits_inline(value))) { \
                 menai_value_release(vs, frame_regs[dest]); \
                 frame_regs[dest] = menai_make_inline_float(value); \
             } else { \
@@ -6193,7 +6194,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src2 = (int)(word & FIELD_MASK); \
             MenaiValue *v = (MenaiValue *)operand(constants_items, frame_regs, src2, tag & 4); \
             ssize_t offset; \
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(off_val, &offset) < 0)) { \
+            if (MENAI_UNLIKELY(menai_integer_to_inline(off_val, &offset) < 0)) { \
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS; \
                 goto error; \
             } \
@@ -6283,7 +6284,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src2 = (int)(word & FIELD_MASK); \
             MenaiValue *v = (MenaiValue *)operand(constants_items, frame_regs, src2, tag & 4); \
             ssize_t offset; \
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(off_val, &offset) < 0)) { \
+            if (MENAI_UNLIKELY(menai_integer_to_inline(off_val, &offset) < 0)) { \
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS; \
                 goto error; \
             } \
@@ -6330,7 +6331,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *off_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             ssize_t offset;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(off_val, &offset) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(off_val, &offset) < 0)) {
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS;
                 goto error;
             }
@@ -6374,10 +6375,10 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 }
             } else {
                 int64_t value = (int64_t)result;
-                if (MENAI_LIKELY(menai_fixnum_in_range(value))) {
-                    val_result = menai_make_fixnum(value);
+                if (MENAI_LIKELY(menai_integer_fits_inline(value))) {
+                    val_result = menai_make_inline_integer(value);
                 } else {
-                    val_result = alloc_menai_integer_from_long(vs, value);
+                    val_result = alloc_menai_integer_from_int64(vs, value);
                     if (MENAI_UNLIKELY(!val_result)) {
                         vm_err = MENAI_ERR_NOMEM;
                         goto error;
@@ -6385,7 +6386,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 }
             }
 
-            MenaiValue *next_off = menai_make_fixnum((int64_t)pos);
+            MenaiValue *next_off = menai_make_inline_integer((int64_t)pos);
             MenaiList *inner = alloc_menai_list(vs);
             if (MENAI_UNLIKELY(!inner)) {
                 menai_value_release(vs, (MenaiValue *)val_result);
@@ -6474,7 +6475,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *off_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             ssize_t offset;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(off_val, &offset) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(off_val, &offset) < 0)) {
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS;
                 goto error;
             }
@@ -6509,17 +6510,17 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             int64_t value = (int64_t)result;
             MenaiValue *val_result;
-            if (MENAI_LIKELY(menai_fixnum_in_range(value))) {
-                val_result = menai_make_fixnum(value);
+            if (MENAI_LIKELY(menai_integer_fits_inline(value))) {
+                val_result = menai_make_inline_integer(value);
             } else {
-                val_result = alloc_menai_integer_from_long(vs, value);
+                val_result = alloc_menai_integer_from_int64(vs, value);
                 if (MENAI_UNLIKELY(!val_result)) {
                     vm_err = MENAI_ERR_NOMEM;
                     goto error;
                 }
             }
 
-            MenaiValue *next_off = menai_make_fixnum((int64_t)pos);
+            MenaiValue *next_off = menai_make_inline_integer((int64_t)pos);
             MenaiList *inner = alloc_menai_list(vs);
             if (MENAI_UNLIKELY(!inner)) {
                 menai_value_release(vs, (MenaiValue *)val_result);
@@ -6651,7 +6652,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *elem = operand(constants_items, frame_regs, src1, tag & 2);
             ssize_t n;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(count_val, &n) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(count_val, &n) < 0)) {
                 vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE;
                 goto error;
             }
@@ -6708,7 +6709,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiVector *a = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             int64_t len = (int64_t)a->length;
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum(len);
+            frame_regs[dest] = menai_make_inline_integer(len);
             break;
         }
 
@@ -6717,7 +6718,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *idx_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             ssize_t idx;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(idx_val, &idx) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(idx_val, &idx) < 0)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -6742,7 +6743,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src2 = (int)(word & FIELD_MASK);
             MenaiValue *val = operand(constants_items, frame_regs, src2, tag & 4);
             ssize_t idx;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(idx_val, &idx) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(idx_val, &idx) < 0)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -6831,13 +6832,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             ssize_t vlen = v->length;
 
             ssize_t start;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(start_val, &start) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(start_val, &start) < 0)) {
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS;
                 goto error;
             }
 
             ssize_t end;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(end_val, &end) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(end_val, &end) < 0)) {
                 vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS;
                 goto error;
             }
@@ -6973,7 +6974,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum((int64_t)found);
+            frame_regs[dest] = menai_make_inline_integer((int64_t)found);
             break;
         }
 
@@ -7057,7 +7058,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int64_t len = (int64_t)a->length;
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum(len);
+            frame_regs[dest] = menai_make_inline_integer(len);
             break;
         }
 
@@ -7115,7 +7116,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
             ssize_t idx;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(b, &idx) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(b, &idx) < 0)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -7255,7 +7256,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *val = operand(constants_items, frame_regs, src2, tag & 4);
 
             ssize_t idx;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(idx_val, &idx) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(idx_val, &idx) < 0)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -7449,7 +7450,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum((int64_t)found);
+            frame_regs[dest] = menai_make_inline_integer((int64_t)found);
             break;
         }
 
@@ -7461,13 +7462,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *c = (MenaiValue *)operand(constants_items, frame_regs, src2, tag & 4);
 
             ssize_t start;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(b, &start) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(b, &start) < 0)) {
                 vm_err = MENAI_ERR_SLICE_START_OUT_OF_RANGE;
                 goto error;
             }
 
             ssize_t end;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(c, &end) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(c, &end) < 0)) {
                 vm_err = MENAI_ERR_SLICE_END_OUT_OF_RANGE;
                 goto error;
             }
@@ -7770,7 +7771,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiDict *a = (MenaiDict *)operand(constants_items, frame_regs, src0, tag & 1);
             int64_t len = (int64_t)a->length;
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum(len);
+            frame_regs[dest] = menai_make_inline_integer(len);
             break;
         }
 
@@ -8254,7 +8255,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiSet *a = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             int64_t len = (int64_t)a->length;
             menai_value_release(vs, frame_regs[dest]);
-            frame_regs[dest] = menai_make_fixnum(len);
+            frame_regs[dest] = menai_make_inline_integer(len);
             break;
         }
 
@@ -8772,10 +8773,10 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int64_t val = start + (int64_t)(n - 1) * step;
             for (ssize_t i = 0; i < n; i++) {
                 MenaiValue *mi;
-                if (MENAI_LIKELY(menai_fixnum_in_range(val))) {
-                    mi = menai_make_fixnum(val);
+                if (MENAI_LIKELY(menai_integer_fits_inline(val))) {
+                    mi = menai_make_inline_integer(val);
                 } else {
-                    mi = alloc_menai_integer_from_long(vs, val);
+                    mi = alloc_menai_integer_from_int64(vs, val);
                     if (MENAI_UNLIKELY(!mi)) {
                         menai_value_release(vs, (MenaiValue *)r);
                         vm_err = MENAI_ERR_NOMEM;
@@ -9084,7 +9085,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *fidx = operand(constants_items, frame_regs, src1, tag & 2);
             ssize_t fi;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(fidx, &fi) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(fidx, &fi) < 0)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }
@@ -9145,7 +9146,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiStruct *sval = (MenaiStruct *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             ssize_t fi;
-            if (MENAI_UNLIKELY(menai_integer_to_fixnum(operand(constants_items, frame_regs, src1, tag & 2), &fi) < 0)) {
+            if (MENAI_UNLIKELY(menai_integer_to_inline(operand(constants_items, frame_regs, src1, tag & 2), &fi) < 0)) {
                 vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
                 goto error;
             }

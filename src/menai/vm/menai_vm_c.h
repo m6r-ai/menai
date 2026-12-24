@@ -44,12 +44,12 @@ typedef ptrdiff_t ssize_t;
 
 /*
  * Every target the VM supports has 64-bit pointers.  A MenaiValue is a tagged
- * word whose 61-bit fixnum payload fills the whole space above the tag, so a
- * 32-bit build would truncate every fixnum rather than fail; ssize_t is assumed
- * to be as wide as int64_t wherever the two are used together.  Both assumptions
- * are checked here instead of being left to the build matrix.
+ * word whose 61-bit inline integer payload fills the whole space above the tag,
+ * so a 32-bit build would truncate every one of them rather than fail; ssize_t is
+ * assumed to be as wide as int64_t wherever the two are used together.  Both
+ * assumptions are checked here instead of being left to the build matrix.
  */
-_Static_assert(sizeof(void *) == 8, "the C VM requires 64-bit pointers for tagged fixnums");
+_Static_assert(sizeof(void *) == 8, "the C VM requires 64-bit pointers for tagged inline integers");
 _Static_assert(sizeof(ssize_t) == sizeof(int64_t), "ssize_t and int64_t must be the same width");
 
 /*
@@ -73,7 +73,7 @@ menai_strlen(const char *s)
  * Branch prediction hints.
  *
  * MENAI_LIKELY is for a test that normally succeeds as part of doing work: the
- * fixnum fast paths in the arithmetic opcodes are the whole of its use.
+ * inline integer fast paths in the arithmetic opcodes are the whole of its use.
  *
  * MENAI_UNLIKELY is for a test whose true edge leaves the opcode without doing
  * its work, which is every error and exceptional path: allocation failure, an
@@ -541,14 +541,15 @@ typedef struct {
 #define MENAI_TAG_NONE ((uintptr_t)0x0001)
 #define MENAI_TAG_FALSE ((uintptr_t)0x0002)
 #define MENAI_TAG_TRUE ((uintptr_t)0x0003)
-#define MENAI_TAG_FIXNUM ((uintptr_t)0x0004)
-#define MENAI_TAG_FLOAT ((uintptr_t)0x0005)
+#define MENAI_TAG_INLINE_INTEGER ((uintptr_t)0x0004)
+#define MENAI_TAG_INLINE_FLOAT ((uintptr_t)0x0005)
 
 /*
- * Fixnums — integers whose value fits in the 61 bits above the tag.
+ * Inline integers — integers whose value fits in the 61 bits above the tag.
  *
- * The payload is stored as a signed value shifted up by MENAI_FIXNUM_SHIFT, so
- * extracting it is an arithmetic right shift and building it is a left shift.
+ * The tag occupies the low MENAI_TAG_BITS bits of a value word, so the payload is
+ * stored as a signed value shifted up by that much: extracting it is an arithmetic
+ * right shift and building it is a left shift.
  * An integer outside the range is a boxed MenaiInteger holding a MenaiBigInt, and
  * no value is ever representable both ways: the allocator checks the range before
  * deciding, so representation is a function of value.  That is what keeps hashing
@@ -559,10 +560,10 @@ typedef struct {
  * the same everywhere and does not depend on the width of a C long.  Bounding it
  * by a 32-bit long would box values the word can already represent.
  */
-#define MENAI_FIXNUM_SHIFT 3
+#define MENAI_TAG_BITS 3
 
-#define MENAI_FIXNUM_MIN (-(((int64_t)1) << 60))
-#define MENAI_FIXNUM_MAX ((((int64_t)1) << 60) - 1)
+#define MENAI_INLINE_INTEGER_MIN (-(((int64_t)1) << 60))
+#define MENAI_INLINE_INTEGER_MAX ((((int64_t)1) << 60) - 1)
 
 typedef struct MenaiBigInt MenaiBigInt;
 typedef struct MenaiBytes MenaiBytes;
@@ -636,33 +637,36 @@ menai_is_false(MenaiValue *val)
 }
 
 /*
- * Fixnum accessors.  menai_is_fixnum is the test the arithmetic paths use; the
- * boxed fallback is any other integer, so `!menai_is_fixnum(v)` is only "boxed"
- * for a value already known to be an integer.  The payload is int64_t because it is
- * 61 bits wide on every target, not a C long.
+ * Inline integer accessors.  An integer is either an inline integer in
+ * [MENAI_INLINE_INTEGER_MIN, MENAI_INLINE_INTEGER_MAX] or a boxed MenaiInteger
+ * holding a MenaiBigInt.  The two predicates answer different questions and must not
+ * be confused: menai_integer_is_inline tests the word, and is what an opcode asks
+ * about an operand, while menai_integer_fits_inline tests a C int64_t, and is what
+ * an opcode asks about a value it is about to build.  The payload is int64_t
+ * because it is 61 bits wide on every target, not a C long.
  */
 static inline int
-menai_is_fixnum(MenaiValue *val)
+menai_integer_is_inline(MenaiValue *val)
 {
-    return menai_tag(val) == MENAI_TAG_FIXNUM;
+    return menai_tag(val) == MENAI_TAG_INLINE_INTEGER;
 }
 
 static inline int64_t
-menai_fixnum_value(MenaiValue *val)
+menai_inline_integer_value(MenaiValue *val)
 {
-    return ((int64_t)((intptr_t)val)) >> MENAI_FIXNUM_SHIFT;
+    return ((int64_t)((intptr_t)val)) >> MENAI_TAG_BITS;
 }
 
 static inline MenaiValue *
-menai_make_fixnum(int64_t n)
+menai_make_inline_integer(int64_t n)
 {
-    return (MenaiValue *)(((uintptr_t)(intptr_t)n << MENAI_FIXNUM_SHIFT) | MENAI_TAG_FIXNUM);
+    return (MenaiValue *)(((uintptr_t)(intptr_t)n << MENAI_TAG_BITS) | MENAI_TAG_INLINE_INTEGER);
 }
 
 static inline int
-menai_fixnum_in_range(int64_t n)
+menai_integer_fits_inline(int64_t n)
 {
-    return n >= MENAI_FIXNUM_MIN && n <= MENAI_FIXNUM_MAX;
+    return n >= MENAI_INLINE_INTEGER_MIN && n <= MENAI_INLINE_INTEGER_MAX;
 }
 
 typedef int64_t hash_t;
@@ -840,13 +844,13 @@ struct MenaiFunction {
 };
 
 /*
- * MenaiInteger — the boxed integer, used only outside the fixnum range.
+ * MenaiInteger — the boxed integer, used only outside the inline integer range.
  *
- * Every integer in [MENAI_FIXNUM_MIN, MENAI_FIXNUM_MAX] is a fixnum immediate and
- * never reaches this struct, and every integer outside that range is a bignum.  So
- * a MenaiInteger is exactly a wrapper around a MenaiBigInt, which owns its digit
- * array.  There is no second boxed form: an inline wider integer would only add a
- * representation to test for, for values the fixnum range already covers almost
+ * Every integer in [MENAI_INLINE_INTEGER_MIN, MENAI_INLINE_INTEGER_MAX] is an inline
+ * immediate and never reaches this struct, and every integer outside that range is a
+ * bignum.  So a MenaiInteger is exactly a wrapper around a MenaiBigInt, which owns
+ * its digit array.  There is no second boxed form: a wider inline integer would only
+ * add a representation to test for, for values the inline range already covers almost
  * entirely.
  *
  * The ob_type is always &MenaiInteger_Type.
@@ -1118,8 +1122,8 @@ int menai_validate(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *
  */
 #define IS_MENAI_NONE(o) (menai_tag(o) == MENAI_TAG_NONE)
 #define IS_MENAI_BOOLEAN(o) (menai_tag(o) == MENAI_TAG_TRUE || menai_tag(o) == MENAI_TAG_FALSE)
-#define IS_MENAI_INTEGER(o) (menai_tag(o) == MENAI_TAG_FIXNUM || (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_INTEGER))
-#define IS_MENAI_FLOAT(o) (menai_tag(o) == MENAI_TAG_FLOAT || (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_FLOAT))
+#define IS_MENAI_INTEGER(o) (menai_tag(o) == MENAI_TAG_INLINE_INTEGER || (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_INTEGER))
+#define IS_MENAI_FLOAT(o) (menai_tag(o) == MENAI_TAG_INLINE_FLOAT || (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_FLOAT))
 #define IS_MENAI_STRING(o) (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_STRING)
 #define IS_MENAI_SYMBOL(o) (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_SYMBOL)
 #define IS_MENAI_LIST(o) (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_LIST)
@@ -1819,9 +1823,11 @@ menai_dict_equal(MenaiDict *a, MenaiDict *b)
 }
 
 /*
- * Boxed float construction.  Only for a value outside the inline window: a caller tests
- * menai_float_is_inline itself and builds the immediate with menai_make_inline_float,
- * so a value is never represented both ways.  See the inline-float comment below.
+ * Float construction.  This decides the representation from the value alone, so a
+ * value is never represented both ways.  An opcode's hot path tests
+ * menai_float_fits_inline itself and builds the immediate with menai_make_inline_float,
+ * reaching this only for the value that does not fit; every other caller may hand it
+ * any double.  See the inline-float comment below.
  */
 MenaiValue *alloc_menai_float(MenaiVMState *vs, double value);
 
@@ -1844,11 +1850,16 @@ MenaiValue *alloc_menai_float(MenaiVMState *vs, double value);
  * then no single window holds both 1.5 and 3.0.  The base offset costs the same
  * bits and one subtraction.
  *
- * An opcode tests menai_float_is_inline on its result and builds the immediate with
+ * An opcode tests menai_float_fits_inline on its result and builds the immediate with
  * menai_make_inline_float, so the common case allocates nothing.  The test cannot be
  * skipped except where the result is bounded — frexp's mantissa is in [0.5, 1) —
  * because zero, denormals, NaN, the infinities and both ends of the range are all
  * ordinary results.
+ *
+ * menai_float_is_inline is the word test, and menai_float_fits_inline the value test,
+ * mirroring menai_integer_is_inline and menai_integer_fits_inline: one asks what
+ * representation an operand already has, the other whether a value being built fits
+ * the inline form.
  */
 #define MENAI_FLOAT_EXP_BITS 8
 #define MENAI_FLOAT_MANT_BITS 52
@@ -1867,7 +1878,7 @@ menai_double_bits(double value)
 }
 
 static inline int
-menai_float_is_inline(double value)
+menai_float_fits_inline(double value)
 {
     uint64_t exp = (menai_double_bits(value) >> MENAI_FLOAT_MANT_BITS) & MENAI_FLOAT_EXP_FIELD;
 
@@ -1890,13 +1901,13 @@ menai_make_inline_float(double value)
         | ((exp - MENAI_FLOAT_EXP_BASE) << MENAI_FLOAT_MANT_BITS)
         | mant;
 
-    return (MenaiValue *)((payload << MENAI_FIXNUM_SHIFT) | MENAI_TAG_FLOAT);
+    return (MenaiValue *)((payload << MENAI_TAG_BITS) | MENAI_TAG_INLINE_FLOAT);
 }
 
 static inline double
 menai_inline_float_value(MenaiValue *val)
 {
-    uint64_t payload = ((uint64_t)(uintptr_t)val) >> MENAI_FIXNUM_SHIFT;
+    uint64_t payload = ((uint64_t)(uintptr_t)val) >> MENAI_TAG_BITS;
 
     uint64_t sign = (payload >> (MENAI_FLOAT_EXP_BITS + MENAI_FLOAT_MANT_BITS)) & 1;
     uint64_t exp = ((payload >> MENAI_FLOAT_MANT_BITS) & 0xff) + MENAI_FLOAT_EXP_BASE;
@@ -1909,11 +1920,17 @@ menai_inline_float_value(MenaiValue *val)
     return value;
 }
 
+static inline int
+menai_float_is_inline(MenaiValue *val)
+{
+    return menai_tag(val) == MENAI_TAG_INLINE_FLOAT;
+}
+
 /* Either representation as a double.  A caller must know the value is a float. */
 static inline double
 menai_float_value(MenaiValue *val)
 {
-    if (menai_tag(val) == MENAI_TAG_FLOAT) {
+    if (menai_float_is_inline(val)) {
         return menai_inline_float_value(val);
     }
 
@@ -2001,21 +2018,23 @@ menai_function_equal(MenaiValue *a, MenaiValue *b)
 /*
  * Integer construction.
  *
- * A value that is in the fixnum range is built with menai_make_fixnum at the point
- * of use, which is most of them: a byte, a codepoint, a length, an arity and a bit
- * operation on two fixnums cannot leave the range.  Say that at the call site rather
- * than routing the value through a constructor, which reads as an allocation that
- * does not happen.
+ * A value that is in the inline range is built with menai_make_inline_integer at the
+ * point of use, which is most of them: a byte, a codepoint, a length, an arity and a
+ * bit operation on two inline integers cannot leave the range.  Say that at the call
+ * site rather than routing the value through a constructor, which reads as an
+ * allocation that does not happen.  A value that may not be in the range is tested
+ * with menai_integer_fits_inline and built on the inline path or handed to a
+ * constructor, exactly as an opcode does for a float.
  *
- * These two are for a value that may not be a fixnum.  They return a MenaiValue *
- * rather than a MenaiInteger * because the result may still be a fixnum: from_bigint
- * demotes a value that turns out to be in range.  It is the single point that decides
- * representation, so no value ever exists in both forms, and hashing, equality and
- * the type predicates all rely on that.  A caller that needs a typed MenaiInteger *
- * is therefore a caller doing something wrong, because it can only be right for a
- * value already known to be out of range.
+ * These two are for a value that may not fit.  They return a MenaiValue * rather than
+ * a MenaiInteger * because the result may be the inline form: both decide from the
+ * value alone and build the immediate when it fits.  They are the single point that
+ * chooses a representation, so no value ever exists in both forms, and hashing,
+ * equality and the type predicates all rely on that.  A caller that needs a typed
+ * MenaiInteger * is therefore a caller doing something wrong, because it can only be
+ * right for a value already known to be out of range.
  */
-MenaiValue *alloc_menai_integer_from_long(MenaiVMState *vs, int64_t n);
+MenaiValue *alloc_menai_integer_from_int64(MenaiVMState *vs, int64_t n);
 MenaiValue *alloc_menai_integer_from_bigint(MenaiVMState *vs, MenaiBigInt src);
 
 static inline void
@@ -2027,8 +2046,8 @@ menai_integer_final(MenaiVMState *vs, MenaiInteger *self)
 static inline hash_t
 menai_integer_hash(MenaiValue *val)
 {
-    if (menai_is_fixnum(val)) {
-        hash_t h = (hash_t)menai_fixnum_value(val);
+    if (menai_integer_is_inline(val)) {
+        hash_t h = (hash_t)menai_inline_integer_value(val);
         return h == -1 ? -2 : h;
     }
 
@@ -2038,13 +2057,13 @@ menai_integer_hash(MenaiValue *val)
 static inline int
 menai_integer_equal(MenaiValue *a, MenaiValue *b)
 {
-    int a_fix = menai_is_fixnum(a);
-    int b_fix = menai_is_fixnum(b);
+    int a_fix = menai_integer_is_inline(a);
+    int b_fix = menai_integer_is_inline(b);
 
     if (a_fix || b_fix) {
         /*
-         * A fixnum's encoding is canonical, so word identity is value equality.
-         * A fixnum never equals a boxed integer, because representation is a
+         * An inline integer's encoding is canonical, so word identity is value equality.
+         * An inline integer never equals a boxed integer, because representation is a
          * function of value and equal values cannot be stored two ways.
          */
         return a_fix && b_fix && (uintptr_t)a == (uintptr_t)b;

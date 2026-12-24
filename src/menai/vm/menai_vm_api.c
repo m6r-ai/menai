@@ -148,8 +148,8 @@ dup_text(MenaiVMState *vs, const char *text)
 static int
 integer_to_int64(MenaiValue *value, int64_t *out)
 {
-    if (menai_is_fixnum(value)) {
-        *out = menai_fixnum_value(value);
+    if (menai_integer_is_inline(value)) {
+        *out = menai_inline_integer_value(value);
         return 0;
     }
 
@@ -452,22 +452,12 @@ menai_vm_value_boolean_new(MenaiVMState *vs, int flag)
 MenaiValue *
 menai_vm_value_integer_new(MenaiVMState *vs, int64_t value)
 {
-    return alloc_menai_integer_from_long(vs, value);
+    return alloc_menai_integer_from_int64(vs, value);
 }
 
 MenaiValue *
 menai_vm_value_float_new(MenaiVMState *vs, double value)
 {
-    /*
-     * A float in the inline window has one representation and only one: boxing a
-     * value that fits would give the same number two representations, and
-     * equality, hashing and every dict keyed on a float rely on that never
-     * happening.
-     */
-    if (menai_float_is_inline(value)) {
-        return menai_make_inline_float(value);
-    }
-
     return alloc_menai_float(vs, value);
 }
 
@@ -843,7 +833,7 @@ menai_vm_value_integer_from_text(MenaiVMState *vs, const char *digits, size_t le
 
     /*
      * alloc_menai_integer_from_bigint takes the digits and narrows the value to
-     * a fixnum when it fits one, which is the same narrowing the artefact
+     * the inline form when it fits, which is the same narrowing the artefact
      * reader applies.
      */
     MenaiValue *value = alloc_menai_integer_from_bigint(vs, big);
@@ -1001,9 +991,9 @@ menai_vm_value_integer_text(MenaiVMState *vs, MenaiValue *value)
         return NULL;
     }
 
-    if (menai_is_fixnum(value)) {
+    if (menai_integer_is_inline(value)) {
         char text[24];
-        menai_vm_fmt(text, sizeof text, "%lld", (long long)menai_fixnum_value(value));
+        menai_vm_fmt(text, sizeof text, "%lld", (long long)menai_inline_integer_value(value));
         size_t length = menai_strlen(text);
         char *copy = (char *)menai_vm_mem_alloc(vs, length + 1);
         if (copy != NULL) {

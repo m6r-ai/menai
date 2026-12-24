@@ -288,3 +288,17 @@ def test_the_extension_encodes_a_decoded_artefact_to_the_same_bytes() -> None:
     again = menai.vm.encode_artifact(menai.load_artifact(data))
     assert again[:16] == data[:16]
     assert again[32:] == data[32:]
+
+
+def test_an_artefact_float_constant_matches_the_same_value_computed() -> None:
+    """
+    A float constant decoded from an artefact has the representation the same value
+    computed at run time has, so a dictionary keyed on one finds the other.
+    """
+    menai = Menai()
+    code = menai.compile(
+        "(let ((computed (float+ (integer->float (list-length (list 1))) 0.5)))"
+        "  (dict-get (dict 1.5 'found) computed 'missing))"
+    )
+    restored = menai.load_artifact(encode(code))
+    assert menai.execute_raw(restored).to_python() == "found"

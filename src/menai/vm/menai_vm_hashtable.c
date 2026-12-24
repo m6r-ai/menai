@@ -26,10 +26,10 @@ menai_value_hash(MenaiValue *val)
     case MENAI_TAG_POINTER:
         break;
 
-    case MENAI_TAG_FIXNUM:
+    case MENAI_TAG_INLINE_INTEGER:
         return menai_integer_hash(val);
 
-    case MENAI_TAG_FLOAT:
+    case MENAI_TAG_INLINE_FLOAT:
         return menai_float_hash(val);
 
     case MENAI_TAG_NONE:

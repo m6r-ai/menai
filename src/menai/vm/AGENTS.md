@@ -116,9 +116,17 @@ to `menai_vm_c.c` that alters code *inside* `execute_loop` — even on a cold pa
 `error:` label — is a change to the hot loop's code generation, and needs a wall-clock check
 against an A/A control, not just an instruction count.
 
+The converse applies too, and is why the per-opcode fast paths are written in the body rather
+than factored into a helper: a `static inline` store helper is *not* inlined into
+`execute_loop` by clang.  `float_store`/`integer_store` were tried and removed — 38 out-of-line
+calls, 1.037× baseline at identical executed instruction counts, and forcing the inline with
+`always_inline` still left a ratio the A/A control could not distinguish from a regression.  Do
+not re-factor the float and integer result idioms into a helper, a macro or otherwise, for
+consistency or brevity; the duplication is the price of the inline path.
+
 ## A `MenaiValue` must be tag-tested before it is dereferenced
 
-`#none`, the booleans, integers in the fixnum range and floats in the inline window are
+`#none`, the booleans, integers in the inline range and floats in the inline window are
 immediates: the value lives in the word and the low bits carry a tag, with tag zero meaning
 "pointer to a pool object". A tagged word is not an address, so reading a pool header, testing
 `ob_type`, touching `ob_refcnt` or casting to a `MenaiFoo *` will fault — and fault a long way
@@ -143,21 +151,22 @@ by address.
 
 ### Integers are the awkward case
 
-An integer is exactly one of two things, a fixnum immediate or a boxed bignum, and the forms
+An integer is exactly one of two things, an inline integer or a boxed bignum, and the forms
 are mutually exclusive. Do not dereference a value you have only proven to be an integer:
 
-- `menai_is_fixnum(v)` — an immediate, in `[MENAI_FIXNUM_MIN, MENAI_FIXNUM_MAX]`. The
-  arithmetic fast paths branch on this and never touch memory.
+- `menai_integer_is_inline(v)` — an inline integer, in
+  `[MENAI_INLINE_INTEGER_MIN, MENAI_INLINE_INTEGER_MAX]`. The arithmetic fast paths branch on
+  this and never touch memory.
 - `menai_integer_is_big(v)` — a bignum; for a value known to be an integer this is just
-  `!menai_is_fixnum`. Narrow with `menai_integer_boxed(v)` and use `->big` rather than
+  `!menai_integer_is_inline`. Narrow with `menai_integer_boxed(v)` and use `->big` rather than
   repeating a cast at every use.
 - `menai_integer_to_int64(v, &out)` — either form as an `int64_t`, returning
-  `MENAI_ERR_OVERFLOW` when a bignum does not fit. A fixnum always fits. Callers keep
+  `MENAI_ERR_OVERFLOW` when a bignum does not fit. An inline integer always fits. Callers keep
   their own error code, because "too large" is a different diagnosis for a shift count,
   an index and a radix. `menai_integer_to_long` and `menai_integer_to_long_long` narrow on
   purpose, and so report an out-of-range value themselves rather than leaving it to the
   caller.
-- `menai_integer_to_fixnum(v, &out)` — a fixnum's value, and `MENAI_ERR_OVERFLOW` for a
+- `menai_integer_to_inline(v, &out)` — an inline integer's value, and `MENAI_ERR_OVERFLOW` for a
   bignum, without decoding it.
 
 Which of the two an opcode uses follows from what its operand means, and the distinction is
@@ -169,38 +178,49 @@ the thing to get right when adding or changing one:
   an arity. These use `menai_integer_to_int64` and must keep doing so.
 - A **size-carrying** operand is an index, an offset, a slice bound, a field index, a radix,
   a codepoint or a shift count. A bignum can never satisfy one, since it exceeds every
-  length the machine can hold, so these use `menai_integer_to_fixnum` and the diagnostic does
+  length the machine can hold, so these use `menai_integer_to_inline` and the diagnostic does
   not depend on the representation the value arrived in.
 
-`menai_integer_to_fixnum` does change which out-of-range error a bigint operand is named
+`menai_integer_to_inline` does change which out-of-range error a bigint operand is named
 with when an opcode distinguishes a negative size from an over-large one, so an opcode for
 which that distinction is the point needs the `int64_t` extraction and its own check.
 
-An intermediate that holds an integer's value is `int64_t`, never `long`. The fixnum
+An intermediate that holds an integer's value is `int64_t`, never `long`. The inline integer
 payload is 61 bits on every target while a C long is 32 bits on Windows, so a fast path
 written in `long` truncates the operand there and the same expression yields a different
-value per platform: `integer-gcd` of two large fixnums, or a `range` over them, returns a
-wrong answer silently rather than boxing. `long` is only for values that really are C-long
+value per platform: `integer-gcd` of two large inline integers, or a `range` over them, returns
+a wrong answer silently rather than boxing. `long` is only for values that really are C-long
 sized — a byte value, a radix that has been validated, a count compared against a small
 field — and a value on its way into one is range-checked, not cast.
 
-An opcode builds a result that cannot leave the fixnum range with `menai_make_fixnum` at the
-point of use — a byte, a codepoint, a length, an index, an arity, and a bit operation or a
-right shift of fixnums are all cases. Do not route one of those through a constructor: it
-reads as an allocation that does not happen, and it invites a null check on a path that
-cannot fail.
+An opcode builds a result that cannot leave the inline range with `menai_make_inline_integer`
+at the point of use — a byte, a codepoint, a length, an index, an arity, and a bit operation or
+a right shift of inline integers are all cases. Do not route one of those through a
+constructor: it reads as an allocation that does not happen, and it invites a null check on a
+path that cannot fail.
 
-`alloc_menai_integer_from_long` and `alloc_menai_integer_from_bigint` are for a value that may
-not be a fixnum. They return a `MenaiValue *`, not a `MenaiInteger *`, because the result may
-still be one. `alloc_menai_integer_from_bigint` is the only place that chooses a
-representation, and it chooses from the value alone, which is also why it must test the fixnum
-range rather than "fits a long". A second path that built an integer would produce two forms of
-one value and break hashing, equality and every dict keyed on it.
+The two predicates answer different questions and must not be named for one another, because
+confusing them reads as a test that can never fail: `menai_integer_fits_inline(int64_t)` is the
+*value* test, "would this value fit the inline form", and `menai_integer_is_inline(v)` the
+*word* test, "is this operand already one". `menai_float_fits_inline(double)` and
+`menai_float_is_inline(v)` are the same pair for floats. An opcode's fast path asks the value
+question about its result and the word question about its operands.
 
-The caller does the range test, so `alloc_menai_integer_from_long` does not repeat it:
-an out-of-range value takes the boxing path and an in-range one never reaches it. It still
-builds the box through `alloc_menai_integer_from_bigint`, so a forgotten call-site test
-produces a canonical value rather than a second representation of one.
+`alloc_menai_integer_from_int64`, `alloc_menai_integer_from_bigint` and `alloc_menai_float` are
+for a value that may not fit. They return a `MenaiValue *`, not a typed pointer, because the
+result may still be the inline form: each decides the representation from the value alone. The
+float constructor tests its window and builds the immediate exactly as the integer ones test
+the inline range, which is also why `alloc_menai_integer_from_bigint` must test that range
+rather than "fits a long": a second path that boxed a value that fits would produce two forms
+of one value and break hashing, equality and every dict keyed on it. So a caller that has not
+tested the range or the window — an artefact decoder, a host entry point — gets a canonical
+value rather than a second representation of one.
+
+The hot paths in `menai_vm_c.c` keep their own test, because a call in the common case costs
+more than the test; the re-test inside the constructor is then paid for only when the box is
+actually built. So an opcode body still spells the test, the `menai_make_inline_*`, the release
+and the store out, exactly as the float bodies always have. That repetition is deliberate: see
+the section above on why it is not factored into a helper.
 
 Read the value out of the source *before* releasing the destination register, because the
 source may be that same register: for `(string-length s)` with a non-constant `s`, the
@@ -213,18 +233,20 @@ the store into `frame_regs[dest]` comes last.
 A float is inline when its exponent is inside `[MENAI_FLOAT_EXP_BASE, MENAI_FLOAT_EXP_MAX]`
 and boxed otherwise; zero, denormals, NaN, the infinities and magnitudes outside the window are
 the boxed cases. Read a float through `menai_float_value(v)`, never
-`((MenaiFloat *)v)->value`. `menai_float_is_inline(v)` is the range test. The inline encoding
-keeps the full 52-bit mantissa and uses an *offset* exponent window, because an aligned
-256-exponent block could not cover both 1.5 and 3.0.
+`((MenaiFloat *)v)->value`. `menai_float_fits_inline(value)` is the range test and
+`menai_float_is_inline(v)` the word test. The inline encoding keeps the full 52-bit mantissa and
+uses an *offset* exponent window, because an aligned 256-exponent block could not cover both 1.5
+and 3.0.
 
 An opcode tests its result and builds the immediate with `menai_make_inline_float`;
-`alloc_menai_float` only boxes, and is called when the value is outside the window. Unlike a
-fixnum, the test can almost never be dropped, because zero, denormals, NaN, the infinities and
-both ends of the range are all ordinary results of the arithmetic. `frexp`'s mantissa is the
-one exception: it is in [0.5, 1) by definition. A float written from Python — a literal in the
-constant pool — goes through the same test in the bridge, so a literal and the same value
-computed agree; if they did not, `menai_value_equal` would call them different values, since
-it compares two immediates by word identity and an immediate never equals a boxed value.
+`alloc_menai_float` is the total constructor and boxes only what does not fit, so a caller that
+has not tested gets the canonical value. Unlike an inline integer, the test can almost never be
+dropped, because zero, denormals, NaN, the infinities and both ends of the range are all
+ordinary results of the arithmetic. `frexp`'s mantissa is the one exception: it is in [0.5, 1)
+by definition. A float written from Python — a literal in the constant pool — and one decoded
+from an artefact each go through that constructor, so a literal and the same value computed
+agree; if they did not, `menai_value_equal` would call them different values, since it compares
+two immediates by word identity and an immediate never equals a boxed value.
 
 `menai_hash_double` collapses both zeros to one bucket, because IEEE equality says
 `0.0 == -0.0` and a dict or set must not miss a key that compares equal; the sign survives in

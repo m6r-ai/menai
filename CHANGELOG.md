@@ -124,6 +124,7 @@ Internal structure changes:
 - A test states the operands of every CFG instruction type and checks the three value
   walkers against it, so an instruction type cannot join the union without being
   handled by each of them.
+- Cleaned up the internal handling of inline floats and integers.
 
 ## v0.13.0 (2026-11-30)
 

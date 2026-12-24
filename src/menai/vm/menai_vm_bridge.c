@@ -738,7 +738,7 @@ slow_integer_to_fast(MenaiVMState *vs, PyObject *src)
     /*
      * A magnitude beyond int64 crosses as its decimal digits: the public
      * interface builds an integer from text in any of the four bases, and
-     * narrows it to a fixnum where one fits.
+     * narrows it to the inline form where it fits.
      */
     PyObject *text = PyObject_Str(v);
     Py_DECREF(v);
