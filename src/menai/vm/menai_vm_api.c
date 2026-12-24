@@ -458,6 +458,16 @@ menai_vm_value_integer_new(MenaiVMState *vs, int64_t value)
 MenaiValue *
 menai_vm_value_float_new(MenaiVMState *vs, double value)
 {
+    /*
+     * A float in the inline window has one representation and only one: boxing a
+     * value that fits would give the same number two representations, and
+     * equality, hashing and every dict keyed on a float rely on that never
+     * happening.
+     */
+    if (menai_float_is_inline(value)) {
+        return menai_make_inline_float(value);
+    }
+
     return alloc_menai_float(vs, value);
 }
 
