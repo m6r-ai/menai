@@ -1,11 +1,7 @@
 # ADR-0092: A compiled artefact is a canonical, versioned encoding
 
 Date: 2026-12-19
-Status: Proposed
-
-Proposed for the same reason as ADR-0082 and ADR-0091: the requirements are settled,
-the byte-level choices are a specification to be written against them, and several are
-listed as open questions rather than guessed at here.
+Status: Accepted
 
 ## Context
 
@@ -54,12 +50,17 @@ an arbitrarily nested tree of immutable values. It holds no nominal struct or en
 *instance*, and no closure with a capture, so the encoder rejects both rather than
 inventing an encoding for a value the compiler has never had reason to place there.
 
-**D2. The container is a flat byte string that decodes to one code object.** It carries a
-magic number, a format version, and the version tuple: language version, opcode ABI, and
-the identity of the compiler that produced it. The root code object and its descendants
-form a table addressed by index, so that a constant referring to a code object — a
-capture-less closure, a struct type descriptor, a function constant — is a reference rather
-than a nested copy. The pool is therefore a DAG with explicit indices, not a tree.
+**D2. The container is a flat byte string that decodes to one code object.** It is a
+header, then a table of units in canonical walk order, then an optional diagnostics table,
+then a per-unit constant pool — separate sections, so that a constant may name a unit by
+index without the reader seeking forward. The header carries a magic number, a format
+version, and the version tuple: the language version, the opcode ABI — the VM's opcode
+count and a digest of the opcode names in numeric order — and an opaque digest naming the
+compiler that produced it, which a reader records and never compares. The root code object
+and its descendants form the table, addressed by index, so that a constant referring to a
+code object — a capture-less closure, a struct type descriptor, a function constant — is a
+reference rather than a nested copy. The pool is therefore a DAG with explicit indices,
+not a tree.
 
 **D3. The instruction stream is the packed word, not a byte stream to be interpreted.** The
 word layout that `pack_instruction` and the dispatch loop already agree on is the format:
@@ -109,8 +110,10 @@ strippable.** A program's text is the bundle's business under ADR-0082 D5, not t
 artefact's. Names, source file and source line are present because a runtime error that
 cannot name a function or a line is not diagnosable, and they are marked as a distinct
 section so a kernel image may omit them and lose nothing but the quality of its messages.
-Error *codes* are the contract; rendered messages are the host's, consistent with
-ADR-0091 D6's requirement that the VM own no formatting.
+A flag in the header says the table is present: an encoder that is not asked for
+diagnostics omits the table and clears the flag, and a reader that cannot use the table
+ignores the flag. Error *codes* are the contract; rendered messages are the host's,
+consistent with ADR-0091 D6's requirement that the VM own no formatting.
 
 **D9. The artefact is not a trust boundary, and the format says so.** Nothing in the
 encoding asserts safety, and no digest in it makes bytes sound: a digest says which bytes,
@@ -208,19 +211,3 @@ it.
   [ADR-0084](0084-the-signature-table-describes-what-the-vm-checks.md) explain why the
   artefact carries no type information: guard placement is an implementation detail, and
   the operand contract lives in the opcode table rather than in the file.
-
-## Open questions
-
-- **What is the byte-level layout?** Section order, length encoding, alignment, and whether
-  the variable-length parts are length-prefixed or index-addressed. This is a specification
-  to write against D4 and D5, not a decision to make here.
-- **What are the opcode ABI and the compiler identity?** A count plus a digest of the opcode
-  table, a build string, or a digest of the compiler's own artefact. The last is the only
-  one that closes the loop under ADR-0091 D8, and it makes the tuple self-referential for a
-  compiler that is itself bytecode.
-- **Is the artefact one code object or a module set?** A bundle may contain several modules
-  and a prelude. Whether that is several artefacts or one container is a deployment
-  question, and it decides what a single digest means.
-- **How is the diagnostic section stripped?** A flag in the header, a separate section that
-  a build tool removes, or two container variants. The first is simplest and the third is
-  the hardest to keep canonical.

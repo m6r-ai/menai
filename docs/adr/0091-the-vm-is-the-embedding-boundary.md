@@ -1,11 +1,7 @@
 # ADR-0091: The VM is the embedding boundary, and bytecode is trusted by provenance
 
 Date: 2026-12-19
-Status: Proposed
-
-Proposed rather than Accepted for the reason ADR-0082 is: the obligations below are
-settled, the mechanisms that satisfy several of them are separate decisions, and they are
-listed at the end rather than assumed.
+Status: Accepted
 
 ## Context
 
@@ -67,17 +63,22 @@ state.
 
 **D2. Compiled code crosses the boundary in a versioned, self-contained form.** A code
 object has a portable serialised encoding with a loader and a writer in the core. The
-encoding carries a version tuple — language version, opcode ABI, and the compiler that
-produced it — and a loader refuses a tuple it does not match rather than attempting to
-interpret it. Under ADR-0082 D5 this encoding is an implementation detail rather than a
-language artefact: its identity is a deployment-level digest, not a program's meaning, and
-two builds may differ in encoding while agreeing on behaviour.
+encoding carries the instruction words, the constant pool, the jump tables, the child code
+objects and the structural facts validation needs, together with a version tuple —
+language version, opcode ABI, and the compiler that produced it. A loader refuses a tuple
+it does not match rather than attempting to interpret it. Under ADR-0082 D5 this encoding
+is an implementation detail rather than a language artefact: its identity is a
+deployment-level digest, not a program's meaning, and two builds may differ in encoding
+while agreeing on behaviour.
 
 **D3. Bytecode is trusted by provenance, and the boundary is stated rather than assumed.**
 The release configuration is memory-safe only for bytecode produced by the matching
 compiler. That sentence is the contract, it is written where an embedder reads it, and the
 loader that accepts untrusted bytes is a distinct entry point that a release build may
 compile out entirely. A host that accepts bytecode it did not produce is opting into D4.
+Decoding and validation are separate steps in both shapes: the decoder establishes that
+the bytes are a well-formed tree of code, and the host validates the decoded object before
+it runs it.
 
 **D4. The checked configuration is a delivery mode, not a debug mode.** It checks every
 declared operand position and every structural assumption at the point of use, raises a
@@ -86,7 +87,9 @@ and it may not rely on a slot's contents being sane. The existing debug configur
 are oracles for the project's own compiler bugs and are allowed to abort; the checked
 configuration is a product and is not. ADR-0084's rule that release builds omit the
 per-instruction checks is unchanged; D4 adds the configuration that ADR-0084 anticipated
-for a different artefact model, and does not reopen that decision for this one.
+for a different artefact model, and does not reopen that decision for this one. The
+validator is not part of that configuration: it is a separate mechanism present in every
+build, and the checked configuration adds the point-of-use checks on top of it.
 
 **D5. Completeness of the operand contract is an implementation duty with an artefact
 attached.** Every memory-safety assumption an opcode makes must be discharged by one of
@@ -104,10 +107,12 @@ allocation draws on — the register file among them, so an execution whose call
 exceeds the budget fails with a defined error rather than growing without bound; no libc
 dependency beyond the freestanding subset, with the VM's own diagnostic formatting compiled
 out in favour of codes the host renders; no abort, assert or debug configuration in a
-shipped image; an execution budget carried by the call rather than a flag set from another
-thread, consistent with ADR-0082 D6; and a declared floating-point policy, because the
-target may have no usable floating-point unit and the language has `float` as a core type.
-The floating-point question may be answered by soft-float; it may not be answered by making
+shipped image; an execution budget, counted in instructions and supplied by the embedder
+as an argument to the call rather than a flag set from another thread, consistent with
+ADR-0082 D6; and a declared floating-point policy, because the target may have no usable
+floating-point unit and the language has `float` as a core type. The core names no
+mathematical symbol of the host's, so what a target has to supply is the arithmetic
+itself. The policy may be answered by soft-float; it may not be answered by making
 well-typed programs trap.
 
 **D7. Two deployment shapes are supported, and they differ in what they trust.** In the
@@ -194,6 +199,11 @@ ADR-0082 D5 put it.
 - The runtime becomes embeddable without CPython, which is the precondition for the
   multi-binding future the project already assumes, and for any host that is not a Python
   program.
+- The CPython extension is a binding over the public interface rather than the definition
+  of the runtime. The one thing it still reaches into is the compiler's producer path —
+  the code-object loader (`menai_code_object_from_python_rec` and `ConversionContext`) —
+  which is on the same footing as the artefact encoder and is temporary: the compiler port
+  deletes it.
 - The trust question stops being implicit. Today a compiler bug that emits a wrong operand
   type corrupts memory in-process with nothing said about it; after this ADR there is a
   stated contract, a configuration that discharges it, and a place to point when a host
@@ -261,18 +271,11 @@ ADR-0082 D5 put it.
 
 ## Open questions
 
-- **What is the encoding, and what does it carry?** Instruction words, constant pool, jump
-  tables, child code objects, and the structural facts validation needs.
-- **Where does validation live?** Always, at load, in both shapes; or at build time only
-  for a pinned image. Both are defensible and the answer changes the kernel profile's size.
-- **Does the checked configuration ship the validator?** D4 and D5 are separable and the
-  cost of each is independent.
-- **What is the floating-point policy for a no-FPU target?** Soft-float satisfies
-  determinism and costs performance; an integer-only subset is a language change, and
-  ADR-0082 left that door open for a host that wants it.
-- **What is the execution budget's currency, and who supplies it?** ADR-0082 leaves the
-  currency open; the kernel profile needs a concrete answer because a cancel flag requires
-  a thread that a kernel service may not have.
+- **What is the floating-point policy for a target with no floating-point unit?** The core
+  names no mathematical symbol of the host's, so what remains is what the target supplies
+  for the arithmetic: soft-float satisfies determinism and costs performance, and an
+  integer-only subset is a language change that ADR-0082 left open for a host that wants
+  it.
 - **How is the compiler's own artefact produced?** D8 wants differential compilation against
   a second implementation. Whether that is the Python compiler, a second Menai compiler, or
   both, and how the bootstrap chain is pinned, is a decision in its own right.
