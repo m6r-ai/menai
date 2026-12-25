@@ -11,7 +11,7 @@ be confirmed by reading the arm, because a read can still be safe by constructio
 - opcodes: 344
 - with a declared operand contract: 321
 - with no declaration in the table: 23
-- with no case arm in menai_vm_c.c: 79
+- with no case arm in menai_vm_c.c: 0
 - candidate holes: 12
 - container-typed operands with no runtime check: 46
 
@@ -229,75 +229,75 @@ be confirmed by reading the arm, because a read can still be safe by constructio
 | 209 | `BYTES_GT_P` | 2 | bytes, bytes | - | yes |  | **yes** |
 | 210 | `BYTES_LTE_P` | 2 | bytes, bytes | - | yes |  | **yes** |
 | 211 | `BYTES_GTE_P` | 2 | bytes, bytes | - | yes |  | **yes** |
-| 212 | `BYTES_NTH_U16_LE` | 2 | bytes, integer | - | no |  |  |
-| 213 | `BYTES_NTH_U24_LE` | 2 | bytes, integer | - | no |  |  |
-| 214 | `BYTES_NTH_U32_LE` | 2 | bytes, integer | - | no |  |  |
-| 215 | `BYTES_NTH_U64_LE` | 2 | bytes, integer | - | no |  |  |
-| 216 | `BYTES_NTH_U16_BE` | 2 | bytes, integer | - | no |  |  |
-| 217 | `BYTES_NTH_U24_BE` | 2 | bytes, integer | - | no |  |  |
-| 218 | `BYTES_NTH_U32_BE` | 2 | bytes, integer | - | no |  |  |
-| 219 | `BYTES_NTH_U64_BE` | 2 | bytes, integer | - | no |  |  |
-| 220 | `BYTES_NTH_I8` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
-| 221 | `BYTES_NTH_I16_LE` | 2 | bytes, integer | - | no |  |  |
-| 222 | `BYTES_NTH_I24_LE` | 2 | bytes, integer | - | no |  |  |
-| 223 | `BYTES_NTH_I32_LE` | 2 | bytes, integer | - | no |  |  |
-| 224 | `BYTES_NTH_I64_LE` | 2 | bytes, integer | - | no |  |  |
-| 225 | `BYTES_NTH_I16_BE` | 2 | bytes, integer | - | no |  |  |
-| 226 | `BYTES_NTH_I24_BE` | 2 | bytes, integer | - | no |  |  |
-| 227 | `BYTES_NTH_I32_BE` | 2 | bytes, integer | - | no |  |  |
-| 228 | `BYTES_NTH_I64_BE` | 2 | bytes, integer | - | no |  |  |
-| 229 | `BYTES_APPEND_U16_LE` | 2 | bytes, integer | - | no |  |  |
-| 230 | `BYTES_APPEND_U16_BE` | 2 | bytes, integer | - | no |  |  |
-| 231 | `BYTES_APPEND_U24_LE` | 2 | bytes, integer | - | no |  |  |
-| 232 | `BYTES_APPEND_U24_BE` | 2 | bytes, integer | - | no |  |  |
-| 233 | `BYTES_APPEND_U32_LE` | 2 | bytes, integer | - | no |  |  |
-| 234 | `BYTES_APPEND_U32_BE` | 2 | bytes, integer | - | no |  |  |
-| 235 | `BYTES_APPEND_U64_LE` | 2 | bytes, integer | - | no |  |  |
-| 236 | `BYTES_APPEND_U64_BE` | 2 | bytes, integer | - | no |  |  |
-| 237 | `BYTES_APPEND_I8` | 2 | bytes, integer | - | no |  |  |
-| 238 | `BYTES_APPEND_I16_LE` | 2 | bytes, integer | - | no |  |  |
-| 239 | `BYTES_APPEND_I16_BE` | 2 | bytes, integer | - | no |  |  |
-| 240 | `BYTES_APPEND_I24_LE` | 2 | bytes, integer | - | no |  |  |
-| 241 | `BYTES_APPEND_I24_BE` | 2 | bytes, integer | - | no |  |  |
-| 242 | `BYTES_APPEND_I32_LE` | 2 | bytes, integer | - | no |  |  |
-| 243 | `BYTES_APPEND_I32_BE` | 2 | bytes, integer | - | no |  |  |
-| 244 | `BYTES_APPEND_I64_LE` | 2 | bytes, integer | - | no |  |  |
-| 245 | `BYTES_APPEND_I64_BE` | 2 | bytes, integer | - | no |  |  |
-| 246 | `BYTES_WITH_U8` | 3 | bytes, integer, integer | - | no |  |  |
-| 247 | `BYTES_WITH_U16_LE` | 3 | bytes, integer, integer | - | no |  |  |
-| 248 | `BYTES_WITH_U16_BE` | 3 | bytes, integer, integer | - | no |  |  |
-| 249 | `BYTES_WITH_U24_LE` | 3 | bytes, integer, integer | - | no |  |  |
-| 250 | `BYTES_WITH_U24_BE` | 3 | bytes, integer, integer | - | no |  |  |
-| 251 | `BYTES_WITH_U32_LE` | 3 | bytes, integer, integer | - | no |  |  |
-| 252 | `BYTES_WITH_U32_BE` | 3 | bytes, integer, integer | - | no |  |  |
-| 253 | `BYTES_WITH_U64_LE` | 3 | bytes, integer, integer | - | no |  |  |
-| 254 | `BYTES_WITH_U64_BE` | 3 | bytes, integer, integer | - | no |  |  |
-| 255 | `BYTES_WITH_I8` | 3 | bytes, integer, integer | - | no |  |  |
-| 256 | `BYTES_WITH_I16_LE` | 3 | bytes, integer, integer | - | no |  |  |
-| 257 | `BYTES_WITH_I16_BE` | 3 | bytes, integer, integer | - | no |  |  |
-| 258 | `BYTES_WITH_I24_LE` | 3 | bytes, integer, integer | - | no |  |  |
-| 259 | `BYTES_WITH_I24_BE` | 3 | bytes, integer, integer | - | no |  |  |
-| 260 | `BYTES_WITH_I32_LE` | 3 | bytes, integer, integer | - | no |  |  |
-| 261 | `BYTES_WITH_I32_BE` | 3 | bytes, integer, integer | - | no |  |  |
-| 262 | `BYTES_WITH_I64_LE` | 3 | bytes, integer, integer | - | no |  |  |
-| 263 | `BYTES_WITH_I64_BE` | 3 | bytes, integer, integer | - | no |  |  |
+| 212 | `BYTES_NTH_U16_LE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 213 | `BYTES_NTH_U24_LE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 214 | `BYTES_NTH_U32_LE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 215 | `BYTES_NTH_U64_LE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 216 | `BYTES_NTH_U16_BE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 217 | `BYTES_NTH_U24_BE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 218 | `BYTES_NTH_U32_BE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 219 | `BYTES_NTH_U64_BE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 220 | `BYTES_NTH_I8` | 2 | bytes, integer | OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 221 | `BYTES_NTH_I16_LE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 222 | `BYTES_NTH_I24_LE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 223 | `BYTES_NTH_I32_LE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 224 | `BYTES_NTH_I64_LE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 225 | `BYTES_NTH_I16_BE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 226 | `BYTES_NTH_I24_BE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 227 | `BYTES_NTH_I32_BE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 228 | `BYTES_NTH_I64_BE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 229 | `BYTES_APPEND_U16_LE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 230 | `BYTES_APPEND_U16_BE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 231 | `BYTES_APPEND_U24_LE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 232 | `BYTES_APPEND_U24_BE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 233 | `BYTES_APPEND_U32_LE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 234 | `BYTES_APPEND_U32_BE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 235 | `BYTES_APPEND_U64_LE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 236 | `BYTES_APPEND_U64_BE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 237 | `BYTES_APPEND_I8` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 238 | `BYTES_APPEND_I16_LE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 239 | `BYTES_APPEND_I16_BE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 240 | `BYTES_APPEND_I24_LE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 241 | `BYTES_APPEND_I24_BE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 242 | `BYTES_APPEND_I32_LE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 243 | `BYTES_APPEND_I32_BE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 244 | `BYTES_APPEND_I64_LE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 245 | `BYTES_APPEND_I64_BE` | 2 | bytes, integer | NOMEM, VALUE_OUT_OF_RANGE | yes |  |  |
+| 246 | `BYTES_WITH_U8` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 247 | `BYTES_WITH_U16_LE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 248 | `BYTES_WITH_U16_BE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 249 | `BYTES_WITH_U24_LE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 250 | `BYTES_WITH_U24_BE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 251 | `BYTES_WITH_U32_LE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 252 | `BYTES_WITH_U32_BE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 253 | `BYTES_WITH_U64_LE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 254 | `BYTES_WITH_U64_BE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 255 | `BYTES_WITH_I8` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 256 | `BYTES_WITH_I16_LE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 257 | `BYTES_WITH_I16_BE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 258 | `BYTES_WITH_I24_LE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 259 | `BYTES_WITH_I24_BE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 260 | `BYTES_WITH_I32_LE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 261 | `BYTES_WITH_I32_BE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 262 | `BYTES_WITH_I64_LE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
+| 263 | `BYTES_WITH_I64_BE` | 3 | bytes, integer, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, VALUE_OUT_OF_RANGE | yes |  |  |
 | 264 | `BYTES_NTH_ULEB128` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, TRUNCATED_LEB128 | yes |  |  |
 | 265 | `BYTES_APPEND_ULEB128` | 2 | bytes, integer | NEGATIVE_ARGUMENT, NOMEM | yes |  |  |
 | 266 | `BYTES_NTH_SLEB128` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS, TRUNCATED_LEB128 | yes |  |  |
 | 267 | `BYTES_APPEND_SLEB128` | 2 | bytes, integer | NOMEM, OVERFLOW | yes |  |  |
-| 268 | `ASSERT_NONE` | 1 | - | - | no |  |  |
-| 269 | `ASSERT_BOOLEAN` | 1 | - | - | no |  |  |
-| 270 | `ASSERT_INTEGER` | 1 | - | - | no |  |  |
-| 271 | `ASSERT_FLOAT` | 1 | - | - | no |  |  |
-| 272 | `ASSERT_STRING` | 1 | - | - | no |  |  |
-| 273 | `ASSERT_SYMBOL` | 1 | - | - | no |  |  |
-| 274 | `ASSERT_LIST` | 1 | - | - | no |  |  |
-| 275 | `ASSERT_DICT` | 1 | - | - | no |  |  |
-| 276 | `ASSERT_SET` | 1 | - | - | no |  |  |
-| 277 | `ASSERT_FUNCTION` | 1 | - | - | no |  |  |
-| 278 | `ASSERT_BYTES` | 1 | - | - | no |  |  |
-| 279 | `ASSERT_STRUCT` | 1 | - | - | no |  |  |
-| 280 | `ASSERT_STRUCTTYPE` | 1 | - | - | no |  |  |
+| 268 | `ASSERT_NONE` | 1 | - | TYPE_MISMATCH | no |  |  |
+| 269 | `ASSERT_BOOLEAN` | 1 | - | TYPE_MISMATCH | no |  |  |
+| 270 | `ASSERT_INTEGER` | 1 | - | TYPE_MISMATCH | no |  |  |
+| 271 | `ASSERT_FLOAT` | 1 | - | TYPE_MISMATCH | no |  |  |
+| 272 | `ASSERT_STRING` | 1 | - | TYPE_MISMATCH | no |  |  |
+| 273 | `ASSERT_SYMBOL` | 1 | - | TYPE_MISMATCH | no |  |  |
+| 274 | `ASSERT_LIST` | 1 | - | TYPE_MISMATCH | no |  |  |
+| 275 | `ASSERT_DICT` | 1 | - | TYPE_MISMATCH | no |  |  |
+| 276 | `ASSERT_SET` | 1 | - | TYPE_MISMATCH | no |  |  |
+| 277 | `ASSERT_FUNCTION` | 1 | - | TYPE_MISMATCH | no |  |  |
+| 278 | `ASSERT_BYTES` | 1 | - | TYPE_MISMATCH | no |  |  |
+| 279 | `ASSERT_STRUCT` | 1 | - | TYPE_MISMATCH | no |  |  |
+| 280 | `ASSERT_STRUCTTYPE` | 1 | - | TYPE_MISMATCH | no |  |  |
 | 281 | `LOAD_EMPTY_VECTOR` | 0 | - | - | no |  |  |
 | 282 | `MAKE_VECTOR` | 1 | - | NOMEM | no |  |  |
 | 283 | `VECTOR_P` | 1 | - | - | yes | **yes** |  |
@@ -313,24 +313,24 @@ be confirmed by reading the arm, because a read can still be safe by constructio
 | 293 | `VECTOR_INDEX` | 2 | vector, - | - | yes |  | **yes** |
 | 294 | `VECTOR_TO_LIST` | 1 | vector | NOMEM | yes |  |  |
 | 295 | `LIST_TO_VECTOR` | 1 | list | NOMEM | yes |  |  |
-| 296 | `ASSERT_VECTOR` | 1 | - | - | no |  |  |
+| 296 | `ASSERT_VECTOR` | 1 | - | TYPE_MISMATCH | no |  |  |
 | 297 | `BYTES_HASH_SHA2_256` | 1 | bytes | NOMEM | yes |  |  |
 | 298 | `BYTES_HASH_SHA2_512` | 1 | bytes | NOMEM | yes |  |  |
 | 299 | `BYTES_HASH_SHA2_512_256` | 1 | bytes | NOMEM | yes |  |  |
 | 300 | `BYTES_HASH_SHA3_256` | 1 | bytes | NOMEM | yes |  |  |
 | 301 | `BYTES_CRC32` | 1 | bytes | - | yes |  | **yes** |
-| 302 | `BYTES_NTH_F32_LE` | 2 | bytes, integer | - | no |  |  |
-| 303 | `BYTES_NTH_F32_BE` | 2 | bytes, integer | - | no |  |  |
-| 304 | `BYTES_NTH_F64_LE` | 2 | bytes, integer | - | no |  |  |
-| 305 | `BYTES_NTH_F64_BE` | 2 | bytes, integer | - | no |  |  |
-| 306 | `BYTES_APPEND_F32_LE` | 2 | bytes, float | - | no |  |  |
-| 307 | `BYTES_APPEND_F32_BE` | 2 | bytes, float | - | no |  |  |
-| 308 | `BYTES_APPEND_F64_LE` | 2 | bytes, float | - | no |  |  |
-| 309 | `BYTES_APPEND_F64_BE` | 2 | bytes, float | - | no |  |  |
-| 310 | `BYTES_WITH_F32_LE` | 3 | bytes, integer, float | - | no |  |  |
-| 311 | `BYTES_WITH_F32_BE` | 3 | bytes, integer, float | - | no |  |  |
-| 312 | `BYTES_WITH_F64_LE` | 3 | bytes, integer, float | - | no |  |  |
-| 313 | `BYTES_WITH_F64_BE` | 3 | bytes, integer, float | - | no |  |  |
+| 302 | `BYTES_NTH_F32_LE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 303 | `BYTES_NTH_F32_BE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 304 | `BYTES_NTH_F64_LE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 305 | `BYTES_NTH_F64_BE` | 2 | bytes, integer | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 306 | `BYTES_APPEND_F32_LE` | 2 | bytes, float | NOMEM | yes |  |  |
+| 307 | `BYTES_APPEND_F32_BE` | 2 | bytes, float | NOMEM | yes |  |  |
+| 308 | `BYTES_APPEND_F64_LE` | 2 | bytes, float | NOMEM | yes |  |  |
+| 309 | `BYTES_APPEND_F64_BE` | 2 | bytes, float | NOMEM | yes |  |  |
+| 310 | `BYTES_WITH_F32_LE` | 3 | bytes, integer, float | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 311 | `BYTES_WITH_F32_BE` | 3 | bytes, integer, float | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 312 | `BYTES_WITH_F64_LE` | 3 | bytes, integer, float | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
+| 313 | `BYTES_WITH_F64_BE` | 3 | bytes, integer, float | NOMEM, OFFSET_OUT_OF_BOUNDS | yes |  |  |
 | 314 | `SWITCH_INTEGER` | 2 | - | - | no |  |  |
 | 315 | `RETURN_IF_FALSE` | 2 | - | - | yes |  |  |
 | 316 | `RETURN_IF_TRUE` | 2 | - | - | yes |  |  |
@@ -338,12 +338,12 @@ be confirmed by reading the arm, because a read can still be safe by constructio
 | 318 | `ENUM_P` | 1 | - | - | yes | **yes** |  |
 | 319 | `ENUMTYPE_P` | 1 | - | - | yes | **yes** |  |
 | 320 | `ENUMTYPE_NAME` | 1 | enumtype | - | yes |  |  |
-| 321 | `ENUMTYPE_VARIANTS` | 1 | enumtype | NOMEM, TYPE_MISMATCH, UNIMPLEMENTED_OPCODE | yes |  |  |
+| 321 | `ENUMTYPE_VARIANTS` | 1 | enumtype | NOMEM | yes |  |  |
 | 322 | `ENUM_VARIANT` | 1 | enum | NOMEM | yes |  |  |
 | 323 | `ENUM_EQ_P` | 2 | enum, enum | - | yes |  | **yes** |
 | 324 | `ENUM_NEQ_P` | 2 | enum, enum | - | yes |  | **yes** |
-| 325 | `ASSERT_ENUM` | 1 | - | - | no |  |  |
-| 326 | `ASSERT_ENUMTYPE` | 1 | - | - | no |  |  |
+| 325 | `ASSERT_ENUM` | 1 | - | TYPE_MISMATCH | no |  |  |
+| 326 | `ASSERT_ENUMTYPE` | 1 | - | TYPE_MISMATCH | no |  |  |
 | 327 | `ENUMTYPE_EQ_P` | 2 | enumtype, enumtype | - | yes |  |  |
 | 328 | `ENUMTYPE_NEQ_P` | 2 | enumtype, enumtype | - | yes |  |  |
 | 329 | `SWITCH_ENUM` | 2 | - | EXHAUSTIVE_SWITCH | no |  |  |
@@ -402,14 +402,18 @@ The 12 candidate holes are all `*_P` predicates. Each applies only an `IS_MENAI_
 test, which is tag-aware and cannot dereference an immediate, so declaring no requirement
 is correct: a predicate must accept a value of any type.
 
-## Review — opcodes with no literal case arm
+## Review — the macro-expanded arms
 
-The 79 opcodes with no `case OP_...:` line are the bytes multi-byte access family
-(`BYTES_NTH_*`, `BYTES_APPEND_*`, `BYTES_WITH_*`) and the `ASSERT_*` family. They are
-expanded from macros inside the switch — `BYTES_NTH_MULTI`, `BYTES_WITH_MULTI`,
-`DEFINE_ASSERT_OP` — so this tool's regex does not see them.
+The bytes multi-byte access family (`BYTES_NTH_*`, `BYTES_APPEND_*`, `BYTES_WITH_*`) and
+the `ASSERT_*` guards have no `case OP_...:` line of their own: their arms are expanded
+inside the switch from a macro — `BYTES_NTH_MULTI`, `BYTES_NTH_FLOAT`, `BYTES_APPEND_MULTI`,
+`BYTES_APPEND_FLOAT`, `BYTES_WITH_MULTI`, `BYTES_WITH_FLOAT`, `DEFINE_ASSERT_OP`. The
+inventory expands each invocation's macro body so the arm is read like any other, and no
+opcode is left without one.
 
-Read by hand: the bytes arms check the offset against the buffer's length and raise
-`MENAI_ERR_OFFSET_OUT_OF_BOUNDS`, and the assert arms test the operand's tag and raise
-`MENAI_ERR_TYPE_MISMATCH`, so both families discharge their assumptions at run time.
-Teaching the tool to expand the macros is left as follow-up.
+The bytes arms read every operand through `operand()`, check the offset against the
+buffer's length and raise `MENAI_ERR_OFFSET_OUT_OF_BOUNDS`; the append and write families
+also raise `MENAI_ERR_VALUE_OUT_OF_RANGE` for a value that does not fit the width, and all
+of them raise `MENAI_ERR_NOMEM` where they allocate. The assert arms test the operand's
+tag and raise `MENAI_ERR_TYPE_MISMATCH`. Both families discharge their assumptions at run
+time.

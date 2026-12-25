@@ -69,35 +69,156 @@ The 12 candidate holes are all `*_P` predicates. Each applies only an `IS_MENAI_
 test, which is tag-aware and cannot dereference an immediate, so declaring no requirement
 is correct: a predicate must accept a value of any type.
 
-## Review — opcodes with no literal case arm
+## Review — the macro-expanded arms
 
-The 79 opcodes with no `case OP_...:` line are the bytes multi-byte access family
-(`BYTES_NTH_*`, `BYTES_APPEND_*`, `BYTES_WITH_*`) and the `ASSERT_*` family. They are
-expanded from macros inside the switch — `BYTES_NTH_MULTI`, `BYTES_WITH_MULTI`,
-`DEFINE_ASSERT_OP` — so this tool's regex does not see them.
+The bytes multi-byte access family (`BYTES_NTH_*`, `BYTES_APPEND_*`, `BYTES_WITH_*`) and
+the `ASSERT_*` guards have no `case OP_...:` line of their own: their arms are expanded
+inside the switch from a macro — `BYTES_NTH_MULTI`, `BYTES_NTH_FLOAT`, `BYTES_APPEND_MULTI`,
+`BYTES_APPEND_FLOAT`, `BYTES_WITH_MULTI`, `BYTES_WITH_FLOAT`, `DEFINE_ASSERT_OP`. The
+inventory expands each invocation's macro body so the arm is read like any other, and no
+opcode is left without one.
 
-Read by hand: the bytes arms check the offset against the buffer's length and raise
-`MENAI_ERR_OFFSET_OUT_OF_BOUNDS`, and the assert arms test the operand's tag and raise
-`MENAI_ERR_TYPE_MISMATCH`, so both families discharge their assumptions at run time.
-Teaching the tool to expand the macros is left as follow-up.
+The bytes arms read every operand through `operand()`, check the offset against the
+buffer's length and raise `MENAI_ERR_OFFSET_OUT_OF_BOUNDS`; the append and write families
+also raise `MENAI_ERR_VALUE_OUT_OF_RANGE` for a value that does not fit the width, and all
+of them raise `MENAI_ERR_NOMEM` where they allocate. The assert arms test the operand's
+tag and raise `MENAI_ERR_TYPE_MISMATCH`. Both families discharge their assumptions at run
+time.
 """
+
+
+def split_arguments(text: str) -> list[str]:
+    """Split a macro argument list on the commas that are not inside parentheses."""
+    arguments: list[str] = []
+    current: list[str] = []
+    depth = 0
+    for char in text:
+        if char == "(":
+            depth += 1
+
+        elif char == ")":
+            depth -= 1
+
+        if char == "," and depth == 0:
+            arguments.append("".join(current).strip())
+            current = []
+
+        else:
+            current.append(char)
+
+    tail = "".join(current).strip()
+    if tail:
+        arguments.append(tail)
+
+    return arguments
+
+
+def matching_paren(source: str, open_index: int) -> int:
+    """Return the index just past the ')' matching the '(' at open_index, or -1."""
+    depth = 0
+    for index in range(open_index, len(source)):
+        if source[index] == "(":
+            depth += 1
+
+        elif source[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+
+    return -1
+
+
+def macro_definitions(source: str) -> list[tuple[str, list[str], str, int, int]]:
+    """Return (name, parameters, body, start, end) for each defined macro."""
+    definitions: list[tuple[str, list[str], str, int, int]] = []
+    pattern = re.compile(r"^[ \t]*#define[ \t]+([A-Za-z_][A-Za-z0-9_]*)\(([^()]*)\)[ \t]*\\\n", re.MULTILINE)
+    for match in pattern.finditer(source):
+        end = match.end()
+        while end < len(source):
+            newline = source.find("\n", end)
+            line = source[end:] if newline < 0 else source[end:newline]
+            end = len(source) if newline < 0 else newline + 1
+            if not line.rstrip().endswith("\\"):
+                break
+
+        parameters = [parameter.strip() for parameter in match.group(2).split(",") if parameter.strip()]
+        body = source[match.end():end].replace("\\\n", "\n")
+        definitions.append((match.group(1), parameters, body, match.start(), end))
+
+    return definitions
+
+
+def expand_macro(body: str, parameters: list[str], arguments: list[str]) -> str:
+    """Substitute a macro's arguments into its body, resolving token pasting."""
+    expanded = body
+    for parameter, argument in zip(parameters, arguments):
+        expanded = re.sub(rf"\b{re.escape(parameter)}\b", argument.replace("\\", "\\\\"), expanded)
+
+    return expanded.replace("##", "")
+
+
+def macro_arms(
+    source: str, definitions: list[tuple[str, list[str], str, int, int]]
+) -> list[tuple[str, int, str]]:
+    """Return (opcode name, position, arm text) for each arm an invocation generates."""
+    arms: list[tuple[str, int, str]] = []
+    for name, parameters, body, start, end in definitions:
+        pattern = re.compile(rf"\b{re.escape(name)}\s*\(")
+        for match in pattern.finditer(source):
+            if start <= match.start() < end:
+                continue
+
+            closing = matching_paren(source, match.end() - 1)
+            if closing < 0:
+                continue
+
+            arguments = split_arguments(source[match.end():closing - 1])
+            if len(arguments) != len(parameters):
+                continue
+
+            expanded = expand_macro(body, parameters, arguments)
+            case = re.search(r"case\s+OP_([A-Z0-9_]+)\s*:", expanded)
+            if case is not None:
+                arms.append((case.group(1), match.start(), expanded[case.start():]))
+
+    return arms
 
 
 def case_arms(source: str) -> dict[str, str]:
     """Return the text of each `case OP_NAME:` arm, the longest when a name repeats."""
     positions = [(match.group(1), match.start()) for match in re.finditer(r"case OP_([A-Z0-9_]+)\s*:", source)]
+    definitions = macro_definitions(source)
+    generated = macro_arms(source, definitions)
+    starts = sorted(
+        [position for _, position in positions]
+        + [position for _, position, _ in generated]
+        + [start for _, _, _, start, _ in definitions]
+    )
+
     arms: dict[str, str] = {}
-    for index, (name, start) in enumerate(positions):
-        end = positions[index + 1][1] if index + 1 < len(positions) else len(source)
+    for name, start in positions:
+        following = [position for position in starts if position > start]
+        end = following[0] if following else len(source)
         arm = source[start:end]
+        if name not in arms or len(arm) > len(arms[name]):
+            arms[name] = arm
+
+    for name, _, arm in generated:
         if name not in arms or len(arm) > len(arms[name]):
             arms[name] = arm
 
     return arms
 
 
+def code_only(text: str) -> str:
+    """Return the text with C comments removed, so that prose is not read as code."""
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    return re.sub(r"//[^\n]*", "", text)
+
+
 def classify(member: Opcode, arm: str) -> dict[str, object]:
     """Return the inventory row for one opcode."""
+    arm = code_only(arm)
     declared = tuple(member.operand_types())
     has_declaration = any(kind not in (None, "any") for kind in declared)
     errors = sorted(set(re.findall(r"MENAI_ERR_[A-Z0-9_]+", arm)))
