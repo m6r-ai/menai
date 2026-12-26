@@ -2897,62 +2897,6 @@ menai_vm_c_fold_string_to_float(PyObject *self, PyObject *args)
 }
 
 /*
- * menai_vm_c_fold_exp — compile-time fold of (float-exp x).
- *
- * The fold calls the VM's own implementation rather than Python's math.exp, so
- * a folded constant and the same expression evaluated at run time are the same
- * double (ADR-0082 D2, ADR-0093).
- */
-static PyObject *
-menai_vm_c_fold_exp(PyObject *self, PyObject *args)
-{
-    PyObject *capsule;
-    PyObject *py_float;
-    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
-        return NULL;
-    }
-
-    MenaiVMState *vs = (MenaiVMState *)PyCapsule_GetPointer(capsule, "menai_vm_state");
-    if (!vs) {
-        return NULL;
-    }
-
-    if (!PyFloat_Check(py_float)) {
-        Py_RETURN_NONE;
-    }
-
-    return PyFloat_FromDouble(menai_exp(PyFloat_AS_DOUBLE(py_float)));
-}
-
-/*
- * menai_vm_c_fold_log — compile-time fold of (float-log x).
- *
- * The fold calls the VM's own implementation rather than Python's math.log, so
- * a folded constant and the same expression evaluated at run time are the same
- * double (ADR-0082 D2, ADR-0093).
- */
-static PyObject *
-menai_vm_c_fold_log(PyObject *self, PyObject *args)
-{
-    PyObject *capsule;
-    PyObject *py_float;
-    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
-        return NULL;
-    }
-
-    MenaiVMState *vs = (MenaiVMState *)PyCapsule_GetPointer(capsule, "menai_vm_state");
-    if (!vs) {
-        return NULL;
-    }
-
-    if (!PyFloat_Check(py_float)) {
-        Py_RETURN_NONE;
-    }
-
-    return PyFloat_FromDouble(menai_log(PyFloat_AS_DOUBLE(py_float)));
-}
-
-/*
  * fold_float_1 — the shared body of the one-argument float folds: the VM's own
  * implementation is what folds the constant, so a folded constant and the same
  * expression evaluated at run time are the same double (ADR-0082 D2, ADR-0093).
@@ -2970,6 +2914,30 @@ fold_float_1(PyObject *capsule, PyObject *py_float, double (*operation)(double))
     }
 
     return PyFloat_FromDouble(operation(PyFloat_AS_DOUBLE(py_float)));
+}
+
+static PyObject *
+menai_vm_c_fold_exp(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_exp);
+}
+
+static PyObject *
+menai_vm_c_fold_log(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    PyObject *py_float;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &py_float)) {
+        return NULL;
+    }
+
+    return fold_float_1(capsule, py_float, menai_log);
 }
 
 static PyObject *
