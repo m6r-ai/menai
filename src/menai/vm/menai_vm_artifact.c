@@ -1327,7 +1327,7 @@ encode_value(MenaiVMState *vs, const CodeList *units, MenaiValue *value, Artifac
             return -1;
         }
 
-        return buf_u8(buf, menai_tag(value) == MENAI_TAG_TRUE ? 1 : 0, error);
+        return buf_u8(buf, menai_is_true(value) ? 1 : 0, error);
     }
 
     if (IS_MENAI_INTEGER(value)) {

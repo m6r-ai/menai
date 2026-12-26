@@ -539,10 +539,18 @@ typedef struct {
 
 #define MENAI_TAG_POINTER ((uintptr_t)0x0000)
 #define MENAI_TAG_NONE ((uintptr_t)0x0001)
-#define MENAI_TAG_FALSE ((uintptr_t)0x0002)
-#define MENAI_TAG_TRUE ((uintptr_t)0x0003)
+#define MENAI_TAG_BOOLEAN ((uintptr_t)0x0002)
 #define MENAI_TAG_INLINE_INTEGER ((uintptr_t)0x0004)
 #define MENAI_TAG_INLINE_FLOAT ((uintptr_t)0x0005)
+
+/*
+ * A boolean's value is the single payload bit above its tag: clear for #false,
+ * set for #true.  The tag alone is therefore #false's whole word, the tag names
+ * one type rather than two, and one xor with the payload bit negates.  A
+ * second tag would spend one of the eight tag values on a one-bit value.
+ */
+#define MENAI_BOOLEAN_VALUE ((uintptr_t)0x0008)
+#define MENAI_BOOLEAN_TRUE ((uintptr_t)(MENAI_TAG_BOOLEAN | MENAI_BOOLEAN_VALUE))
 
 /*
  * Inline integers — integers whose value fits in the 61 bits above the tag.
@@ -605,8 +613,8 @@ typedef struct MenaiVector MenaiVector;
  * constants, and every use site is a hot path that must not pay a call.
  */
 #define MENAI_IMM_NONE ((MenaiValue *)(uintptr_t)MENAI_TAG_NONE)
-#define MENAI_IMM_FALSE ((MenaiValue *)(uintptr_t)MENAI_TAG_FALSE)
-#define MENAI_IMM_TRUE ((MenaiValue *)(uintptr_t)MENAI_TAG_TRUE)
+#define MENAI_IMM_FALSE ((MenaiValue *)(uintptr_t)MENAI_TAG_BOOLEAN)
+#define MENAI_IMM_TRUE ((MenaiValue *)(uintptr_t)MENAI_BOOLEAN_TRUE)
 
 static inline uintptr_t
 menai_tag(MenaiValue *val)
@@ -627,13 +635,13 @@ menai_is_immediate(MenaiValue *val)
 static inline int
 menai_is_true(MenaiValue *val)
 {
-    return (uintptr_t)val == MENAI_TAG_TRUE;
+    return (uintptr_t)val == MENAI_BOOLEAN_TRUE;
 }
 
 static inline int
 menai_is_false(MenaiValue *val)
 {
-    return (uintptr_t)val == MENAI_TAG_FALSE;
+    return (uintptr_t)val == MENAI_TAG_BOOLEAN;
 }
 
 /*
@@ -1128,7 +1136,7 @@ int menai_validate(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *
  * because the eight bytes below it are not a pool header.
  */
 #define IS_MENAI_NONE(o) (menai_tag(o) == MENAI_TAG_NONE)
-#define IS_MENAI_BOOLEAN(o) (((menai_tag(o)) ^ MENAI_TAG_FALSE) < 2u)
+#define IS_MENAI_BOOLEAN(o) (menai_tag(o) == MENAI_TAG_BOOLEAN)
 #define IS_MENAI_INTEGER(o) (menai_tag(o) == MENAI_TAG_INLINE_INTEGER || (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_INTEGER))
 #define IS_MENAI_FLOAT(o) (menai_tag(o) == MENAI_TAG_INLINE_FLOAT || (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_FLOAT))
 #define IS_MENAI_STRING(o) (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_STRING)
@@ -1740,7 +1748,7 @@ menai_boolean_false(void)
 static inline hash_t
 menai_boolean_hash(MenaiValue *b)
 {
-    return menai_tag(b) == MENAI_TAG_TRUE ? 1 : 0;
+    return (uintptr_t)b == MENAI_BOOLEAN_TRUE ? 1 : 0;
 }
 
 static inline int

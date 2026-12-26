@@ -255,12 +255,8 @@ menai_vm_value_kind(MenaiValue *value)
 int
 menai_vm_value_boolean(MenaiValue *value)
 {
-    if (menai_tag(value) == MENAI_TAG_TRUE) {
-        return 1;
-    }
-
-    if (menai_tag(value) == MENAI_TAG_FALSE) {
-        return 0;
+    if (IS_MENAI_BOOLEAN(value)) {
+        return menai_is_true(value);
     }
 
     return -1;

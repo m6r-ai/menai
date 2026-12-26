@@ -35,8 +35,7 @@ menai_value_hash(MenaiValue *val)
     case MENAI_TAG_NONE:
         return menai_none_hash();
 
-    case MENAI_TAG_TRUE:
-    case MENAI_TAG_FALSE:
+    case MENAI_TAG_BOOLEAN:
         return menai_boolean_hash(val);
 
     default:
