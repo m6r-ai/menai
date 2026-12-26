@@ -163,7 +163,7 @@ What costs, risks, or constraints does this decision impose?
 | [0084](0084-the-signature-table-describes-what-the-vm-checks.md) | The signature table describes what the VM checks | Accepted |
 | [0085](0085-an-inlined-argument-is-evaluated-where-the-call-evaluated-it.md) | An inlined argument is evaluated where the call evaluated it | Accepted |
 | [0086](0086-a-loop-invariant-read-moves-with-the-guard-on-its-result.md) | A loop-invariant read moves with the guard on its result | Accepted, supersedes ADR-0085 in part |
-| [0087](0087-datetime-is-a-standard-library-capability.md) | Date and time are a standard library capability, and an operation names its subject | Proposed |
+| [0087](0087-datetime-is-a-standard-library-capability.md) | Date and time are a standard library capability, and an operation names its subject | Accepted |
 | [0088](0088-type-facts-carry-unions-and-container-elements.md) | A type fact carries a union and its container's elements | Accepted |
 | [0089](0089-a-guard-is-suppressed-only-under-dominance.md) | A guard is suppressed only where dominance proves it redundant | Accepted |
 | [0090](0090-a-schedule-is-derived-from-the-program.md) | A schedule over compiler objects is derived from the program, never from `id()` | Accepted |

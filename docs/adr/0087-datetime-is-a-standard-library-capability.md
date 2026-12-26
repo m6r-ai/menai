@@ -1,7 +1,7 @@
 # ADR-0087: Date and time are a standard library capability, and an operation names its subject
 
 Date: 2026-12-12  
-Status: Proposed
+Status: Accepted
 
 ## Context
 
@@ -94,6 +94,19 @@ No operation accepts two different subject types, and none lifts one to another.
 conversion that is a judgement — a date to a datetime, a datetime to an instant — is an
 explicit call whose name says so.
 
+### Constructors, updaters and granularity
+
+A type's own name is its struct type, so calling it builds the record from its components
+with no check, exactly as any struct type does. The validating constructors are
+`make-date`, `make-datetime` and `make-zoned`; `make-duration` normalizes rather than
+refusing, so that `0 <= nanoseconds < 1000000000` holds of every duration it builds. An
+update is named `type-with` and takes a dict of the field names to replace — `(date-with d
+(dict "day" 1))` — so that a field is named as it is in the record and a key the type does
+not hold raises. An operation that needs a granularity takes a `unit` enum value —
+`(unit 'second)`, `'minute`, `'hour`, `'day` — rather than a string or a number, so that
+the granularities are a closed set the type system knows: a truncation matches on the
+enum, and a variant the module does not define is a compile-time fact rather than a raise.
+
 ### Field ownership keeps the accessors bare
 
 Each field is read by the one type that owns it, so the bare accessors need no dispatch:
@@ -105,8 +118,8 @@ Each field is read by the one type that owns it, so the bare accessors need no d
 | `zoned` | `offset` |
 | `duration` | `seconds` `nanoseconds` |
 
-Reading a field a type does not own raises, and the message names the projection to use.
-Calendar facts that need only integers take integers (`leap-year?`, `days-in-month`,
+Reading a field a type does not own raises, and the message names the type the accessor
+takes. Calendar facts that need only integers take integers (`leap-year?`, `days-in-month`,
 `days-in-year`); those that need a calendar date take a `date`
 (`day-of-week`, `day-of-year`, `iso-week`, `iso-week-year`).
 
@@ -218,7 +231,7 @@ Rejected in favour of `->`, which is the language's existing idiom for a convers
   leap years, month lengths, day-of-week, ISO week numbering — are specified once and
   tested once.
 - Because no operation accepts two subject types, every call site is statically
-  typeable. A misuse is a compile-time fact or a raise that names the projection to use,
+  typeable. A misuse is a compile-time fact or a raise that names the type it takes,
   never a silently different calculation.
 - The wall-clock/absolute split makes the classic timestamp bug — treating a local time as
   an instant — inexpressible rather than merely discouraged.
@@ -230,7 +243,7 @@ Rejected in favour of `->`, which is the language's existing idiom for a convers
 
 ### Negative
 
-- **The export surface is large** — roughly fifty names, against the eight or so a
+- **The export surface is large** — roughly seventy names, against the eight or so a
   single-subject module needs — because the naming rule converts what would have been
   dispatch into distinct names. The surface is decidable without opening the file, which
   is ADR-0041's premise, but it is more to learn.
@@ -261,11 +274,12 @@ follow the rule above.
 
 ### Do the accessors over-apply the rule?
 
-Not settled. `year` on a `date`, a `datetime` and a `zoned` would return an integer in
-every case, so the return type is unambiguous even though the receiver is not; the rule as
-written gives `year` to `date` alone. The argument for the rule is consistency and
-static typeability; the argument against is that `(year (zoned->date z))` is noise for a
-read whose meaning does not depend on the receiver. This ADR takes the consistent position.
+Settled in favour of the rule as written. `year` on a `date`, a `datetime` and a `zoned`
+would return an integer in every case, so the return type is unambiguous even though the
+receiver is not, and the argument against the rule is that `(year (zoned->date z))` is
+noise for a read whose meaning does not depend on the receiver. The argument for it —
+consistency and static typeability, one rule with no exceptions for a reader to hold — is
+what the module implements: `year` takes a `date`, and an instant is read by projecting.
 If the projections prove noisy in use, the change is to widen the accessor to the types
 that carry the field, which is a module change and not a language change.
 
