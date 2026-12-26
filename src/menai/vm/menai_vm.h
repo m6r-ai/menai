@@ -410,6 +410,13 @@ int menai_vm_code_is_variadic(MenaiCodeObject *code);
  * Returns a malloc'd NUL-terminated string that the caller frees with
  * menai_vm_free, or NULL if the allocation fails.  The text is a display
  * form, not an encoding (ADR-0082 D3): its format may change.
+ *
+ * A scalar renders as its value.  A container renders as a placeholder that
+ * carries its size or its type — "<list 3>", "<dict 12>", "<bytes 16>",
+ * "<struct Point>", "<enum state idle>", "<function add>" — and its contents
+ * are not rendered: a host that needs them walks the value with the
+ * accessors above.  An integer beyond the int64 accessor renders "<integer>";
+ * its digits are menai_vm_value_integer_text's business.
  */
 char *menai_vm_describe(MenaiVMState *vs, MenaiValue *value);
 void menai_vm_free(MenaiVMState *vs, void *pointer);

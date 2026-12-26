@@ -219,6 +219,14 @@ main(int argc, char *argv[])
     expect(describes_as(vs, symbol, "ok"), "a symbol describes as its name");
     release(vs, symbol);
 
+    uint8_t payload[3] = {1, 2, 3};
+    MenaiValue *bytes = menai_vm_value_bytes_new(vs, payload, 3);
+    expect(bytes != NULL && menai_vm_value_kind(bytes) == MENAI_KIND_BYTES,
+           "a host builds bytes");
+    expect(describes_as(vs, bytes, "<bytes 3>"),
+           "bytes describe as a placeholder carrying their length");
+    release(vs, bytes);
+
     MenaiValue *one = menai_vm_value_integer_new(vs, 1);
     MenaiValue *two = menai_vm_value_integer_new(vs, 2);
     const MenaiValue *three_items[3] = {one, two, one};
@@ -228,6 +236,8 @@ main(int argc, char *argv[])
     expect(menai_vm_value_length(list) == 3, "a list the host builds has its element count");
     expect(describes_as(vs, menai_vm_value_element(list, 1), "2"),
            "a list's elements are the values the host gave");
+    expect(describes_as(vs, list, "<list 3>"),
+           "a list describes as a placeholder carrying its element count");
 
     MenaiValue *count_items = menai_vm_value_map_get(vs, exports, "count-items", 11);
     const MenaiValue *list_arg[1] = {list};
@@ -242,6 +252,8 @@ main(int argc, char *argv[])
     expect(menai_vm_value_length(vector) == 3, "a vector the host builds has its element count");
     expect(describes_as(vs, menai_vm_value_element(vector, 2), "1"),
            "a vector's elements are the values the host gave");
+    expect(describes_as(vs, vector, "<vector 3>"),
+           "a vector describes as a placeholder carrying its element count");
     release(vs, vector);
 
     MenaiValue *key_n = menai_vm_value_string_new(vs, "n", 1);
@@ -254,6 +266,8 @@ main(int argc, char *argv[])
            "a repeated dict key keeps one position");
     expect(describes_as(vs, menai_vm_value_map_get(vs, dict, "n", 1), "7"),
            "a repeated dict key takes the last value");
+    expect(describes_as(vs, dict, "<dict 1>"),
+           "a dict describes as a placeholder carrying its pair count");
 
     MenaiValue *read_key = menai_vm_value_map_get(vs, exports, "read-key", 8);
     const MenaiValue *read_args[2] = {dict, key_n};
@@ -265,6 +279,8 @@ main(int argc, char *argv[])
     MenaiValue *set = menai_vm_value_set_new(vs, three_items, 3);
     expect(set != NULL && menai_vm_value_length(set) == 2,
            "a set the host builds holds one of each member");
+    expect(describes_as(vs, set, "<set 2>"),
+           "a set describes as a placeholder carrying its member count");
     release(vs, set);
 
     MenaiValue *unhashable = menai_vm_value_list_new(vs, three_items, 1);
@@ -281,6 +297,8 @@ main(int argc, char *argv[])
     expect(point != NULL && menai_vm_value_kind(point) == MENAI_KIND_STRUCTTYPE,
            "a host builds a struct type");
     expect(menai_vm_value_length(point) == 2, "a struct type knows its field count");
+    expect(describes_as(vs, point, "<structtype point>"),
+           "a struct type describes as a placeholder carrying its name");
 
     MenaiValue *instance = menai_vm_value_struct_new(vs, point, three_items, 2);
     expect(instance != NULL && menai_vm_value_kind(instance) == MENAI_KIND_STRUCT,
@@ -289,6 +307,8 @@ main(int argc, char *argv[])
            "a struct's fields are the values the host gave");
     expect(menai_vm_value_struct_type(vs, instance) == point,
            "a struct reports the type it was built from");
+    expect(describes_as(vs, instance, "<struct point>"),
+           "a struct instance describes as a placeholder carrying its type's name");
     release(vs, instance);
 
     char *text = menai_vm_value_type_name(vs, point);
@@ -311,6 +331,8 @@ main(int argc, char *argv[])
     MenaiValue *state = menai_vm_value_enumtype_new(vs, "state", 9002, variant_names, 2);
     expect(state != NULL && menai_vm_value_kind(state) == MENAI_KIND_ENUMTYPE,
            "a host builds an enum type");
+    expect(describes_as(vs, state, "<enumtype state>"),
+           "an enum type describes as a placeholder carrying its name");
 
     MenaiValue *running = menai_vm_value_enum_new(vs, state, "running", 7);
     expect(running != NULL && menai_vm_value_kind(running) == MENAI_KIND_ENUM,
@@ -319,6 +341,8 @@ main(int argc, char *argv[])
            "an enum reports the type it was built from");
     expect(menai_vm_value_enum_variant(running) == 1,
            "an enum reports its variant's index in its type");
+    expect(describes_as(vs, running, "<enum state running>"),
+           "an enum instance describes as a placeholder carrying its type and variant");
     text = menai_vm_value_type_name(vs, state);
     expect(text != NULL && strcmp(text, "state") == 0, "an enum type reports its name");
     menai_vm_free(vs, text);
@@ -358,6 +382,12 @@ main(int argc, char *argv[])
            "a closure reports how many captures it holds");
     expect(menai_vm_value_function_capture(module, 0) == NULL,
            "a closure has no capture past its count");
+    char *module_name = menai_vm_code_name(vs, again);
+    char expected[96];
+    snprintf(expected, sizeof expected, "<function %s>", module_name != NULL ? module_name : "");
+    expect(describes_as(vs, module, expected),
+           "a closure describes as a placeholder carrying its code object's name");
+    menai_vm_free(vs, module_name);
     result = menai_vm_call(vs, module, NULL, 0);
     expect(result != NULL && menai_vm_value_kind(result) == MENAI_KIND_DICT,
            "calling that closure runs the module again");
@@ -391,6 +421,8 @@ main(int argc, char *argv[])
     expect(text != NULL && strcmp(text, "1267650600228229401496703205376") == 0,
            "an integer too large for int64 converts to its decimal digits");
     menai_vm_free(vs, text);
+    expect(describes_as(vs, result, "<integer>"),
+           "an integer beyond int64 describes as a placeholder");
     release(vs, result);
 
     /*

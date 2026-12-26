@@ -1064,16 +1064,73 @@ menai_vm_code_is_variadic(MenaiCodeObject *code)
     return code != NULL && code->is_variadic != 0;
 }
 
+/*
+ * describe_named — the placeholder for a value known by a name: "<kind name>",
+ * or "<kind>" when there is no name to show.
+ */
+static char *
+describe_named(MenaiVMState *vs, const char *kind, const char *name)
+{
+    if (name == NULL || name[0] == '\0') {
+        char text[64];
+        menai_vm_fmt(text, sizeof text, "<%s>", kind);
+        return dup_text(vs, text);
+    }
+
+    size_t size = menai_strlen(kind) + menai_strlen(name) + 4;
+    char *text = (char *)menai_vm_mem_alloc(vs, size);
+    if (text != NULL) {
+        menai_vm_fmt(text, size, "<%s %s>", kind, name);
+    }
+
+    return text;
+}
+
+/*
+ * describe_enum — the placeholder for an enum instance: "<enum type variant>".
+ * Returns NULL when the names cannot be read or allocated, so that the caller
+ * falls back to the bare placeholder.
+ */
+static char *
+describe_enum(MenaiVMState *vs, MenaiValue *value)
+{
+    MenaiValue *type = menai_vm_value_enum_type(vs, value);
+    if (type == NULL) {
+        return NULL;
+    }
+
+    char *type_name = menai_vm_value_type_name(vs, type);
+    char *variant_name = menai_vm_value_type_member_name(vs, type, (size_t)menai_vm_value_enum_variant(value));
+    char *text = NULL;
+    if (type_name != NULL && variant_name != NULL) {
+        size_t size = menai_strlen(type_name) + menai_strlen(variant_name) + 9;
+        text = (char *)menai_vm_mem_alloc(vs, size);
+        if (text != NULL) {
+            menai_vm_fmt(text, size, "<enum %s %s>", type_name, variant_name);
+        }
+    }
+
+    menai_vm_free(vs, type_name);
+    menai_vm_free(vs, variant_name);
+    return text;
+}
+
 char *
 menai_vm_describe(MenaiVMState *vs, MenaiValue *value)
 {
-    (void)vs;
+    static const char *const names[] = {
+        "none", "boolean", "integer", "float", "string", "symbol", "bytes",
+        "list", "vector", "dict", "set", "struct", "structtype", "enum",
+        "enumtype", "function",
+    };
 
     if (value == NULL) {
         return NULL;
     }
 
-    switch (menai_vm_value_kind(value)) {
+    MenaiValueKind kind = menai_vm_value_kind(value);
+
+    switch (kind) {
     case MENAI_KIND_NONE:
         return dup_text(vs, "#none");
 
@@ -1106,15 +1163,48 @@ menai_vm_describe(MenaiVMState *vs, MenaiValue *value)
     case MENAI_KIND_SYMBOL:
         return menai_vm_value_text(vs, value, NULL);
 
-    default: {
-        static const char *const names[] = {
-            "none", "boolean", "integer", "float", "string", "symbol", "bytes",
-            "list", "vector", "dict", "set", "struct", "structtype", "enum",
-            "enumtype", "function",
-        };
+    case MENAI_KIND_BYTES: {
+        const uint8_t *data = NULL;
+        size_t length = 0;
+        menai_vm_value_bytes(value, &data, &length);
         char text[64];
-        menai_vm_fmt(text, sizeof text, "<%s>", names[menai_vm_value_kind(value)]);
+        menai_vm_fmt(text, sizeof text, "<bytes %zu>", length);
         return dup_text(vs, text);
     }
+
+    case MENAI_KIND_LIST:
+    case MENAI_KIND_VECTOR:
+    case MENAI_KIND_DICT:
+    case MENAI_KIND_SET: {
+        char text[64];
+        menai_vm_fmt(text, sizeof text, "<%s %zu>", names[kind], menai_vm_value_length(value));
+        return dup_text(vs, text);
+    }
+
+    case MENAI_KIND_STRUCT:
+    case MENAI_KIND_STRUCTTYPE:
+    case MENAI_KIND_ENUMTYPE: {
+        MenaiValue *type = kind == MENAI_KIND_STRUCT ? menai_vm_value_struct_type(vs, value) : value;
+        char *name = type != NULL ? menai_vm_value_type_name(vs, type) : NULL;
+        char *text = describe_named(vs, names[kind], name);
+        menai_vm_free(vs, name);
+        return text;
+    }
+
+    case MENAI_KIND_ENUM: {
+        char *text = describe_enum(vs, value);
+        return text != NULL ? text : dup_text(vs, "<enum>");
+    }
+
+    case MENAI_KIND_FUNCTION: {
+        MenaiCodeObject *code = menai_vm_value_function_code(vs, value);
+        char *name = code != NULL ? menai_vm_code_name(vs, code) : NULL;
+        char *text = describe_named(vs, names[kind], name);
+        menai_vm_free(vs, name);
+        return text;
+    }
+
+    default:
+        return dup_text(vs, "<value>");
     }
 }
