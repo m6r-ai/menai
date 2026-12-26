@@ -19,19 +19,6 @@
 #include "menai_vm_opcodes.h"
 
 /*
- * The checked configuration — the delivery mode of ADR-0091 D4.
- *
- * It is the operand-type check of a MENAI_DEBUG_TYPES build without the
- * debug oracles: a mismatch raises MENAI_ERR_TYPE_MISMATCH through the VM's
- * ordinary error path, before the opcode has retained or released anything,
- * so the reference graph is left as it was.  A build of this configuration
- * may ship; a debug build may not.
- */
-#if defined(MENAI_CHECKED) && !defined(MENAI_DEBUG_TYPES)
-#define MENAI_DEBUG_TYPES 1
-#endif
-
-/*
  * Portable overflow-detecting arithmetic for the inline integer fast paths.
  *
  * The operands and the result are int64_t rather than long because the inline integer
@@ -535,93 +522,46 @@ operand(MenaiValue **constants_items, MenaiValue **frame_regs, int field, int is
     return frame_regs[field];
 }
 
-#ifdef MENAI_DEBUG_TYPES
 /*
- * debug_operand_matches — does a resolved operand have the declared type?
+ * MENAI_CHECK_OPERAND — raise unless a source position holds the type its
+ * opcode's operand contract declares.
  *
- * `declared` is one of the MENAI_OPT_* identifiers the generated operand-type
- * table uses, which number the types `menai_type_codes.py` lists.  It is never
- * MENAI_OPT_UNRESTRICTED, because the caller skips those positions.
+ * Every case body that declares a type for a position expands the generated
+ * MENAI_CHECK_OP_<name> macro for its own opcode, so the check is a tag test at
+ * a known position against a known type rather than a table-driven loop over
+ * the instruction's positions.  It is the contract the check enforces, not the
+ * compiler's type analysis, so a code object is memory-safe here however it was
+ * produced.  See ADR-0091.
  *
- * A mismatch means the compiler's type analysis and the opcode's declaration
- * disagree, so the opcode is about to read a value of a type it does not
- * expect: the build that can report that raises, and the release build would
- * reinterpret the payload instead.  See ADR-0084.
- *
- * An identifier this function does not recognise is a failure rather than a
- * pass: a type added to the numbering must be given a check here, and doing so
- * silently by defaulting to "matches" would leave that position unchecked.
- *
- * A NULL slot is reported as a mismatch rather than passed to the type tests.
- * It is what a read placed after a MOVE of that slot observes, since MOVE
- * clears its source, so the opcode is about to read a slot nothing has
- * written: the same class of defect as a wrong type, and the type tests would
- * dereference it and turn the report into a segfault.
+ * There is no NULL test on the operand.  No slot can hold one: both the
+ * register file's allocation and every growth of it fill every slot with
+ * #none, a frame's own slots are cleared to #none when it is set up, and MOVE
+ * clears its source to #none rather than to NULL (ADR-0076) — an immediate, so
+ * the release, the sweep and the type tests all treat it as a value.  The type
+ * tests are tag-safe on any word, immediates included, so the only operand
+ * that could be dereferenced wrongly is one that cannot occur.
  */
-static int
-debug_operand_matches(MenaiValue *value, int declared)
-{
-    if (!value) {
-        return 0;
-    }
+#define MENAI_CHECK_OPERAND(ci, regs, field, is_const, type_test, expected) \
+    do { \
+        MenaiValue *checked__ = operand((ci), (regs), (field), (is_const)); \
+        if (MENAI_UNLIKELY(!type_test(checked__))) { \
+            vm_err = MENAI_ERR_TYPE_MISMATCH; \
+            vm_expected_type = (expected); \
+            goto error; \
+        } \
+    } while (0)
 
-    switch (declared) {
-    case MENAI_OPT_UNRESTRICTED:
-        return 1;
-
-    case MENAI_OPT_BOOLEAN:
-        return IS_MENAI_BOOLEAN(value);
-
-    case MENAI_OPT_BYTES:
-        return IS_MENAI_BYTES(value);
-
-    case MENAI_OPT_DICT:
-        return IS_MENAI_DICT(value);
-
-    case MENAI_OPT_ENUM:
-        return IS_MENAI_ENUM(value);
-
-    case MENAI_OPT_ENUMTYPE:
-        return IS_MENAI_ENUMTYPE(value);
-
-    case MENAI_OPT_FLOAT:
-        return IS_MENAI_FLOAT(value);
-
-    case MENAI_OPT_FUNCTION:
-        return IS_MENAI_FUNCTION(value);
-
-    case MENAI_OPT_INTEGER:
-        return IS_MENAI_INTEGER(value);
-
-    case MENAI_OPT_LIST:
-        return IS_MENAI_LIST(value);
-
-    case MENAI_OPT_NONE:
-        return IS_MENAI_NONE(value);
-
-    case MENAI_OPT_SET:
-        return IS_MENAI_SET(value);
-
-    case MENAI_OPT_STRING:
-        return IS_MENAI_STRING(value);
-
-    case MENAI_OPT_STRUCT:
-        return IS_MENAI_STRUCT(value);
-
-    case MENAI_OPT_STRUCTTYPE:
-        return IS_MENAI_STRUCTTYPE(value);
-
-    case MENAI_OPT_SYMBOL:
-        return IS_MENAI_SYMBOL(value);
-
-    case MENAI_OPT_VECTOR:
-        return IS_MENAI_VECTOR(value);
-
-    default:
-        return 0;
-    }
-}
-#endif
+/*
+ * MENAI_CHECK_OPERANDS — expand the operand checks for the opcode a case body
+ * handles.
+ *
+ * The loop keeps only src0; most bodies that need the others decode them from
+ * the instruction word themselves, so the two remaining positions are decoded
+ * here rather than read from a variable that may not exist.
+ */
+#define MENAI_CHECK_OPERANDS(op) \
+    MENAI_CHECK_##op(constants_items, frame_regs, src0, \
+        (int)((word >> SRC1_SHIFT) & FIELD_MASK), (int)(word & FIELD_MASK), tag)
 
 /*
  * return_operand — resolve a return value and take an owned reference to it.
@@ -830,6 +770,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
     const char *vm_arity_callee = NULL;
 
     /*
+     * Type the failing operand check required, as a MENAI_OPT_* identifier.
+     * Set by MENAI_CHECK_OPERAND so the bridge can name the type in the
+     * message; MENAI_OPT_UNRESTRICTED means the raise was not an operand check.
+     */
+    int vm_expected_type = MENAI_OPT_UNRESTRICTED;
+
+    /*
      * Clear any register dump left by a previous error.  The bridge consumes
      * and releases it after each error, but a run that errors and is never
      * translated (or a subsequent successful run) must not leave a stale
@@ -960,57 +907,16 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         int src0 = (int)((word >> SRC0_SHIFT) & FIELD_MASK);
         int tag = (int)((word >> TAG_SHIFT) & TAG_MASK);
 
-#ifdef MENAI_DEBUG_TYPES
         /*
-         * The debug build's oracle over the type analysis.
-         *
-         * Operand types are declared once, per opcode, in the Opcode enum, and
-         * projected into the generated tables by tools/gen_opcode_defs.py.  This
-         * checks every position a declaration names against the value the
-         * opcode is about to read, so an opcode that assumes a type the
-         * analysis did not establish is reported here rather than reinterpreting
-         * the payload.  A mismatch is a compiler bug, not a program error, and
-         * it can only be seen in this build.  See ADR-0084.
-         *
-         * A position the opcode does not encode, or one whose contract is
-         * unrestricted, is skipped.  A position the tag marks as a
-         * constant-pool index is resolved through the pool, so a folded
-         * operand is checked as well as a register one.
-         *
-         * The tables are indexed by opcode, so an opcode outside the table is
-         * reported the way the switch's default arm would report it.  This
-         * runs before the profile, which indexes its counters by opcode, so
-         * that the opcode has been checked before anything uses it as an
-         * index.
+         * The opcode bounds every table the loop indexes, the profile's counters
+         * among them, so it is checked before anything uses it as an index.  An
+         * opcode's operand types are checked where it reads them: each case body
+         * opens with the generated check for its own contract.
          */
         if (MENAI_UNLIKELY(opcode < 0 || opcode >= MENAI_OPCODE_COUNT)) {
             vm_err = MENAI_ERR_UNIMPLEMENTED_OPCODE;
             goto error;
         }
-
-        {
-            const int debug_src[3] = {
-                src0,
-                (int)((word >> SRC1_SHIFT) & FIELD_MASK),
-                (int)(word & FIELD_MASK),
-            };
-            const int debug_nargs = (int)MENAI_OPCODE_ARG_COUNT[opcode];
-
-            for (int pos = 0; pos < 3 && pos < debug_nargs; pos++) {
-                const int declared = (int)MENAI_OPCODE_OPERAND_TYPES[opcode][pos];
-                if (declared == MENAI_OPT_UNRESTRICTED) {
-                    continue;
-                }
-
-                MenaiValue *checked = operand(
-                    constants_items, frame_regs, debug_src[pos], tag & (1 << pos));
-                if (MENAI_UNLIKELY(!debug_operand_matches(checked, declared))) {
-                    vm_err = MENAI_ERR_TYPE_MISMATCH;
-                    goto error;
-                }
-            }
-        }
-#endif
 
         if (profiling) {
             prof->opcode_counts[opcode]++;
@@ -1026,24 +932,28 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         switch (opcode) {
         case OP_LOAD_NONE: {
+            MENAI_CHECK_OPERANDS(OP_LOAD_NONE);
             menai_value_release(vs, frame_regs[dest]);
             frame_regs[dest] = menai_none();
             break;
         }
 
         case OP_LOAD_TRUE: {
+            MENAI_CHECK_OPERANDS(OP_LOAD_TRUE);
             menai_value_release(vs, frame_regs[dest]);
             frame_regs[dest] = menai_boolean_true();
             break;
         }
 
         case OP_LOAD_FALSE: {
+            MENAI_CHECK_OPERANDS(OP_LOAD_FALSE);
             menai_value_release(vs, frame_regs[dest]);
             frame_regs[dest] = menai_boolean_false();
             break;
         }
 
         case OP_LOAD_EMPTY_LIST: {
+            MENAI_CHECK_OPERANDS(OP_LOAD_EMPTY_LIST);
             MenaiValue *val = (MenaiValue *)menai_empty_list(vs);
             menai_value_retain(val);
             menai_value_release(vs, frame_regs[dest]);
@@ -1052,6 +962,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LOAD_EMPTY_DICT: {
+            MENAI_CHECK_OPERANDS(OP_LOAD_EMPTY_DICT);
             MenaiValue *val = (MenaiValue *)vs->empty_dict;
             menai_value_retain(val);
             menai_value_release(vs, frame_regs[dest]);
@@ -1060,6 +971,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LOAD_EMPTY_SET: {
+            MENAI_CHECK_OPERANDS(OP_LOAD_EMPTY_SET);
             MenaiValue *val = (MenaiValue *)vs->empty_set;
             menai_value_retain(val);
             menai_value_release(vs, frame_regs[dest]);
@@ -1068,6 +980,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LOAD_CONST: {
+            MENAI_CHECK_OPERANDS(OP_LOAD_CONST);
             MenaiValue *val = frame->constants_items[src0];
             menai_value_retain(val);
             menai_value_release(vs, frame_regs[dest]);
@@ -1076,6 +989,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_COPY: {
+            MENAI_CHECK_OPERANDS(OP_COPY);
             MenaiValue *val = frame_regs[src0];
             menai_value_retain(val);
             menai_value_release(vs, frame_regs[dest]);
@@ -1084,6 +998,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_MOVE: {
+            MENAI_CHECK_OPERANDS(OP_MOVE);
             /*
              * Transfer: the source slot stops holding the value.  The emitter
              * only emits MOVE where src0 is the last use of its definition, so
@@ -1104,11 +1019,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_JUMP: {
+            MENAI_CHECK_OPERANDS(OP_JUMP);
             ip = src0;
             break;
         }
 
         case OP_JUMP_IF_FALSE: {
+            MENAI_CHECK_OPERANDS(OP_JUMP_IF_FALSE);
             if (menai_is_false(frame_regs[src0])) {
                 int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
                 ip = src1;
@@ -1118,6 +1035,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_JUMP_IF_TRUE: {
+            MENAI_CHECK_OPERANDS(OP_JUMP_IF_TRUE);
             if (menai_is_true(frame_regs[src0])) {
                 int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
                 ip = src1;
@@ -1127,6 +1045,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SWITCH_INTEGER: {
+            MENAI_CHECK_OPERANDS(OP_SWITCH_INTEGER);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             const MenaiJumpTable *t = &frame->code_obj->jump_tables[src1];
 
@@ -1144,6 +1063,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SWITCH_ENUM: {
+            MENAI_CHECK_OPERANDS(OP_SWITCH_ENUM);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             const MenaiJumpTable *t = &frame->code_obj->jump_tables[src1];
             MenaiEnum *e = (MenaiEnum *)frame_regs[src0];
@@ -1171,6 +1091,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_RAISE_ERROR: {
+            MENAI_CHECK_OPERANDS(OP_RAISE_ERROR);
             MenaiValue *val = operand(constants_items, frame_regs, src0, tag & 1);
 
             /*
@@ -1185,6 +1106,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_RETURN: {
+            MENAI_CHECK_OPERANDS(OP_RETURN);
             MenaiValue *retval = return_operand(constants_items, frame_regs, src0, tag & 1);
 
             int saved_return_dest = frame->return_dest;
@@ -1209,6 +1131,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_RETURN_IF_FALSE: {
+            MENAI_CHECK_OPERANDS(OP_RETURN_IF_FALSE);
             if (menai_is_false(frame_regs[src0])) {
                 int val_reg = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
                 MenaiValue *retval = return_operand(constants_items, frame_regs, val_reg, tag & 2);
@@ -1237,6 +1160,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_RETURN_IF_TRUE: {
+            MENAI_CHECK_OPERANDS(OP_RETURN_IF_TRUE);
             if (menai_is_true(frame_regs[src0])) {
                 int val_reg = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
                 MenaiValue *retval = return_operand(constants_items, frame_regs, val_reg, tag & 2);
@@ -1265,6 +1189,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_CALL: {
+            MENAI_CHECK_OPERANDS(OP_CALL);
             MenaiValue *raw = operand(constants_items, frame_regs, src0, tag & 1);
             int arity = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             int callee_base = frame->base + frame->local_count;
@@ -1386,6 +1311,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_TAIL_CALL: {
+            MENAI_CHECK_OPERANDS(OP_TAIL_CALL);
             MenaiValue *raw = operand(constants_items, frame_regs, src0, tag & 1);
             int n_args = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
 
@@ -1562,6 +1488,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_APPLY: {
+            MENAI_CHECK_OPERANDS(OP_APPLY);
             /*
              * APPLY dest, src0, src1:
              * src0 = function register, src1 = arg_list register.
@@ -1746,6 +1673,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_TAIL_APPLY: {
+            MENAI_CHECK_OPERANDS(OP_TAIL_APPLY);
             /*
              * TAIL_APPLY src0, src1:
              * src0 = function register, src1 = arg_list register.
@@ -1961,16 +1889,19 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_NONE_P: {
+            MENAI_CHECK_OPERANDS(OP_NONE_P);
             bool_store(vs, frame_regs, dest, IS_MENAI_NONE(frame_regs[src0]));
             break;
         }
 
         case OP_BOOLEAN_P: {
+            MENAI_CHECK_OPERANDS(OP_BOOLEAN_P);
             bool_store(vs, frame_regs, dest, IS_MENAI_BOOLEAN(frame_regs[src0]));
             break;
         }
 
         case OP_BOOLEAN_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_BOOLEAN_EQ_P);
             MenaiValue *a = frame_regs[src0];
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = frame_regs[src1];
@@ -1979,6 +1910,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BOOLEAN_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_BOOLEAN_NEQ_P);
             MenaiValue *a = frame_regs[src0];
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = frame_regs[src1];
@@ -1987,16 +1919,19 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BOOLEAN_NOT: {
+            MENAI_CHECK_OPERANDS(OP_BOOLEAN_NOT);
             bool_store(vs, frame_regs, dest, menai_is_false(frame_regs[src0]));
             break;
         }
 
         case OP_SYMBOL_P: {
+            MENAI_CHECK_OPERANDS(OP_SYMBOL_P);
             bool_store(vs, frame_regs, dest, IS_MENAI_SYMBOL(frame_regs[src0]));
             break;
         }
 
         case OP_SYMBOL_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_SYMBOL_EQ_P);
             MenaiSymbol *a = (MenaiSymbol *)frame_regs[src0];
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiSymbol *b = (MenaiSymbol *)frame_regs[src1];
@@ -2005,6 +1940,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SYMBOL_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_SYMBOL_NEQ_P);
             MenaiSymbol *a = (MenaiSymbol *)frame_regs[src0];
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiSymbol *b = (MenaiSymbol *)frame_regs[src1];
@@ -2013,6 +1949,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SYMBOL_TO_STRING: {
+            MENAI_CHECK_OPERANDS(OP_SYMBOL_TO_STRING);
             MenaiSymbol *a = (MenaiSymbol *)frame_regs[src0];
             MenaiValue *val = (MenaiValue *)a->name;
             menai_value_retain(val);
@@ -2022,11 +1959,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FUNCTION_P: {
+            MENAI_CHECK_OPERANDS(OP_FUNCTION_P);
             bool_store(vs, frame_regs, dest, IS_MENAI_FUNCTION(frame_regs[src0]));
             break;
         }
 
         case OP_FUNCTION_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_FUNCTION_EQ_P);
             MenaiValue *a = frame_regs[src0];
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = frame_regs[src1];
@@ -2035,6 +1974,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FUNCTION_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_FUNCTION_NEQ_P);
             MenaiValue *a = frame_regs[src0];
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = frame_regs[src1];
@@ -2043,6 +1983,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FUNCTION_MIN_ARITY: {
+            MENAI_CHECK_OPERANDS(OP_FUNCTION_MIN_ARITY);
             MenaiFunction *f = (MenaiFunction *)frame_regs[src0];
             int min_a = f->bytecode->is_variadic ? f->bytecode->param_count - 1 : f->bytecode->param_count;
             menai_value_release(vs, frame_regs[dest]);
@@ -2051,12 +1992,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FUNCTION_VARIADIC_P: {
+            MENAI_CHECK_OPERANDS(OP_FUNCTION_VARIADIC_P);
             MenaiFunction *f = (MenaiFunction *)frame_regs[src0];
             bool_store(vs, frame_regs, dest, f->bytecode->is_variadic);
             break;
         }
 
         case OP_FUNCTION_ACCEPTS_P: {
+            MENAI_CHECK_OPERANDS(OP_FUNCTION_ACCEPTS_P);
             MenaiFunction *f = (MenaiFunction *)frame_regs[src0];
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *n_obj = frame_regs[src1];
@@ -2075,12 +2018,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_P: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_P);
             MenaiValue *v = operand(constants_items, frame_regs, src0, tag & 1);
             bool_store(vs, frame_regs, dest, IS_MENAI_INTEGER(v));
             break;
         }
 
         case OP_INTEGER_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_EQ_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2089,6 +2034,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_NEQ_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2097,6 +2043,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_LT_P: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_LT_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2134,6 +2081,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_GT_P: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_GT_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2171,6 +2119,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_LTE_P: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_LTE_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2208,6 +2157,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_GTE_P: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_GTE_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2245,6 +2195,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_ABS: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_ABS);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
 
             if (menai_integer_is_inline(a)) {
@@ -2292,6 +2243,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_NEG: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_NEG);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
 
             if (menai_integer_is_inline(a)) {
@@ -2338,6 +2290,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_BIT_NOT: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_BIT_NOT);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
 
             if (MENAI_LIKELY(menai_integer_is_inline(a))) {
@@ -2379,6 +2332,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_ADD: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_ADD);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2445,6 +2399,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_SUB: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_SUB);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2512,6 +2467,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_MUL: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_MUL);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2577,6 +2533,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_DIV: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_DIV);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2654,6 +2611,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_MOD: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_MOD);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2718,6 +2676,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_EXPN: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_EXPN);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2765,6 +2724,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_BIT_OR: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_BIT_OR);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2819,6 +2779,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_BIT_AND: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_BIT_AND);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2867,6 +2828,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_BIT_XOR: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_BIT_XOR);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2915,6 +2877,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_BIT_SHIFT_LEFT: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_BIT_SHIFT_LEFT);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2980,6 +2943,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_BIT_SHIFT_RIGHT: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_BIT_SHIFT_RIGHT);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3045,6 +3009,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_MIN: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_MIN);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3088,6 +3053,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_MAX: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_MAX);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3131,6 +3097,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_GCD: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_GCD);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3204,6 +3171,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_LCM: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_LCM);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3276,6 +3244,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_TO_FLOAT: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_TO_FLOAT);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
 
             double d;
@@ -3306,6 +3275,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_TO_STRING: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_TO_STRING);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3341,6 +3311,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_CODEPOINT_TO_STRING: {
+            MENAI_CHECK_OPERANDS(OP_INTEGER_CODEPOINT_TO_STRING);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
 
             ssize_t cp;
@@ -3367,12 +3338,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_P: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_P);
             MenaiValue *v = operand(constants_items, frame_regs, src0, tag & 1);
             bool_store(vs, frame_regs, dest, IS_MENAI_FLOAT(v));
             break;
         }
 
         case OP_FLOAT_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_EQ_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3381,6 +3354,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_NEQ_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3389,6 +3363,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_LT_P: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_LT_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3397,6 +3372,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_GT_P: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_GT_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3405,6 +3381,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_LTE_P: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_LTE_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3413,6 +3390,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_GTE_P: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_GTE_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3421,6 +3399,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_NEG: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_NEG);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = -menai_float_value(a);
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -3441,6 +3420,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_ABS: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_ABS);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_fabs(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -3461,6 +3441,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_ADD: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_ADD);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3483,6 +3464,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_SUB: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_SUB);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3505,6 +3487,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_MUL: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_MUL);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3527,6 +3510,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_DIV: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_DIV);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3555,6 +3539,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_FLOOR_DIV: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_FLOOR_DIV);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3583,6 +3568,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_MOD: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_MOD);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3611,6 +3597,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_EXP: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_EXP);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_exp(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -3631,6 +3618,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_EXPN: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_EXPN);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3653,6 +3641,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_LOG: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_LOG);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double v = menai_float_value(a);
             if (MENAI_UNLIKELY(v < 0.0)) {
@@ -3679,6 +3668,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_LOG10: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_LOG10);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double v = menai_float_value(a);
             if (MENAI_UNLIKELY(v < 0.0)) {
@@ -3705,6 +3695,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_LOG2: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_LOG2);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double v = menai_float_value(a);
             if (MENAI_UNLIKELY(v < 0.0)) {
@@ -3731,6 +3722,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_LOGN: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_LOGN);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3765,6 +3757,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_SIN: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_SIN);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_sin(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -3785,6 +3778,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_COS: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_COS);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_cos(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -3805,6 +3799,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_TAN: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_TAN);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_tan(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -3825,6 +3820,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_SQRT: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_SQRT);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double v = menai_float_value(a);
             if (MENAI_UNLIKELY(v < 0.0)) {
@@ -3851,6 +3847,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_FLOOR: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_FLOOR);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_floor(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -3871,6 +3868,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_CEIL: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_CEIL);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_ceil(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -3891,6 +3889,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_ROUND: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_ROUND);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_round(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -3911,6 +3910,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_MIN: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_MIN);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3935,6 +3935,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_MAX: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_MAX);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3959,6 +3960,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_ATAN2: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_ATAN2);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3981,6 +3983,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_COSH: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_COSH);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_cosh(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -4001,6 +4004,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_SINH: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_SINH);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_sinh(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -4021,6 +4025,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_TANH: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_TANH);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_tanh(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -4041,6 +4046,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_ASIN: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_ASIN);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double v = menai_float_value(a);
             if (MENAI_UNLIKELY(v < -1.0 || v > 1.0)) {
@@ -4067,6 +4073,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_ACOS: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_ACOS);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double v = menai_float_value(a);
             if (MENAI_UNLIKELY(v < -1.0 || v > 1.0)) {
@@ -4093,6 +4100,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_ATAN: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_ATAN);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_atan(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -4113,6 +4121,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_HYPOT: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_HYPOT);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4135,6 +4144,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_EXP2: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_EXP2);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_exp2(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -4155,6 +4165,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_CBRT: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_CBRT);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_cbrt(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -4175,6 +4186,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_EXPM1: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_EXPM1);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_expm1(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -4195,6 +4207,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_LOG1P: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_LOG1P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double v = menai_float_value(a);
             if (MENAI_UNLIKELY(v < -1.0)) {
@@ -4221,6 +4234,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_TRUNC: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_TRUNC);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double value = menai_trunc(menai_float_value(a));
             if (MENAI_LIKELY(menai_float_fits_inline(value))) {
@@ -4241,6 +4255,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_COPYSIGN: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_COPYSIGN);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4263,24 +4278,28 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_NAN_P: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_NAN_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             bool_store(vs, frame_regs, dest, menai_float_is_nan(menai_float_value(a)));
             break;
         }
 
         case OP_FLOAT_INF_P: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_INF_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             bool_store(vs, frame_regs, dest, menai_float_is_inf(menai_float_value(a)));
             break;
         }
 
         case OP_FLOAT_FINITE_P: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_FINITE_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             bool_store(vs, frame_regs, dest, menai_float_is_finite(menai_float_value(a)));
             break;
         }
 
         case OP_FLOAT_MODF: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_MODF);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             double whole;
             double frac = menai_modf(menai_float_value(a), &whole);
@@ -4341,6 +4360,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_FREXP: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_FREXP);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int exponent = 0;
             double mantissa = menai_frexp(menai_float_value(a), &exponent);
@@ -4384,6 +4404,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_LDEXP: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_LDEXP);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4423,6 +4444,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_TO_INTEGER: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_TO_INTEGER);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
 
             MenaiBigInt res;
@@ -4444,6 +4466,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_FLOAT_TO_STRING: {
+            MENAI_CHECK_OPERANDS(OP_FLOAT_TO_STRING);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiString *r = alloc_menai_string_from_float(vs, menai_float_value(a));
             if (MENAI_UNLIKELY(!r)) {
@@ -4457,6 +4480,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_MAKE_CLOSURE: {
+            MENAI_CHECK_OPERANDS(OP_MAKE_CLOSURE);
             /*
              * MAKE_CLOSURE dest, src0:
              * src0 is the index into code_objects of the child CodeObject.
@@ -4480,6 +4504,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_PATCH_CLOSURE: {
+            MENAI_CHECK_OPERANDS(OP_PATCH_CLOSURE);
             /*
              * PATCH_CLOSURE src0, src1, src2:
              * src0 = closure register, src1 = capture slot index, src2 = value register.
@@ -4502,12 +4527,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_P: {
+            MENAI_CHECK_OPERANDS(OP_STRING_P);
             MenaiValue *v = operand(constants_items, frame_regs, src0, tag & 1);
             bool_store(vs, frame_regs, dest, IS_MENAI_STRING(v));
             break;
         }
 
         case OP_STRING_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_STRING_EQ_P);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4516,6 +4543,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_STRING_NEQ_P);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4524,6 +4552,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_LT_P: {
+            MENAI_CHECK_OPERANDS(OP_STRING_LT_P);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4532,6 +4561,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_GT_P: {
+            MENAI_CHECK_OPERANDS(OP_STRING_GT_P);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4540,6 +4570,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_LTE_P: {
+            MENAI_CHECK_OPERANDS(OP_STRING_LTE_P);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4548,6 +4579,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_GTE_P: {
+            MENAI_CHECK_OPERANDS(OP_STRING_GTE_P);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4556,6 +4588,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_LENGTH: {
+            MENAI_CHECK_OPERANDS(OP_STRING_LENGTH);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int64_t len = (int64_t)a->length;
             menai_value_release(vs, frame_regs[dest]);
@@ -4564,6 +4597,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_UPCASE: {
+            MENAI_CHECK_OPERANDS(OP_STRING_UPCASE);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t upcase_len = menai_string_upcase_length(a);
             MenaiString *r = alloc_menai_string(vs, upcase_len);
@@ -4579,6 +4613,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_DOWNCASE: {
+            MENAI_CHECK_OPERANDS(OP_STRING_DOWNCASE);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiString *r = alloc_menai_string(vs, a->length);
             if (MENAI_UNLIKELY(!r)) {
@@ -4593,6 +4628,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_TRIM: {
+            MENAI_CHECK_OPERANDS(OP_STRING_TRIM);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiString *r = alloc_menai_string_from_trim(vs, a);
             if (MENAI_UNLIKELY(!r)) {
@@ -4606,6 +4642,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_TRIM_LEFT: {
+            MENAI_CHECK_OPERANDS(OP_STRING_TRIM_LEFT);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiString *r = alloc_menai_string_from_trim_left(vs, a);
             if (MENAI_UNLIKELY(!r)) {
@@ -4619,6 +4656,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_TRIM_RIGHT: {
+            MENAI_CHECK_OPERANDS(OP_STRING_TRIM_RIGHT);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiString *r = alloc_menai_string_from_trim_right(vs, a);
             if (MENAI_UNLIKELY(!r)) {
@@ -4632,6 +4670,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_CONCAT: {
+            MENAI_CHECK_OPERANDS(OP_STRING_CONCAT);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4681,6 +4720,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_PREFIX_P: {
+            MENAI_CHECK_OPERANDS(OP_STRING_PREFIX_P);
             MenaiString *s = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *p = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4696,6 +4736,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_SUFFIX_P: {
+            MENAI_CHECK_OPERANDS(OP_STRING_SUFFIX_P);
             MenaiString *s = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *su = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4712,6 +4753,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_NTH: {
+            MENAI_CHECK_OPERANDS(OP_STRING_NTH);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4741,6 +4783,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_WITH: {
+            MENAI_CHECK_OPERANDS(OP_STRING_WITH);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *idx_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4811,6 +4854,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_SLICE: {
+            MENAI_CHECK_OPERANDS(OP_STRING_SLICE);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4867,6 +4911,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_REPLACE: {
+            MENAI_CHECK_OPERANDS(OP_STRING_REPLACE);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4884,6 +4929,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_INDEX: {
+            MENAI_CHECK_OPERANDS(OP_STRING_INDEX);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -4901,6 +4947,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_INDEX_ANY: {
+            MENAI_CHECK_OPERANDS(OP_STRING_INDEX_ANY);
             MenaiString *s = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiVector *ranges = (MenaiVector *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5006,6 +5053,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_TO_INTEGER_CODEPOINT: {
+            MENAI_CHECK_OPERANDS(OP_STRING_TO_INTEGER_CODEPOINT);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t slen = a->length;
             if (MENAI_UNLIKELY(slen != 1)) {
@@ -5020,6 +5068,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_TO_INTEGER: {
+            MENAI_CHECK_OPERANDS(OP_STRING_TO_INTEGER);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5070,6 +5119,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_TO_FLOAT: {
+            MENAI_CHECK_OPERANDS(OP_STRING_TO_FLOAT);
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
 
             double dv;
@@ -5103,6 +5153,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_TO_LIST: {
+            MENAI_CHECK_OPERANDS(OP_STRING_TO_LIST);
             /* src0=string, src1=delimiter string */
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
@@ -5211,11 +5262,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_P: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_P);
             bool_store(vs, frame_regs, dest, IS_MENAI_BYTES(operand(constants_items, frame_regs, src0, tag & 1)));
             break;
         }
 
         case OP_BYTES_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_EQ_P);
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5224,6 +5277,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_NEQ_P);
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5232,6 +5286,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_LENGTH: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_LENGTH);
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int64_t len = (int64_t)a->length;
             menai_value_release(vs, frame_regs[dest]);
@@ -5240,6 +5295,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_NTH: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_NTH);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *idx_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5262,6 +5318,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_APPEND_U8: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_APPEND_U8);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *v = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5312,6 +5369,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_TO_BYTES: {
+            MENAI_CHECK_OPERANDS(OP_LIST_TO_BYTES);
             MenaiList *lst = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t n = lst->length;
             MenaiBytes *mb = alloc_menai_bytes(vs, n);
@@ -5354,6 +5412,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_SLICE: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_SLICE);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *start_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5410,6 +5469,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_TO_BYTES: {
+            MENAI_CHECK_OPERANDS(OP_STRING_TO_BYTES);
             MenaiString *s = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t slen = s->length;
             const uint32_t *cp = s->data;
@@ -5461,6 +5521,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_TO_STRING: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_TO_STRING);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t nbytes = b->length;
             const uint8_t *data = b->data;
@@ -5535,6 +5596,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_TO_LIST: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_TO_LIST);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t nbytes = b->length;
             MenaiList *result = menai_empty_list(vs);
@@ -5562,6 +5624,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_TO_STRING_HEX: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_TO_STRING_HEX);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t nbytes = b->length;
             const uint8_t *data = b->data;
@@ -5590,6 +5653,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRING_HEX_TO_BYTES: {
+            MENAI_CHECK_OPERANDS(OP_STRING_HEX_TO_BYTES);
             MenaiString *s = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t slen = s->length;
             const uint32_t *cp = s->data;
@@ -5643,6 +5707,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_HASH_SHA2_256: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_HASH_SHA2_256);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             uint8_t digest[32];
             menai_sha2_256(b->data, (size_t)b->length, digest);
@@ -5658,6 +5723,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_HASH_SHA2_512: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_HASH_SHA2_512);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             uint8_t digest[64];
             menai_sha2_512(b->data, (size_t)b->length, digest);
@@ -5673,6 +5739,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_HASH_SHA2_512_256: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_HASH_SHA2_512_256);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             uint8_t digest[32];
             menai_sha2_512_256(b->data, (size_t)b->length, digest);
@@ -5688,6 +5755,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_HASH_SHA3_256: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_HASH_SHA3_256);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             uint8_t digest[32];
             menai_sha3_256(b->data, (size_t)b->length, digest);
@@ -5703,6 +5771,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_CRC32: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_CRC32);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             uint32_t crc = menai_crc32(b->data, (size_t)b->length);
             menai_value_release(vs, frame_regs[dest]);
@@ -5711,6 +5780,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_CONCAT: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_CONCAT);
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5755,6 +5825,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_INDEX: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_INDEX);
             MenaiBytes *haystack = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *needle = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5797,6 +5868,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_INDEX_INT: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_INDEX_INT);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *byte_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5835,6 +5907,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_LT_P: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_LT_P);
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5843,6 +5916,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_GT_P: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_GT_P);
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5851,6 +5925,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_LTE_P: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_LTE_P);
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5859,6 +5934,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_GTE_P: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_GTE_P);
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5867,6 +5943,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_BYTES_NTH_I8: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_NTH_I8);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *off_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -5893,6 +5970,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
          * and returns an integer.  */
 #define BYTES_NTH_MULTI(opcode_name, width, is_signed, le) \
         case opcode_name: { \
+            MENAI_CHECK_##opcode_name(constants_items, frame_regs, src0, \
+                (int)((word >> SRC1_SHIFT) & FIELD_MASK), (int)(word & FIELD_MASK), tag); \
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1); \
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK); \
             MenaiValue *off_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2); \
@@ -6007,6 +6086,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
          */
 #define BYTES_NTH_FLOAT(opcode_name, width, ctype, uint_bits_t, le) \
         case opcode_name: { \
+            MENAI_CHECK_##opcode_name(constants_items, frame_regs, src0, \
+                (int)((word >> SRC1_SHIFT) & FIELD_MASK), (int)(word & FIELD_MASK), tag); \
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1); \
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK); \
             MenaiValue *off_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2); \
@@ -6059,6 +6140,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
          */
 #define BYTES_APPEND_MULTI(opcode_name, width, is_signed, le) \
         case opcode_name: { \
+            MENAI_CHECK_##opcode_name(constants_items, frame_regs, src0, \
+                (int)((word >> SRC1_SHIFT) & FIELD_MASK), (int)(word & FIELD_MASK), tag); \
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1); \
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK); \
             MenaiValue *v = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2); \
@@ -6156,6 +6239,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
          */
 #define BYTES_APPEND_FLOAT(opcode_name, width, ctype, uint_bits_t, le) \
         case opcode_name: { \
+            MENAI_CHECK_##opcode_name(constants_items, frame_regs, src0, \
+                (int)((word >> SRC1_SHIFT) & FIELD_MASK), (int)(word & FIELD_MASK), tag); \
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1); \
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK); \
             MenaiValue *v = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2); \
@@ -6188,6 +6273,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
          */
 #define BYTES_WITH_MULTI(opcode_name, width, is_signed, le) \
         case opcode_name: { \
+            MENAI_CHECK_##opcode_name(constants_items, frame_regs, src0, \
+                (int)((word >> SRC1_SHIFT) & FIELD_MASK), (int)(word & FIELD_MASK), tag); \
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1); \
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK); \
             MenaiValue *off_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2); \
@@ -6278,6 +6365,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
          */
 #define BYTES_WITH_FLOAT(opcode_name, width, ctype, uint_bits_t, le) \
         case opcode_name: { \
+            MENAI_CHECK_##opcode_name(constants_items, frame_regs, src0, \
+                (int)((word >> SRC1_SHIFT) & FIELD_MASK), (int)(word & FIELD_MASK), tag); \
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1); \
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK); \
             MenaiValue *off_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2); \
@@ -6327,6 +6416,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
          * LEB128 read (unsigned).  Returns a two-element list (value next-offset).
          */
         case OP_BYTES_NTH_ULEB128: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_NTH_ULEB128);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *off_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -6420,6 +6510,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
          * LEB128 append (unsigned).  Encodes value as unsigned LEB128 and appends.
          */
         case OP_BYTES_APPEND_ULEB128: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_APPEND_ULEB128);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *v = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -6471,6 +6562,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
          * LEB128 read (signed).  Returns a two-element list (value next-offset).
          */
         case OP_BYTES_NTH_SLEB128: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_NTH_SLEB128);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *off_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -6554,6 +6646,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
          * LEB128 append (signed).  Encodes value as signed LEB128 and appends.
          */
         case OP_BYTES_APPEND_SLEB128: {
+            MENAI_CHECK_OPERANDS(OP_BYTES_APPEND_SLEB128);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *v = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -6607,6 +6700,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LOAD_EMPTY_VECTOR: {
+            MENAI_CHECK_OPERANDS(OP_LOAD_EMPTY_VECTOR);
             MenaiValue *val = (MenaiValue *)vs->empty_vector;
             menai_value_retain(val);
             menai_value_release(vs, frame_regs[dest]);
@@ -6615,6 +6709,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_MAKE_VECTOR: {
+            MENAI_CHECK_OPERANDS(OP_MAKE_VECTOR);
             /*
              * MAKE_VECTOR src0:
              * src0 = element count.
@@ -6648,6 +6743,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_VECTOR_FILL: {
+            MENAI_CHECK_OPERANDS(OP_VECTOR_FILL);
             MenaiValue *count_val = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *elem = operand(constants_items, frame_regs, src1, tag & 2);
@@ -6685,11 +6781,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_VECTOR_P: {
+            MENAI_CHECK_OPERANDS(OP_VECTOR_P);
             bool_store(vs, frame_regs, dest, IS_MENAI_VECTOR(operand(constants_items, frame_regs, src0, tag & 1)));
             break;
         }
 
         case OP_VECTOR_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_VECTOR_EQ_P);
             MenaiVector *a = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiVector *b = (MenaiVector *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -6698,6 +6796,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_VECTOR_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_VECTOR_NEQ_P);
             MenaiVector *a = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiVector *b = (MenaiVector *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -6706,6 +6805,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_VECTOR_LENGTH: {
+            MENAI_CHECK_OPERANDS(OP_VECTOR_LENGTH);
             MenaiVector *a = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             int64_t len = (int64_t)a->length;
             menai_value_release(vs, frame_regs[dest]);
@@ -6714,6 +6814,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_VECTOR_NTH: {
+            MENAI_CHECK_OPERANDS(OP_VECTOR_NTH);
             MenaiVector *v = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *idx_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -6737,6 +6838,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_VECTOR_WITH: {
+            MENAI_CHECK_OPERANDS(OP_VECTOR_WITH);
             MenaiVector *v = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *idx_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -6824,6 +6926,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_VECTOR_SLICE: {
+            MENAI_CHECK_OPERANDS(OP_VECTOR_SLICE);
             MenaiVector *v = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *start_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -6880,6 +6983,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_VECTOR_CONCAT: {
+            MENAI_CHECK_OPERANDS(OP_VECTOR_CONCAT);
             MenaiVector *a = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiVector *b = (MenaiVector *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -6933,12 +7037,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_VECTOR_EMPTY_P: {
+            MENAI_CHECK_OPERANDS(OP_VECTOR_EMPTY_P);
             MenaiVector *a = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             bool_store(vs, frame_regs, dest, a->length == 0);
             break;
         }
 
         case OP_VECTOR_MEMBER_P: {
+            MENAI_CHECK_OPERANDS(OP_VECTOR_MEMBER_P);
             MenaiVector *a = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
@@ -6955,6 +7061,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_VECTOR_INDEX: {
+            MENAI_CHECK_OPERANDS(OP_VECTOR_INDEX);
             MenaiVector *a = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
@@ -6979,6 +7086,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_VECTOR_TO_LIST: {
+            MENAI_CHECK_OPERANDS(OP_VECTOR_TO_LIST);
             MenaiVector *a = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t n = a->length;
             MenaiList *r = menai_empty_list(vs);
@@ -7004,6 +7112,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_TO_VECTOR: {
+            MENAI_CHECK_OPERANDS(OP_LIST_TO_VECTOR);
             MenaiList *lst = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t n = lst->length;
             MenaiVector *r = alloc_menai_vector(vs, n);
@@ -7027,11 +7136,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_P: {
+            MENAI_CHECK_OPERANDS(OP_LIST_P);
             bool_store(vs, frame_regs, dest, IS_MENAI_LIST(operand(constants_items, frame_regs, src0, tag & 1)));
             break;
         }
 
         case OP_LIST_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_LIST_EQ_P);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiList *b = (MenaiList *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -7040,6 +7151,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_LIST_NEQ_P);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiList *b = (MenaiList *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -7048,6 +7160,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_NULL_P: {
+            MENAI_CHECK_OPERANDS(OP_LIST_NULL_P);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int is_null = (a->length == 0);
             bool_store(vs, frame_regs, dest, is_null);
@@ -7055,6 +7168,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_LENGTH: {
+            MENAI_CHECK_OPERANDS(OP_LIST_LENGTH);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int64_t len = (int64_t)a->length;
             menai_value_release(vs, frame_regs[dest]);
@@ -7063,6 +7177,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_FIRST: {
+            MENAI_CHECK_OPERANDS(OP_LIST_FIRST);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             if (MENAI_UNLIKELY(!a->head)) {
                 vm_err = MENAI_ERR_EMPTY_LIST;
@@ -7077,6 +7192,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_REST: {
+            MENAI_CHECK_OPERANDS(OP_LIST_REST);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             if (MENAI_UNLIKELY(!a->head)) {
                 vm_err = MENAI_ERR_EMPTY_LIST;
@@ -7091,6 +7207,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_LAST: {
+            MENAI_CHECK_OPERANDS(OP_LIST_LAST);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t n = a->length;
             if (MENAI_UNLIKELY(n == 0)) {
@@ -7111,6 +7228,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_NTH: {
+            MENAI_CHECK_OPERANDS(OP_LIST_NTH);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -7140,6 +7258,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_PREPEND: {
+            MENAI_CHECK_OPERANDS(OP_LIST_PREPEND);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
@@ -7188,6 +7307,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_APPEND: {
+            MENAI_CHECK_OPERANDS(OP_LIST_APPEND);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
@@ -7249,6 +7369,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_WITH: {
+            MENAI_CHECK_OPERANDS(OP_LIST_WITH);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *idx_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -7333,6 +7454,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_REVERSE: {
+            MENAI_CHECK_OPERANDS(OP_LIST_REVERSE);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiList *r = menai_empty_list(vs);
             menai_value_retain((MenaiValue *)r);
@@ -7359,6 +7481,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_CONCAT: {
+            MENAI_CHECK_OPERANDS(OP_LIST_CONCAT);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiList *b = (MenaiList *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -7405,6 +7528,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_MEMBER_P: {
+            MENAI_CHECK_OPERANDS(OP_LIST_MEMBER_P);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
@@ -7425,6 +7549,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_INDEX: {
+            MENAI_CHECK_OPERANDS(OP_LIST_INDEX);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
@@ -7455,6 +7580,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_SLICE: {
+            MENAI_CHECK_OPERANDS(OP_LIST_SLICE);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -7547,6 +7673,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_WITHOUT: {
+            MENAI_CHECK_OPERANDS(OP_LIST_WITHOUT);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
@@ -7608,6 +7735,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_TO_STRING: {
+            MENAI_CHECK_OPERANDS(OP_LIST_TO_STRING);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -7687,6 +7815,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_LIST_TO_SET: {
+            MENAI_CHECK_OPERANDS(OP_LIST_TO_SET);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t n = a->length;
             MenaiSet *r = alloc_menai_set(vs, n);
@@ -7747,11 +7876,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_DICT_P: {
+            MENAI_CHECK_OPERANDS(OP_DICT_P);
             bool_store(vs, frame_regs, dest, IS_MENAI_DICT(operand(constants_items, frame_regs, src0, tag & 1)));
             break;
         }
 
         case OP_DICT_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_DICT_EQ_P);
             MenaiDict *a = (MenaiDict *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiDict *b = (MenaiDict *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -7760,6 +7891,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_DICT_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_DICT_NEQ_P);
             MenaiDict *a = (MenaiDict *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiDict *b = (MenaiDict *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -7768,6 +7900,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_DICT_LENGTH: {
+            MENAI_CHECK_OPERANDS(OP_DICT_LENGTH);
             MenaiDict *a = (MenaiDict *)operand(constants_items, frame_regs, src0, tag & 1);
             int64_t len = (int64_t)a->length;
             menai_value_release(vs, frame_regs[dest]);
@@ -7776,6 +7909,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_DICT_KEYS: {
+            MENAI_CHECK_OPERANDS(OP_DICT_KEYS);
             MenaiDict *a = (MenaiDict *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t n = a->length;
             MenaiList *r = menai_empty_list(vs);
@@ -7802,6 +7936,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_DICT_VALUES: {
+            MENAI_CHECK_OPERANDS(OP_DICT_VALUES);
             MenaiDict *a = (MenaiDict *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t n = a->length;
             MenaiList *r = menai_empty_list(vs);
@@ -7828,6 +7963,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_DICT_HAS_P: {
+            MENAI_CHECK_OPERANDS(OP_DICT_HAS_P);
             MenaiDict *a = (MenaiDict *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *key = operand(constants_items, frame_regs, src1, tag & 2);
@@ -7843,6 +7979,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_DICT_GET: {
+            MENAI_CHECK_OPERANDS(OP_DICT_GET);
             /* src0=dict, src1=key, src2=default */
             MenaiDict *a = (MenaiDict *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
@@ -7871,6 +8008,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_DICT_WITH: {
+            MENAI_CHECK_OPERANDS(OP_DICT_WITH);
             /* src0=dict, src1=key, src2=value */
             MenaiDict *a = (MenaiDict *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
@@ -8025,6 +8163,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_DICT_WITHOUT: {
+            MENAI_CHECK_OPERANDS(OP_DICT_WITHOUT);
             MenaiDict *a = (MenaiDict *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *key = operand(constants_items, frame_regs, src1, tag & 2);
@@ -8115,6 +8254,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_DICT_MERGE: {
+            MENAI_CHECK_OPERANDS(OP_DICT_MERGE);
             MenaiDict *a = (MenaiDict *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiDict *b = (MenaiDict *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -8231,11 +8371,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SET_P: {
+            MENAI_CHECK_OPERANDS(OP_SET_P);
             bool_store(vs, frame_regs, dest, IS_MENAI_SET(operand(constants_items, frame_regs, src0, tag & 1)));
             break;
         }
 
         case OP_SET_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_SET_EQ_P);
             MenaiSet *a = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiSet *b = (MenaiSet *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -8244,6 +8386,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SET_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_SET_NEQ_P);
             MenaiSet *a = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiSet *b = (MenaiSet *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -8252,6 +8395,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SET_LENGTH: {
+            MENAI_CHECK_OPERANDS(OP_SET_LENGTH);
             MenaiSet *a = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             int64_t len = (int64_t)a->length;
             menai_value_release(vs, frame_regs[dest]);
@@ -8260,6 +8404,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SET_MEMBER_P: {
+            MENAI_CHECK_OPERANDS(OP_SET_MEMBER_P);
             MenaiSet *a = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
@@ -8275,6 +8420,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SET_WITH: {
+            MENAI_CHECK_OPERANDS(OP_SET_WITH);
             MenaiSet *a = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
@@ -8370,6 +8516,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SET_WITHOUT: {
+            MENAI_CHECK_OPERANDS(OP_SET_WITHOUT);
             MenaiSet *a = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
@@ -8452,6 +8599,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SET_UNION: {
+            MENAI_CHECK_OPERANDS(OP_SET_UNION);
             MenaiSet *a = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiSet *b = (MenaiSet *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -8532,6 +8680,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SET_INTERSECTION: {
+            MENAI_CHECK_OPERANDS(OP_SET_INTERSECTION);
             MenaiSet *a = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiSet *b = (MenaiSet *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -8610,6 +8759,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SET_DIFFERENCE: {
+            MENAI_CHECK_OPERANDS(OP_SET_DIFFERENCE);
             MenaiSet *a = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiSet *b = (MenaiSet *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -8684,6 +8834,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SET_SUBSET_P: {
+            MENAI_CHECK_OPERANDS(OP_SET_SUBSET_P);
             MenaiSet *superset = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiSet *subset = (MenaiSet *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -8707,6 +8858,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_SET_TO_LIST: {
+            MENAI_CHECK_OPERANDS(OP_SET_TO_LIST);
             MenaiSet *a = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             ssize_t set_n = a->length;
             MenaiList *r = menai_empty_list(vs);
@@ -8733,6 +8885,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_RANGE: {
+            MENAI_CHECK_OPERANDS(OP_RANGE);
             /* src0=start, src1=end, src2=step — all integers */
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
@@ -8805,6 +8958,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_MAKE_LIST: {
+            MENAI_CHECK_OPERANDS(OP_MAKE_LIST);
             /*
              * MAKE_LIST src0:
              * src0 = element count.
@@ -8836,6 +8990,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_MAKE_SET: {
+            MENAI_CHECK_OPERANDS(OP_MAKE_SET);
             /*
              * MAKE_SET src0:
              * src0 = element count.
@@ -8906,6 +9061,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_MAKE_DICT: {
+            MENAI_CHECK_OPERANDS(OP_MAKE_DICT);
             /*
              * MAKE_DICT src0:
              * src0 = pair count.
@@ -8990,6 +9146,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_MAKE_STRUCT: {
+            MENAI_CHECK_OPERANDS(OP_MAKE_STRUCT);
             /*
              * MAKE_STRUCT src0:
              * src0 = field count.
@@ -9002,6 +9159,16 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
              * where it is.
              */
             int base = frame->local_count;
+            /*
+             * The descriptor is staged in the outgoing zone rather than in an
+             * operand position, so the generated contract check cannot cover
+             * it: the staged slot is read here.
+             */
+            if (MENAI_UNLIKELY(!IS_MENAI_STRUCTTYPE(frame_regs[base]))) {
+                vm_err = MENAI_ERR_TYPE_MISMATCH;
+                goto error;
+            }
+
             MenaiStructType *struct_type = (MenaiStructType *)frame_regs[base];
             int n_fields = (int)((word >> SRC0_SHIFT) & FIELD_MASK);
             MenaiStruct *instance = alloc_menai_struct(vs, struct_type, n_fields);
@@ -9021,6 +9188,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_MAKE_ENUM: {
+            MENAI_CHECK_OPERANDS(OP_MAKE_ENUM);
             /*
              * MAKE_ENUM src0, src1:
              * src0 = the MenaiEnumType descriptor: a register, or a constant-pool
@@ -9044,11 +9212,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRUCT_P: {
+            MENAI_CHECK_OPERANDS(OP_STRUCT_P);
             bool_store(vs, frame_regs, dest, IS_MENAI_STRUCT(operand(constants_items, frame_regs, src0, tag & 1)));
             break;
         }
 
         case OP_STRUCT_IS_INSTANCE_P: {
+            MENAI_CHECK_OPERANDS(OP_STRUCT_IS_INSTANCE_P);
             MenaiStruct *sval = (MenaiStruct *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiStructType *stype = (MenaiStructType *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -9059,6 +9229,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRUCT_GET: {
+            MENAI_CHECK_OPERANDS(OP_STRUCT_GET);
             /* src1 holds a MenaiSymbol field name */
             MenaiStruct *sval = (MenaiStruct *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
@@ -9080,6 +9251,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRUCT_GET_INDEXED: {
+            MENAI_CHECK_OPERANDS(OP_STRUCT_GET_INDEXED);
             /* src1 holds a MenaiInteger field index */
             MenaiValue *val = operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
@@ -9104,6 +9276,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRUCT_WITH: {
+            MENAI_CHECK_OPERANDS(OP_STRUCT_WITH);
             MenaiStruct *sval = (MenaiStruct *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiSymbol *field_sym = (MenaiSymbol *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -9143,6 +9316,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRUCT_WITH_INDEXED: {
+            MENAI_CHECK_OPERANDS(OP_STRUCT_WITH_INDEXED);
             MenaiStruct *sval = (MenaiStruct *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             ssize_t fi;
@@ -9184,6 +9358,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRUCT_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_STRUCT_EQ_P);
             MenaiStruct *a = (MenaiStruct *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiStruct *b = (MenaiStruct *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -9192,6 +9367,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRUCT_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_STRUCT_NEQ_P);
             MenaiStruct *a = (MenaiStruct *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiStruct *b = (MenaiStruct *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -9200,6 +9376,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRUCT_TYPE: {
+            MENAI_CHECK_OPERANDS(OP_STRUCT_TYPE);
             MenaiStruct *sval = (MenaiStruct *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *val = (MenaiValue *)sval->struct_type;
             menai_value_retain(val);
@@ -9209,6 +9386,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRUCTTYPE_NAME: {
+            MENAI_CHECK_OPERANDS(OP_STRUCTTYPE_NAME);
             MenaiStructType *sval = (MenaiStructType *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *val = (MenaiValue *)sval->name;
             menai_value_retain(val);
@@ -9218,6 +9396,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRUCTTYPE_FIELDS: {
+            MENAI_CHECK_OPERANDS(OP_STRUCTTYPE_FIELDS);
             MenaiStructType *st = (MenaiStructType *)operand(constants_items, frame_regs, src0, tag & 1);
             int n = st->nfields;
             MenaiList *r = menai_empty_list(vs);
@@ -9249,11 +9428,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRUCTTYPE_P: {
+            MENAI_CHECK_OPERANDS(OP_STRUCTTYPE_P);
             bool_store(vs, frame_regs, dest, IS_MENAI_STRUCTTYPE(operand(constants_items, frame_regs, src0, tag & 1)));
             break;
         }
 
         case OP_STRUCTTYPE_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_STRUCTTYPE_EQ_P);
             MenaiStructType *a = (MenaiStructType *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiStructType *b = (MenaiStructType *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -9262,6 +9443,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_STRUCTTYPE_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_STRUCTTYPE_NEQ_P);
             MenaiStructType *a = (MenaiStructType *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiStructType *b = (MenaiStructType *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -9270,11 +9452,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_ENUM_P: {
+            MENAI_CHECK_OPERANDS(OP_ENUM_P);
             bool_store(vs, frame_regs, dest, IS_MENAI_ENUM(operand(constants_items, frame_regs, src0, tag & 1)));
             break;
         }
 
         case OP_ENUM_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_ENUM_EQ_P);
             MenaiEnum *a = (MenaiEnum *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiEnum *b = (MenaiEnum *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -9283,6 +9467,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_ENUM_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_ENUM_NEQ_P);
             MenaiEnum *a = (MenaiEnum *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiEnum *b = (MenaiEnum *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -9291,6 +9476,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_ENUM_VARIANT: {
+            MENAI_CHECK_OPERANDS(OP_ENUM_VARIANT);
             MenaiEnum *e = (MenaiEnum *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiEnumType *et = e->enum_type;
             MenaiSymbol *sym = alloc_menai_symbol(vs, et->variants[e->variant_index].name);
@@ -9305,6 +9491,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_ENUM_TYPE: {
+            MENAI_CHECK_OPERANDS(OP_ENUM_TYPE);
             MenaiEnum *e = (MenaiEnum *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *val = (MenaiValue *)e->enum_type;
             menai_value_retain(val);
@@ -9321,6 +9508,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
          * to their enum type, so identity is compared by tag.
          */
         case OP_ENUM_IS_INSTANCE_P: {
+            MENAI_CHECK_OPERANDS(OP_ENUM_IS_INSTANCE_P);
             MenaiEnum *e = (MenaiEnum *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiEnumType *etype = (MenaiEnumType *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -9331,11 +9519,13 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_ENUMTYPE_P: {
+            MENAI_CHECK_OPERANDS(OP_ENUMTYPE_P);
             bool_store(vs, frame_regs, dest, IS_MENAI_ENUMTYPE(operand(constants_items, frame_regs, src0, tag & 1)));
             break;
         }
 
         case OP_ENUMTYPE_EQ_P: {
+            MENAI_CHECK_OPERANDS(OP_ENUMTYPE_EQ_P);
             MenaiEnumType *a = (MenaiEnumType *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiEnumType *b = (MenaiEnumType *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -9344,6 +9534,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_ENUMTYPE_NEQ_P: {
+            MENAI_CHECK_OPERANDS(OP_ENUMTYPE_NEQ_P);
             MenaiEnumType *a = (MenaiEnumType *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiEnumType *b = (MenaiEnumType *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -9352,6 +9543,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_ENUMTYPE_NAME: {
+            MENAI_CHECK_OPERANDS(OP_ENUMTYPE_NAME);
             MenaiEnumType *ev = (MenaiEnumType *)operand(constants_items, frame_regs, src0, tag & 1);
             MenaiValue *val = (MenaiValue *)ev->name;
             menai_value_retain(val);
@@ -9361,6 +9553,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_ENUMTYPE_VARIANTS: {
+            MENAI_CHECK_OPERANDS(OP_ENUMTYPE_VARIANTS);
             MenaiEnumType *et = (MenaiEnumType *)operand(constants_items, frame_regs, src0, tag & 1);
             int n = et->nvariants;
             MenaiList *r = menai_empty_list(vs);
@@ -9391,43 +9584,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             frame_regs[dest] = (MenaiValue *)r;
             break;
         }
-
-        /*
-         * Type guard opcodes.
-         *
-         * Each checks the type of r_src0 and raises MENAI_ERR_TYPE_MISMATCH
-         * if the type does not match.  Otherwise the instruction is a no-op.
-         * The operational opcodes below rely on these guards having verified
-         * operand types and skip their own type checks for performance.
-         */
-        #define DEFINE_ASSERT_OP(name, type_check) \
-        case OP_ASSERT_##name: { \
-            MenaiValue *v = frame_regs[src0]; \
-            if (MENAI_UNLIKELY(!(type_check))) { \
-                vm_err = MENAI_ERR_TYPE_MISMATCH; \
-                goto error; \
-            } \
-            break; \
-        }
-
-        DEFINE_ASSERT_OP(NONE, IS_MENAI_NONE(v))
-        DEFINE_ASSERT_OP(BOOLEAN, IS_MENAI_BOOLEAN(v))
-        DEFINE_ASSERT_OP(INTEGER, IS_MENAI_INTEGER(v))
-        DEFINE_ASSERT_OP(FLOAT, IS_MENAI_FLOAT(v))
-        DEFINE_ASSERT_OP(STRING, IS_MENAI_STRING(v))
-        DEFINE_ASSERT_OP(SYMBOL, IS_MENAI_SYMBOL(v))
-        DEFINE_ASSERT_OP(LIST, IS_MENAI_LIST(v))
-        DEFINE_ASSERT_OP(DICT, IS_MENAI_DICT(v))
-        DEFINE_ASSERT_OP(SET, IS_MENAI_SET(v))
-        DEFINE_ASSERT_OP(FUNCTION, IS_MENAI_FUNCTION(v))
-        DEFINE_ASSERT_OP(BYTES, IS_MENAI_BYTES(v))
-        DEFINE_ASSERT_OP(STRUCT, IS_MENAI_STRUCT(v))
-        DEFINE_ASSERT_OP(STRUCTTYPE, IS_MENAI_STRUCTTYPE(v))
-        DEFINE_ASSERT_OP(VECTOR, IS_MENAI_VECTOR(v))
-        DEFINE_ASSERT_OP(ENUM, IS_MENAI_ENUM(v))
-        DEFINE_ASSERT_OP(ENUMTYPE, IS_MENAI_ENUMTYPE(v))
-
-        #undef DEFINE_ASSERT_OP
 
         default:
             vm_err = MENAI_ERR_UNIMPLEMENTED_OPCODE;
@@ -9510,6 +9666,7 @@ error:
         vs->error.ip = cur_ip;
         vs->error.call_depth = frame_depth;
         vs->error.user_value = vm_user_value;
+        vs->error.expected_type = vm_expected_type;
         vs->error.arity_expected = vm_arity_expected;
         vs->error.arity_actual = vm_arity_actual;
         vs->error.arity_callee = menai_vm_strdup(vs, vm_arity_callee);
@@ -9584,6 +9741,7 @@ error_reset(MenaiVMState *vs)
     err->ip = 0;
     err->call_depth = 0;
     err->user_value = NULL;
+    err->expected_type = MENAI_OPT_UNRESTRICTED;
     err->arity_expected = -1;
     err->arity_actual = -1;
     err->arity_callee = NULL;

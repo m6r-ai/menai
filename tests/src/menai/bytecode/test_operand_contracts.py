@@ -17,13 +17,11 @@ declaration on a position the opcode cannot encode, would leave part of the
 contract unenforced.  Both are asserted here.
 """
 
-import re
-from pathlib import Path
-
 from menai.bytecode.menai_bytecode import Opcode
 from menai.bytecode.menai_type_codes import TYPE_NAMES
 from menai.bytecode.menai_type_signatures import BUILTIN_TYPE_SIGNATURES
 from menai.menai_builtin_registry import BUILTINS
+from menai.vm.menai_vm_errors import _TYPE_EXPECTATIONS
 
 
 #
@@ -33,18 +31,6 @@ from menai.menai_builtin_registry import BUILTINS
 # would run for it.
 #
 ENCODED_OPERAND_COUNT = 3
-
-
-def _vm_source() -> str:
-    """
-    Return the source of the VM file that holds the debug operand checks.
-
-    The path is derived from this file rather than from the working directory, so
-    the test reads the tree it belongs to however pytest was invoked.
-    """
-    base = Path(__file__).resolve().parents[4]
-
-    return (base / "src" / "menai" / "vm" / "menai_vm_c.c").read_text(encoding="utf-8")
 
 
 class TestOperandContracts:
@@ -85,22 +71,17 @@ class TestOperandContracts:
         assert Opcode.STRING_NTH.operand_types() == ('string', 'integer')
         assert Opcode.BYTES_NTH.operand_types() == ('bytes', 'integer')
 
-    def test_every_numbered_type_has_a_debug_check(self):
-        """Each type the tables number has a case in the VM's debug checker.
+    def test_every_numbered_type_has_an_expectation_phrase(self):
+        """Each type the tables number has a phrase for the type-mismatch message.
 
-        This reads the checker's source rather than exercising it, so it proves that
-        a case is written, not that it is reachable: a case that is commented out or
-        behind a condition still matches.  It is a guard against adding a type to the
-        numbering and forgetting the check, and the debug build is what proves the
-        rest.
+        A failing operand check reports the type it required as the number the
+        tables give it, and `_TYPE_EXPECTATIONS` is what turns that number back into
+        words.  A type added to the numbering without a phrase would raise a type
+        mismatch that names no type, so the omission is caught here.
         """
-        source = _vm_source()
-        unchecked = [
-            name for name in TYPE_NAMES
-            if not re.search(rf"\bcase MENAI_OPT_{name.upper()}\s*:", source)
-        ]
+        unphrased = [name for name in TYPE_NAMES if name not in _TYPE_EXPECTATIONS]
 
-        assert unchecked == []
+        assert unphrased == []
 
     def test_declarations_fit_the_operands_they_describe(self):
         """No contract declares a type for a position the opcode does not encode.

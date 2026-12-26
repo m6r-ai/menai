@@ -6,10 +6,11 @@
  * cancellation and profiling.  Everything else — the value layout, the opcode
  * tables, the allocator — is private to the VM and may change without notice.
  *
- * Bytecode is trusted by provenance (ADR-0091): a release build is memory-safe
- * only for bytecode the matching compiler produced.  A host that accepts
- * bytecode from elsewhere builds with MENAI_CHECKED.  A successful decode is
- * not a verdict.
+ * The VM checks every operand position its opcode's contract declares, so a
+ * wrong-typed operand raises rather than being reinterpreted and a code object
+ * is memory-safe however it was produced (ADR-0094).  A successful decode is
+ * still not a verdict: validation is a separate step and the contract is not a
+ * shape.
  */
 #ifndef MENAI_VM_H
 #define MENAI_VM_H

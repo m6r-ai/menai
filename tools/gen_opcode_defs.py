@@ -4,13 +4,16 @@ Generate C opcode #define header from the Python Opcode enum.
 Reads src/menai/bytecode/menai_bytecode.py, extracts every Opcode member, and
 writes the corresponding C definitions to src/menai/vm/menai_vm_opcodes.h:
 the opcode values, the per-opcode constant-foldability masks, the per-opcode
-operand-type contracts, and the per-opcode result type.
+operand-type contracts, and the per-opcode operand checks.
 
-The operand-type contract is what a MENAI_DEBUG_TYPES build checks each
-instruction against, so the emitted table is the whole specification of those
-checks: one table drives every position, and a position the table does not
-declare has no check.  An opcode that takes operands but declares no contract
-therefore fails such a build outright rather than being silently unchecked.
+The operand-type contract is what the interpreter checks each operand read
+against, so the emitted table is the whole specification of those checks: one
+table drives every position, and a position the table does not declare has no
+check.  An opcode that takes operands but declares no contract therefore fails
+the build outright rather than being silently unchecked.  The per-opcode check
+macros are that same table, reshaped into one expansion per opcode so the
+interpreter's case bodies test a known position against a known type rather
+than looping over the instruction's positions.
 
 The result type of an opcode-backed builtin is read from the type-signature
 table, which is its authority, rather than declared a second time beside the
@@ -347,20 +350,6 @@ def main() -> None:
     lines.append("};")
     lines.append("")
 
-    # Operand count: the number of source positions the opcode encodes, so a
-    # reader of the operand-type table knows which positions are meaningful.
-    lines.append("/*")
-    lines.append(" * Per-opcode operand count: the number of source positions the opcode")
-    lines.append(" * encodes.  Operand-type position i is meaningful only while i is below")
-    lines.append(" * this value.")
-    lines.append(" */")
-    lines.append("static const unsigned char MENAI_OPCODE_ARG_COUNT[MENAI_OPCODE_COUNT] = {")
-    for name, value, arg_count, _const_mask, _types in matches:
-        lines.append(f"    [{value}] = {int(arg_count or 0)},  /* {name} */")
-
-    lines.append("};")
-    lines.append("")
-
     # Operand type constants.  MENAI_OPT_UNRESTRICTED means the opcode imposes
     # no requirement on that position, so a position left at zero is unchecked.
     lines.append("/*")
@@ -372,26 +361,36 @@ def main() -> None:
         lines.append(f"#define MENAI_OPT_{name.upper()} {type_numbers[name]}")
 
     lines.append("")
-    lines.append("/*")
-    lines.append(" * Per-opcode operand-type contract: the type each source position must")
-    lines.append(" * have, in operand order.  Position 0 is src0, 1 is src1, 2 is src2.")
-    lines.append(" * MENAI_OPT_UNRESTRICTED means the position is unrestricted.")
-    lines.append(" */")
-    lines.append(
-        "static const unsigned char MENAI_OPCODE_OPERAND_TYPES"
-        "[MENAI_OPCODE_COUNT][3] = {"
-    )
-    for name, value, _arg_count, _const_mask, types_token in matches:
-        names = _parse_types(types_token)
-        numbers = [
-            0 if n in ("", _NO_REQUIREMENT) else type_numbers[n]
-            for n in names
-        ] + [0, 0, 0]
-        lines.append(
-            f"    [{value}] = {{{numbers[0]}, {numbers[1]}, {numbers[2]}}},  /* {name} */"
-        )
 
-    lines.append("};")
+    # Per-opcode operand checks.  Each macro expands to one inline tag test per
+    # source position the opcode's contract declares, so an opcode's case body
+    # runs the checks for its own positions only.  MENAI_CHECK_OPERAND is
+    # defined by the interpreter, which owns the operand resolution and the
+    # error a mismatch raises; a position the contract leaves unrestricted
+    # expands to nothing.
+    lines.append("/*")
+    lines.append(" * Per-opcode operand checks: one inline tag test per declared source position.")
+    lines.append(" * MENAI_CHECK_OPERAND is defined by the interpreter, and a position the contract")
+    lines.append(" * leaves unrestricted expands to nothing.")
+    lines.append(" */")
+    for name, _value, _arg_count, _const_mask, types_token in matches:
+        declared = _parse_types(types_token)
+        checks = [
+            f"MENAI_CHECK_OPERAND(ci, regs, s{pos}, (tag) & {1 << pos}, "
+            f"IS_MENAI_{type_name.upper()}, MENAI_OPT_{type_name.upper()})"
+            for pos, type_name in enumerate(declared)
+            if type_name not in ("", _NO_REQUIREMENT)
+        ]
+        params = "(ci, regs, s0, s1, s2, tag)"
+        if not checks:
+            lines.append(f"#define MENAI_CHECK_OP_{name}{params} do {{ }} while (0)")
+            continue
+
+        lines.append(f"#define MENAI_CHECK_OP_{name}{params} \\")
+        for index, check in enumerate(checks):
+            separator = ";" if index + 1 < len(checks) else ""
+            lines.append(f"    {check}{separator}" + (" \\" if index + 1 < len(checks) else ""))
+
     lines.append("")
 
     # Totality of the contract is a property of the build rather than of a run.

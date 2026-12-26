@@ -39,10 +39,9 @@ values:
   - struct_get_indexed
 
 Calls, applies, and make_closure are not mergeable: two calls of the same
-function are not the same value, and a call is not value-numbered here.  Guards
-are not mergeable: a guard is a check, not a computation, and merging two
-guards would not remove work.  Phis, params, free vars, and constants define
-values that are not expressions over other values.
+function are not the same value, and a call is not value-numbered here.  Phis,
+params, free vars, and constants define values that are not expressions over
+other values.
 
 Menai is pure, so no instruction has a side effect that merging could duplicate
 or reorder; the only observable effect an instruction can have beyond its

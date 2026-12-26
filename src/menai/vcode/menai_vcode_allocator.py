@@ -79,7 +79,6 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeBuiltin,
     MenaiVCodeCall,
     MenaiVCodeFunction,
-    MenaiVCodeGuard,
     MenaiVCodeInstr,
     MenaiVCodeJump,
     MenaiVCodeJumpIfFalse,
@@ -907,9 +906,6 @@ def _defs_uses(instr: MenaiVCodeInstr) -> tuple[list[int], list[int]]:
     if isinstance(instr, MenaiVCodeReturnIf):
         value_uses = [instr.value.reg.id] if instr.value.reg is not None else []
         return [], [instr.cond.id] + value_uses
-
-    if isinstance(instr, MenaiVCodeGuard):
-        return [], [instr.value.id]
 
     if isinstance(instr, MenaiVCodeRaise):
         message_uses = [instr.message.reg.id] if instr.message.reg is not None else []

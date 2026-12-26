@@ -1,7 +1,7 @@
 # ADR-0084: The signature table describes what the VM checks
 
 Date: 2026-12-10
-Status: Accepted
+Status: Superseded by [ADR-0094](0094-the-vm-checks-its-operands.md)
 
 Supersedes [ADR-0061](0061-type-signature-table-is-the-builtin-contract.md).
 

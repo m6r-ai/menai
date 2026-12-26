@@ -39,8 +39,8 @@ function's parameters and captures.
 
 Two blocks that are both successors of one terminator are never merged.  Merging
 them would turn that terminator into a branch whose arms coincide, which is sound
-but changes a shape the passes that reason about arm structure — branch folding,
-guard placement and common-subexpression elimination — are written against.  It is
+but changes a shape the passes that reason about arm structure — branch folding
+and common-subexpression elimination — are written against.  It is
 also not the duplication this pass exists for: a match's else arm is duplicated
 between a type guard's false edge and the arm chain's fallthrough, which are
 different terminators.  The restriction keeps every such decision where it is.

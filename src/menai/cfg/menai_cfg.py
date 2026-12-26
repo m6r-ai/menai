@@ -289,26 +289,6 @@ class MenaiCFGPatchClosureInstr:
 
 
 @dataclass
-class MenaiCFGGuardInstr:
-    """
-    Guard: assert that `value` has type `expected_type` at runtime.
-
-    If the runtime type does not match, the VM raises MENAI_ERR_TYPE_MISMATCH.
-    Otherwise the instruction is a no-op — it does not produce a new value.
-
-    Inserted by the CFG type propagation pass.  The operational opcodes
-    (INTEGER_ADD, FLOAT_MUL, etc.) rely on guards having already verified
-    operand types and skip their own type checks for performance.
-
-    The guard does not define a result value — it validates the existing
-    SSA value in place.  After a guard executes, the type propagation pass
-    marks the value's type as known for subsequent instructions.
-    """
-    value: MenaiCFGValue
-    expected_type: str
-
-
-@dataclass
 class MenaiCFGPhiInstr:
     """
     %result = phi [(%value_from_block, block), ...]
@@ -344,7 +324,6 @@ MenaiCFGInstr = (  # pylint: disable=invalid-name
     | MenaiCFGStructWithIndexedInstr
     | MenaiCFGMakeClosureInstr
     | MenaiCFGPatchClosureInstr
-    | MenaiCFGGuardInstr
     | MenaiCFGPhiInstr
 )
 
@@ -376,9 +355,9 @@ class MenaiCFGSwitchIntegerTerm:
 
     Lowered to the SWITCH_INTEGER opcode by the VM codegen.  `targets[i]` is the
     id of the block jumped to when the scrutinee equals `min + i`; entries may be
-    None, meaning that value falls through to `default_block`.  The scrutinee is
-    guaranteed integer (an integer guard is inserted by MenaiCFGGuardInsertion
-    when the type is not statically known), so no runtime type dispatch is needed.
+    None, meaning that value falls through to `default_block`.  The opcode's
+    operand contract declares the scrutinee an integer, so the VM checks it and
+    raises on a mismatch; no runtime type dispatch is needed to pick a target.
     """
     value: MenaiCFGValue
     min: int
@@ -395,9 +374,9 @@ class MenaiCFGSwitchEnumTerm:
     of the block jumped to when the scrutinee is the variant at index i.  Unlike
     the integer switch there is no `min` and no None holes: enum variant indices
     are dense (0..nvariants-1) by construction, so the table always covers the
-    whole range.  The scrutinee is guaranteed enum (an enum guard is inserted by
-    MenaiCFGGuardInsertion when the type is not statically known), so no runtime
-    type dispatch is needed.
+    whole range.  The opcode's operand contract declares the scrutinee an enum, so
+    the VM checks it and raises on a mismatch; no runtime type dispatch is needed
+    to pick a target.
 
     `default_block` is the id of the block jumped to when the variant index falls
     outside the table, or None when the arms cover every variant of the
@@ -452,10 +431,10 @@ class MenaiCFGSelfLoopTerm:
     this to JUMP (after storing args into the destination slots).
 
     `target` is the block the self-loop jumps to.  When None (the default),
-    the self-loop targets the entry block (block 0).  When set (by the type
-    propagation pass's loop-invariant guard hoisting, by loop rotation, or by
-    the CFG builder's MenaiIRLoop lowering), the self-loop targets a
-    loop-entry block that skips hoisted guards in the preamble.
+    the self-loop targets the entry block (block 0).  When set (by loop-invariant
+    code motion, by loop rotation, or by the CFG builder's MenaiIRLoop lowering),
+    the self-loop targets a loop-entry block that skips the hoisted instructions
+    in the preamble.
 
     `param_vals` is the list of destination SSA values for the back-edge
     moves.  When None (the default), the VCode builder uses the function's
@@ -657,9 +636,6 @@ def _fmt_instr(instr: MenaiCFGInstr) -> str:
 
     if isinstance(instr, MenaiCFGPatchClosureInstr):
         return f"patch_closure {instr.closure} [{instr.capture_index}] = {instr.value}"
-
-    if isinstance(instr, MenaiCFGGuardInstr):
-        return f"guard {instr.value} is {instr.expected_type}"
 
     if isinstance(instr, MenaiCFGPhiInstr):
         parts = ", ".join(f"{v} <- block{b}" for v, b in instr.incoming)
@@ -897,9 +873,6 @@ def value_ids_in_instr(instr: 'MenaiCFGInstr') -> list[int]:
     if isinstance(instr, MenaiCFGPatchClosureInstr):
         return [instr.closure.id, instr.value.id]
 
-    if isinstance(instr, MenaiCFGGuardInstr):
-        return [instr.value.id]
-
     if isinstance(instr, MenaiCFGPhiInstr):
         return [val.id for val, _ in instr.incoming]
 
@@ -913,10 +886,9 @@ def result_id_in_instr(instr: 'MenaiCFGInstr') -> int | None:
     Return the id of the SSA value instr defines, or None if it defines none.
 
     Every instruction type in MenaiCFGInstr defines a result except
-    MenaiCFGGuardInstr, which validates an existing value in place, and
     MenaiCFGPatchClosureInstr, which mutates a closure during $letrec fixup.
     """
-    if isinstance(instr, (MenaiCFGGuardInstr, MenaiCFGPatchClosureInstr)):
+    if isinstance(instr, MenaiCFGPatchClosureInstr):
         return None
 
     return instr.result.id

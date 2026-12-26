@@ -40,7 +40,6 @@ from menai.cfg.menai_cfg import (
     MenaiCFGConstInstr,
     MenaiCFGFreeVarInstr,
     MenaiCFGFunction,
-    MenaiCFGGuardInstr,
     MenaiCFGInstr,
     MenaiCFGJumpTerm,
     MenaiCFGMakeClosureInstr,
@@ -103,7 +102,6 @@ PURE_VALUE_INSTR_TYPES = (
     MenaiCFGMakeEnumInstr,
     MenaiCFGStructGetIndexedInstr,
     MenaiCFGStructWithIndexedInstr,
-    MenaiCFGGuardInstr,
 )
 
 
@@ -707,9 +705,8 @@ def prune_dead_definitions(
     their result is unreferenced: they establish a parameter slot or a capture
     load in the entry block, and the VM codegen depends on them even when the
     value is unused (an unused parameter, or a capture the body never reads).
-    MenaiCFGGuardInstr and MenaiCFGPatchClosureInstr define no result, so they
-    are not candidates: a guard raises at runtime and a patch mutates a closure
-    during $letrec fixup, and neither is dead code.
+    MenaiCFGPatchClosureInstr defines no result, so it is not a candidate: a
+    patch mutates a closure during $letrec fixup, which is not dead code.
 
     The counts are recomputed each round so that the decrements from one
     removal are seen by the next; the loop terminates because each round either
@@ -917,9 +914,6 @@ def substitute_value_in_instr(
     if isinstance(instr, MenaiCFGStructWithIndexedInstr):
         return replace(instr, struct=sub(instr.struct), value=sub(instr.value))
 
-    if isinstance(instr, MenaiCFGGuardInstr):
-        return replace(instr, value=sub(instr.value))
-
     if isinstance(instr, MenaiCFGPatchClosureInstr):
         return replace(instr, closure=sub(instr.closure), value=sub(instr.value))
 
@@ -979,20 +973,11 @@ def substitute_value_in_block(
 
     Covers instruction operands and the terminator, so a caller cannot
     substitute in one place and miss a reference in another.
-
-    A guard whose value is substituted can become identical to a guard earlier in
-    the same block.  Two distinct values guarded separately in two blocks are each
-    correct where they are emitted, because neither block dominates the other; when
-    substitution merges one value into the other, the later block's guard is left
-    checking a value it already checked.  The block is therefore returned with at
-    most one guard per (value, expected type).
     """
     return replace(
         block,
-        instrs=_drop_shadowed_guards(
-            tuple(
-                substitute_value_in_instr(instr, replacements) for instr in block.instrs
-            )
+        instrs=tuple(
+            substitute_value_in_instr(instr, replacements) for instr in block.instrs
         ),
         terminator=(
             substitute_value_in_term(block.terminator, replacements)
@@ -1000,32 +985,6 @@ def substitute_value_in_block(
             else None
         ),
     )
-
-
-def _drop_shadowed_guards(
-    instrs: tuple[MenaiCFGInstr, ...],
-) -> tuple[MenaiCFGInstr, ...]:
-    """
-    Drop a guard already established earlier in the same block.
-
-    A guard only raises, and a block is a straight line, so a guard preceded by an
-    identical guard has nothing left to check.  Values are SSA ids, which are
-    unique per definition, so a repeat of (value, expected type) inside one block is
-    always the same check and never a re-definition.
-    """
-    kept: list[MenaiCFGInstr] = []
-    seen: set[tuple[int, str]] = set()
-    for instr in instrs:
-        if isinstance(instr, MenaiCFGGuardInstr):
-            key = (instr.value.id, instr.expected_type)
-            if key in seen:
-                continue
-
-            seen.add(key)
-
-        kept.append(instr)
-
-    return tuple(kept)
 
 
 def substitute_value_in_function(

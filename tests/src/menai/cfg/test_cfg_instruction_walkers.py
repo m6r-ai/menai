@@ -32,7 +32,6 @@ from menai.cfg.menai_cfg import (
     MenaiCFGConstInstr,
     MenaiCFGFreeVarInstr,
     MenaiCFGFunction,
-    MenaiCFGGuardInstr,
     MenaiCFGInstr,
     MenaiCFGMakeClosureInstr,
     MenaiCFGMakeDictInstr,
@@ -133,7 +132,6 @@ def _samples() -> list[_Sample]:
             (a, b),
             None,
         ),
-        _Sample("GuardInstr", MenaiCFGGuardInstr(value=a, expected_type="integer"), (a,), None),
         _Sample("PhiInstr", MenaiCFGPhiInstr(result=_RESULT, incoming=((a, 0), (b, 1))), (a, b), _RESULT),
     ]
 

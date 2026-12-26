@@ -27,7 +27,6 @@ from menai.cfg.menai_cfg_branch_const_prop import MenaiCFGBranchConstProp
 from menai.cfg.menai_cfg_branch_fact_prop import MenaiCFGBranchFactProp
 from menai.cfg.menai_cfg_collapse_phi_chains import MenaiCFGCollapsePhiChains
 from menai.cfg.menai_cfg_dead_captures import MenaiCFGDeadCaptures
-from menai.cfg.menai_cfg_guard_insertion import MenaiCFGGuardInsertion
 from menai.cfg.menai_cfg_interproc_type_analysis import MenaiCFGInterprocTypeAnalysis
 from menai.cfg.menai_cfg_cse import MenaiCFGCSE
 from menai.cfg.menai_cfg_licm import MenaiCFGLICM
@@ -153,7 +152,6 @@ class MenaiCompiler:
             MenaiCFGStructInstanceFold(),
             MenaiCFGEnumInstanceFold(),
             MenaiCFGPredicateFold(),
-            MenaiCFGGuardInsertion(),
             MenaiCFGCSE(),
             MenaiCFGBranchFactProp(),
             MenaiCFGLICM(),

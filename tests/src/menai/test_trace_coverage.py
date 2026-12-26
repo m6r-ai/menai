@@ -156,7 +156,7 @@ class TestRenderCoverage:
     def test_names_unexecuted_instruction_ranges(self):
         text = "\n".join(render_coverage(_coverage(_UNENTERED_SOURCE), color=False))
         assert "Unexecuted instructions" in text
-        assert "0-2" in text
+        assert "0-1" in text
 
     def test_reports_no_unexecuted_instructions_when_fully_covered(self):
         coverage = _coverage("(integer+ 1 2)")
@@ -248,4 +248,4 @@ class TestRenderCumulativeCoverage:
         text = "\n".join(render_cumulative_coverage(cumulative, color=False))
 
         assert "f [" in text
-        assert "0-2" in text
+        assert "0-1" in text

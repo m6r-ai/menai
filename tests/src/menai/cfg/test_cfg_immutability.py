@@ -37,7 +37,6 @@ from menai.cfg.menai_cfg_branch_const_prop import MenaiCFGBranchConstProp
 from menai.cfg.menai_cfg_builder import MenaiCFGBuilder
 from menai.cfg.menai_cfg_collapse_phi_chains import MenaiCFGCollapsePhiChains
 from menai.cfg.menai_cfg_dead_captures import MenaiCFGDeadCaptures
-from menai.cfg.menai_cfg_guard_insertion import MenaiCFGGuardInsertion
 from menai.cfg.menai_cfg_licm import MenaiCFGLICM
 from menai.cfg.menai_cfg_loop_rotation import MenaiCFGLoopRotation
 from menai.cfg.menai_cfg_optimization_pass import MenaiCFGContext
@@ -136,7 +135,6 @@ _PASS_CASES = [
     ("BranchConstProp", MenaiCFGBranchConstProp(), "const-branch"),
     ("SimplifyBlocks", MenaiCFGSimplifyBlocks(), "const-branch"),
     ("SwitchDispatch", MenaiCFGSwitchDispatch(), "match-switch"),
-    ("GuardInsertion", MenaiCFGGuardInsertion(), "const-branch"),
     ("LICM", MenaiCFGLICM(), "loop-licm"),
     ("LoopRotation", MenaiCFGLoopRotation(), "two-loops"),
     ("DeadCaptures", MenaiCFGDeadCaptures(), "dead-capture"),

@@ -1553,7 +1553,7 @@ class TestPredicateBranchNonQualifying:
 
     def test_phi_not_first_instruction_not_optimized(self):
         """
-        A block where the phi is not the first instruction (e.g. a guard
+        A block where the phi is not the first instruction (e.g. a const
         before the phi) should not qualify.
         """
         vnone = v("none"); vstr = v("str"); vphi = v("phi"); vpred = v("pred")
@@ -1564,10 +1564,9 @@ class TestPredicateBranchNonQualifying:
         block_a = block(1, MenaiCFGConstInstr(result=vnone, value=MenaiNone()), terminator=MenaiCFGJumpTerm(target=3), label="A")
         block_b = block(2, MenaiCFGConstInstr(result=vstr, value=MenaiString("str")), terminator=MenaiCFGJumpTerm(target=3), label="B")
 
-        from menai.cfg.menai_cfg import MenaiCFGGuardInstr
         join = block(
             3,
-            MenaiCFGGuardInstr(value=vphi, expected_type="string"),
+            MenaiCFGConstInstr(result=v("filler"), value=MenaiNone()),
             MenaiCFGPhiInstr(result=vphi, incoming=[(vnone, 1), (vstr, 2)]),
             MenaiCFGBuiltinInstr(result=vpred, op="none?", args=[vphi]),
             terminator=MenaiCFGBranchTerm(cond=vpred, true_block=10, false_block=11),

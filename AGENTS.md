@@ -208,11 +208,6 @@ it appears as the input grows, often beyond the sizes the benchmark cases use.
   All checks must pass cleanly before the work is done. It runs mypy, pylint, and the style
   checker described under Code generation. Contributors get the same rules from
   `CONTRIBUTING.md`; keep the two consistent when a rule changes.
-- Run `make test-types` as well, which builds the VM with the per-instruction operand-type
-  checks and runs the full suite against them. Release builds omit those checks, so this is
-  the only configuration in which the operands the type analysis assumes are exercised, and
-  CI runs it for that reason (ADR-0084). A failure there is a compiler bug or a wrong
-  declaration, never a failing test.
 - Build through the Makefile's targets, not `setup.py` directly. The extension is a product
   of the sources *and* of the `MENAI_DEBUG_*` configuration, and distutils tracks only the
   sources, so `setup.py` alone will reuse objects from whichever configuration was built
@@ -446,23 +441,18 @@ Search the whole repository (excluding `.git`, `venv`, and build artefacts), not
 swept, and the test-file naming convention (`<module>.test.menai`) must be applied to any
 renamed test file.
 
-### Bytecode is trusted by provenance, not by its own structure
+### Bytecode is checked by the VM, not trusted by provenance
 
-The release VM casts the operands it is given without testing them, so it is memory-safe only
-for bytecode produced by the matching compiler. The compiler is therefore trusted for
-correctness everywhere, and trusted for *safety* wherever nothing checks its output. See
-[ADR-0091](docs/adr/0091-the-vm-is-the-embedding-boundary.md), which records that boundary
-and the two deployment shapes. What follows holds across packages:
+The VM checks every operand position its opcode's contract declares, at the point of use, so a
+wrong-typed operand raises rather than being reinterpreted and a code object is memory-safe
+however it was produced ([ADR-0094](docs/adr/0094-the-vm-checks-its-operands.md)). What follows
+holds across packages:
 
-- Anything that hands a code object to the VM states which side of the boundary it is on:
-  the compiler's own output, or an artefact that arrived from somewhere else.
-- An artefact that arrived from somewhere else needs a distinct loader entry point and the
-  checked configuration, which raises instead of reinterpreting. It is never enough to accept
-  the bytes because a digest matched; the digest says which bytes, not that they are sound.
+- A new opcode declares its operand contract in the `_op(...)` types tuple, or the build that
+  generates the checks refuses to compile: an undeclared position is an unchecked position.
+- A declaration is what the check enforces, so a specific type that is wrong raises on a
+  correct program. Declaring `any` is safe and forfeits both the check and the optimisation.
+- A declaration is a tag class, not a shape: bounds, lengths, a `struct_type` identity and a
+  variant index are still proven by `menai_validate` or checked in the opcode body.
 - The version tuple a code object carries — language version, opcode ABI, compiler — is
-  checked at load and never assumed. A release build may compile the loader out entirely.
-- The prelude, the standard library and the module set are trust inputs, not configuration.
-  Resolution is first-match-wins, so a host that pins a program pins its modules explicitly and
-  compares them, rather than resolving against whatever the search path offers.
-- A host shipping a fixed image runs the operand oracle over the exact artefact it ships, in
-  the build that produced it, so that the claim is about those bytes rather than about a corpus.
+  checked at load and never assumed, so the instruction set may change incompatibly.

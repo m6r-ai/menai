@@ -52,7 +52,6 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeBuiltin,
     MenaiVCodeCall,
     MenaiVCodeFunction,
-    MenaiVCodeGuard,
     MenaiVCodeJump,
     MenaiVCodeJumpIfFalse,
     MenaiVCodeJumpIfTrue,
@@ -98,28 +97,6 @@ UNARY_OPS = {name: info.opcode for name, info in BUILTINS.items() if info.opcode
 BINARY_OPS = {name: info.opcode for name, info in BUILTINS.items() if info.opcode_arity() == 2}
 TERNARY_OPS = {name: info.opcode for name, info in BUILTINS.items() if info.opcode_arity() == 3}
 
-
-"""
-Maps Menai type names to the corresponding guard opcode.
-"""
-_GUARD_OPCODES: dict[str, Opcode] = {
-    'none': Opcode.ASSERT_NONE,
-    'boolean': Opcode.ASSERT_BOOLEAN,
-    'integer': Opcode.ASSERT_INTEGER,
-    'float': Opcode.ASSERT_FLOAT,
-    'string': Opcode.ASSERT_STRING,
-    'symbol': Opcode.ASSERT_SYMBOL,
-    'list': Opcode.ASSERT_LIST,
-    'dict': Opcode.ASSERT_DICT,
-    'set': Opcode.ASSERT_SET,
-    'function': Opcode.ASSERT_FUNCTION,
-    'bytes': Opcode.ASSERT_BYTES,
-    'struct': Opcode.ASSERT_STRUCT,
-    'structtype': Opcode.ASSERT_STRUCTTYPE,
-    'vector': Opcode.ASSERT_VECTOR,
-    'enum': Opcode.ASSERT_ENUM,
-    'enumtype': Opcode.ASSERT_ENUMTYPE,
-}
 
 _FIELD_NAMES = ('opcode', 'dest', 'src0', 'src1', 'src2')
 
@@ -656,17 +633,6 @@ class MenaiBytecodeBuilder:
             if isinstance(instr, MenaiVCodeRaise):
                 message_field, message_tag = self._operand_field(instr.message, ctx, 0)
                 ctx.emit(Opcode.RAISE_ERROR, message_field, tag=message_tag)
-                i += 1
-                continue
-
-            if isinstance(instr, MenaiVCodeGuard):
-                guard_opcode = _GUARD_OPCODES.get(instr.expected_type)
-                if guard_opcode is None:
-                    raise ValueError(
-                        f"MenaiBytecodeBuilder: no guard opcode for type {instr.expected_type!r}"
-                    )
-
-                ctx.emit(guard_opcode, ctx.slot_of(instr.value))
                 i += 1
                 continue
 

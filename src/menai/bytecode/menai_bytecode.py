@@ -133,8 +133,8 @@ class Opcode(IntEnum):
 
     # Control flow
     JUMP = _op(9, 1, 0, ('-',))                   # Unconditional jump: JUMP offset
-    JUMP_IF_FALSE = _op(10, 2, 0, ('-',))          # JUMP_IF_FALSE r_src0, @src1 — jump to src1 if r_src0 is false
-    JUMP_IF_TRUE = _op(11, 2, 0, ('-',))           # JUMP_IF_TRUE r_src0, @src1 — jump to src1 if r_src0 is true
+    JUMP_IF_FALSE = _op(10, 2, 0, ('boolean', '-'))  # JUMP_IF_FALSE r_src0, @src1 — jump to src1 if r_src0 is false
+    JUMP_IF_TRUE = _op(11, 2, 0, ('boolean', '-'))   # JUMP_IF_TRUE r_src0, @src1 — jump to src1 if r_src0 is true
     RAISE_ERROR = _op(12, 1, _FOLD_SRC0, ('-',))  # RAISE_ERROR r_src0 — raise error with a message
 
     # Functions
@@ -447,117 +447,100 @@ class Opcode(IntEnum):
     BYTES_NTH_SLEB128 = _op(266, 2, _FOLD_SRC01, ('bytes', 'integer'))    # r_dest = (bytes-nth-sleb128 r_src0 r_src1)
     BYTES_APPEND_SLEB128 = _op(267, 2, _FOLD_SRC01, ('bytes', 'integer'))  # r_dest = (bytes-append-sleb128 r_src0 r_src1)
 
-    # Type guard opcodes — assert runtime type, raise MENAI_ERR_TYPE_MISMATCH if wrong.
-    ASSERT_NONE = _op(268, 1, 0, ('-',))           # Check r_src0 — assert r_src0 is none
-    ASSERT_BOOLEAN = _op(269, 1, 0, ('-',))        # Check r_src0 — assert r_src0 is boolean
-    ASSERT_INTEGER = _op(270, 1, 0, ('-',))        # Check r_src0 — assert r_src0 is integer
-    ASSERT_FLOAT = _op(271, 1, 0, ('-',))          # Check r_src0 — assert r_src0 is float
-    ASSERT_STRING = _op(272, 1, 0, ('-',))         # Check r_src0 — assert r_src0 is string
-    ASSERT_SYMBOL = _op(273, 1, 0, ('-',))         # Check r_src0 — assert r_src0 is symbol
-    ASSERT_LIST = _op(274, 1, 0, ('-',))           # Check r_src0 — assert r_src0 is list
-    ASSERT_DICT = _op(275, 1, 0, ('-',))           # Check r_src0 — assert r_src0 is dict
-    ASSERT_SET = _op(276, 1, 0, ('-',))            # Check r_src0 — assert r_src0 is set
-    ASSERT_FUNCTION = _op(277, 1, 0, ('-',))       # Check r_src0 — assert r_src0 is function
-    ASSERT_BYTES = _op(278, 1, 0, ('-',))          # Check r_src0 — assert r_src0 is bytes
-    ASSERT_STRUCT = _op(279, 1, 0, ('-',))         # Check r_src0 — assert r_src0 is struct
-    ASSERT_STRUCTTYPE = _op(280, 1, 0, ('-',))     # Check r_src0 — assert r_src0 is structtype
 
     # Vector operations
-    LOAD_EMPTY_VECTOR = _op(281)        # r_dest = empty vector singleton
-    MAKE_VECTOR = _op(282, 1, 0, ('-',))           # r_dest = MAKE_VECTOR src0 — element count; elements staged at local_count
-    VECTOR_P = _op(283, 1, _FOLD_SRC0, (None,))              # r_dest = (vector? r_src0)
-    VECTOR_EQ_P = _op(284, 2, _FOLD_SRC01, ('vector', 'vector'))           # r_dest = (vector=? r_src0 r_src1)
-    VECTOR_NEQ_P = _op(285, 2, _FOLD_SRC01, ('vector', 'vector'))          # r_dest = (vector!=? r_src0 r_src1)
-    VECTOR_NTH = _op(286, 2, _FOLD_SRC01, ('vector', 'integer'))            # r_dest = (vector-nth r_src0 r_src1)
-    VECTOR_LENGTH = _op(287, 1, _FOLD_SRC0, ('vector',))         # r_dest = (vector-length r_src0)
-    VECTOR_WITH = _op(288, 3, _FOLD_SRC012, ('vector', 'integer', None))           # r_dest = (vector-with r_src0 r_src1 r_src2)
+    LOAD_EMPTY_VECTOR = _op(268)        # r_dest = empty vector singleton
+    MAKE_VECTOR = _op(269, 1, 0, ('-',))           # r_dest = MAKE_VECTOR src0 — element count; elements staged at local_count
+    VECTOR_P = _op(270, 1, _FOLD_SRC0, (None,))              # r_dest = (vector? r_src0)
+    VECTOR_EQ_P = _op(271, 2, _FOLD_SRC01, ('vector', 'vector'))           # r_dest = (vector=? r_src0 r_src1)
+    VECTOR_NEQ_P = _op(272, 2, _FOLD_SRC01, ('vector', 'vector'))          # r_dest = (vector!=? r_src0 r_src1)
+    VECTOR_NTH = _op(273, 2, _FOLD_SRC01, ('vector', 'integer'))            # r_dest = (vector-nth r_src0 r_src1)
+    VECTOR_LENGTH = _op(274, 1, _FOLD_SRC0, ('vector',))         # r_dest = (vector-length r_src0)
+    VECTOR_WITH = _op(275, 3, _FOLD_SRC012, ('vector', 'integer', None))           # r_dest = (vector-with r_src0 r_src1 r_src2)
     # r_dest = (vector-slice r_src0 r_src1 r_src2)
-    VECTOR_SLICE = _op(289, 3, _FOLD_SRC012, ('vector', 'integer', 'integer'))
-    VECTOR_CONCAT = _op(290, 2, _FOLD_SRC01, ('vector', 'vector'))         # r_dest = (vector-concat r_src0 r_src1)
-    VECTOR_EMPTY_P = _op(291, 1, _FOLD_SRC0, ('vector',))        # r_dest = (vector-empty? r_src0)
-    VECTOR_MEMBER_P = _op(292, 2, _FOLD_SRC01, ('vector', None))       # r_dest = (vector-member? r_src0 r_src1)
-    VECTOR_INDEX = _op(293, 2, _FOLD_SRC01, ('vector', None))          # r_dest = (vector-index r_src0 r_src1)
-    VECTOR_TO_LIST = _op(294, 1, _FOLD_SRC0, ('vector',))        # r_dest = (vector->list r_src0)
-    LIST_TO_VECTOR = _op(295, 1, _FOLD_SRC0, ('list',))        # r_dest = (list->vector r_src0)
-    ASSERT_VECTOR = _op(296, 1, 0, ('-',))         # Check r_src0 — assert r_src0 is vector
+    VECTOR_SLICE = _op(276, 3, _FOLD_SRC012, ('vector', 'integer', 'integer'))
+    VECTOR_CONCAT = _op(277, 2, _FOLD_SRC01, ('vector', 'vector'))         # r_dest = (vector-concat r_src0 r_src1)
+    VECTOR_EMPTY_P = _op(278, 1, _FOLD_SRC0, ('vector',))        # r_dest = (vector-empty? r_src0)
+    VECTOR_MEMBER_P = _op(279, 2, _FOLD_SRC01, ('vector', None))       # r_dest = (vector-member? r_src0 r_src1)
+    VECTOR_INDEX = _op(280, 2, _FOLD_SRC01, ('vector', None))          # r_dest = (vector-index r_src0 r_src1)
+    VECTOR_TO_LIST = _op(281, 1, _FOLD_SRC0, ('vector',))        # r_dest = (vector->list r_src0)
+    LIST_TO_VECTOR = _op(282, 1, _FOLD_SRC0, ('list',))        # r_dest = (list->vector r_src0)
 
     # Bytes hashing operations
-    BYTES_HASH_SHA2_256 = _op(297, 1, _FOLD_SRC0, ('bytes',))       # r_dest = (bytes-hash-sha2-256 r_src0)
-    BYTES_HASH_SHA2_512 = _op(298, 1, _FOLD_SRC0, ('bytes',))       # r_dest = (bytes-hash-sha2-512 r_src0)
-    BYTES_HASH_SHA2_512_256 = _op(299, 1, _FOLD_SRC0, ('bytes',))   # r_dest = (bytes-hash-sha2-512-256 r_src0)
-    BYTES_HASH_SHA3_256 = _op(300, 1, _FOLD_SRC0, ('bytes',))       # r_dest = (bytes-hash-sha3-256 r_src0)
+    BYTES_HASH_SHA2_256 = _op(283, 1, _FOLD_SRC0, ('bytes',))       # r_dest = (bytes-hash-sha2-256 r_src0)
+    BYTES_HASH_SHA2_512 = _op(284, 1, _FOLD_SRC0, ('bytes',))       # r_dest = (bytes-hash-sha2-512 r_src0)
+    BYTES_HASH_SHA2_512_256 = _op(285, 1, _FOLD_SRC0, ('bytes',))   # r_dest = (bytes-hash-sha2-512-256 r_src0)
+    BYTES_HASH_SHA3_256 = _op(286, 1, _FOLD_SRC0, ('bytes',))       # r_dest = (bytes-hash-sha3-256 r_src0)
 
     # Bytes checksum operations
-    BYTES_CRC32 = _op(301, 1, _FOLD_SRC0, ('bytes',))           # r_dest = (bytes-crc32 r_src0)
+    BYTES_CRC32 = _op(287, 1, _FOLD_SRC0, ('bytes',))           # r_dest = (bytes-crc32 r_src0)
 
     # Bytes floating-point operations
-    BYTES_NTH_F32_LE = _op(302, 2, _FOLD_SRC01, ('bytes', 'integer'))     # r_dest = (bytes-nth-f32-le r_src0 r_src1)
-    BYTES_NTH_F32_BE = _op(303, 2, _FOLD_SRC01, ('bytes', 'integer'))     # r_dest = (bytes-nth-f32-be r_src0 r_src1)
-    BYTES_NTH_F64_LE = _op(304, 2, _FOLD_SRC01, ('bytes', 'integer'))     # r_dest = (bytes-nth-f64-le r_src0 r_src1)
-    BYTES_NTH_F64_BE = _op(305, 2, _FOLD_SRC01, ('bytes', 'integer'))     # r_dest = (bytes-nth-f64-be r_src0 r_src1)
-    BYTES_APPEND_F32_LE = _op(306, 2, _FOLD_SRC01, ('bytes', 'float'))   # r_dest = (bytes-append-f32-le r_src0 r_src1)
-    BYTES_APPEND_F32_BE = _op(307, 2, _FOLD_SRC01, ('bytes', 'float'))   # r_dest = (bytes-append-f32-be r_src0 r_src1)
-    BYTES_APPEND_F64_LE = _op(308, 2, _FOLD_SRC01, ('bytes', 'float'))   # r_dest = (bytes-append-f64-le r_src0 r_src1)
-    BYTES_APPEND_F64_BE = _op(309, 2, _FOLD_SRC01, ('bytes', 'float'))   # r_dest = (bytes-append-f64-be r_src0 r_src1)
+    BYTES_NTH_F32_LE = _op(288, 2, _FOLD_SRC01, ('bytes', 'integer'))     # r_dest = (bytes-nth-f32-le r_src0 r_src1)
+    BYTES_NTH_F32_BE = _op(289, 2, _FOLD_SRC01, ('bytes', 'integer'))     # r_dest = (bytes-nth-f32-be r_src0 r_src1)
+    BYTES_NTH_F64_LE = _op(290, 2, _FOLD_SRC01, ('bytes', 'integer'))     # r_dest = (bytes-nth-f64-le r_src0 r_src1)
+    BYTES_NTH_F64_BE = _op(291, 2, _FOLD_SRC01, ('bytes', 'integer'))     # r_dest = (bytes-nth-f64-be r_src0 r_src1)
+    BYTES_APPEND_F32_LE = _op(292, 2, _FOLD_SRC01, ('bytes', 'float'))   # r_dest = (bytes-append-f32-le r_src0 r_src1)
+    BYTES_APPEND_F32_BE = _op(293, 2, _FOLD_SRC01, ('bytes', 'float'))   # r_dest = (bytes-append-f32-be r_src0 r_src1)
+    BYTES_APPEND_F64_LE = _op(294, 2, _FOLD_SRC01, ('bytes', 'float'))   # r_dest = (bytes-append-f64-le r_src0 r_src1)
+    BYTES_APPEND_F64_BE = _op(295, 2, _FOLD_SRC01, ('bytes', 'float'))   # r_dest = (bytes-append-f64-be r_src0 r_src1)
     # r_dest = (bytes-with-f32-le r_src0 r_src1 r_src2)
-    BYTES_WITH_F32_LE = _op(310, 3, _FOLD_SRC012, ('bytes', 'integer', 'float'))
+    BYTES_WITH_F32_LE = _op(296, 3, _FOLD_SRC012, ('bytes', 'integer', 'float'))
     # r_dest = (bytes-with-f32-be r_src0 r_src1 r_src2)
-    BYTES_WITH_F32_BE = _op(311, 3, _FOLD_SRC012, ('bytes', 'integer', 'float'))
+    BYTES_WITH_F32_BE = _op(297, 3, _FOLD_SRC012, ('bytes', 'integer', 'float'))
     # r_dest = (bytes-with-f64-le r_src0 r_src1 r_src2)
-    BYTES_WITH_F64_LE = _op(312, 3, _FOLD_SRC012, ('bytes', 'integer', 'float'))
+    BYTES_WITH_F64_LE = _op(298, 3, _FOLD_SRC012, ('bytes', 'integer', 'float'))
     # r_dest = (bytes-with-f64-be r_src0 r_src1 r_src2)
-    BYTES_WITH_F64_BE = _op(313, 3, _FOLD_SRC012, ('bytes', 'integer', 'float'))
+    BYTES_WITH_F64_BE = _op(299, 3, _FOLD_SRC012, ('bytes', 'integer', 'float'))
 
     # Control flow (jump table)
-    SWITCH_INTEGER = _op(314, 2, 0, ('-',))        # SWITCH_INTEGER r_src0, jt[src1] — dense integer jump table dispatch
+    SWITCH_INTEGER = _op(300, 2, 0, ('integer', '-'))  # SWITCH_INTEGER r_src0, jt[src1] — dense integer jump table dispatch
 
     # Conditional return — return a value if a condition holds, else fall through.
-    RETURN_IF_FALSE = _op(315, 2, _FOLD_SRC1, ('-',))  # RETURN_IF_FALSE r_src0, r_src1 — return r_src1 if r_src0 is false
-    RETURN_IF_TRUE = _op(316, 2, _FOLD_SRC1, ('-',))   # RETURN_IF_TRUE r_src0, r_src1 — return r_src1 if r_src0 is true
+    RETURN_IF_FALSE = _op(301, 2, _FOLD_SRC1, ('boolean', '-'))  # RETURN_IF_FALSE r_src0, r_src1 — return r_src1 if r_src0 is false
+    RETURN_IF_TRUE = _op(302, 2, _FOLD_SRC1, ('boolean', '-'))   # RETURN_IF_TRUE r_src0, r_src1 — return r_src1 if r_src0 is true
 
     # Enum construction
-    MAKE_ENUM = _op(317, 2, _FOLD_SRC0, ('-',))  # MAKE_ENUM src0, variant_index — construct an enum value; src0 is the enum type
+    MAKE_ENUM = _op(303, 2, _FOLD_SRC0, ('enumtype', '-'))  # MAKE_ENUM src0, variant_index — construct an enum value
 
     # Enum operations
-    ENUM_P = _op(318, 1, _FOLD_SRC0, (None,))                # r_dest = (enum? r_src0)
-    ENUMTYPE_P = _op(319, 1, _FOLD_SRC0, (None,))            # r_dest = (enumtype? r_src0)
-    ENUMTYPE_NAME = _op(320, 1, _FOLD_SRC0, ('enumtype',))         # r_dest = (enumtype-name r_src0) → string
-    ENUMTYPE_VARIANTS = _op(321, 1, _FOLD_SRC0, ('enumtype',))     # r_dest = (enumtype-variants r_src0) → list of symbols
-    ENUM_VARIANT = _op(322, 1, _FOLD_SRC0, ('enum',))          # r_dest = (enum-variant r_src0) → variant name symbol
-    ENUM_EQ_P = _op(323, 2, _FOLD_SRC01, ('enum', 'enum'))            # r_dest = (enum=? r_src0 r_src1)
-    ENUM_NEQ_P = _op(324, 2, _FOLD_SRC01, ('enum', 'enum'))           # r_dest = (enum!=? r_src0 r_src1)
-    ASSERT_ENUM = _op(325, 1, 0, ('-',))                       # Check r_src0 — assert r_src0 is enum
-    ASSERT_ENUMTYPE = _op(326, 1, 0, ('-',))                   # Check r_src0 — assert r_src0 is enumtype
-    ENUMTYPE_EQ_P = _op(327, 2, _FOLD_SRC01, ('enumtype', 'enumtype'))        # r_dest = (enumtype=? r_src0 r_src1)
-    ENUMTYPE_NEQ_P = _op(328, 2, _FOLD_SRC01, ('enumtype', 'enumtype'))       # r_dest = (enumtype!=? r_src0 r_src1)
+    ENUM_P = _op(304, 1, _FOLD_SRC0, (None,))                # r_dest = (enum? r_src0)
+    ENUMTYPE_P = _op(305, 1, _FOLD_SRC0, (None,))            # r_dest = (enumtype? r_src0)
+    ENUMTYPE_NAME = _op(306, 1, _FOLD_SRC0, ('enumtype',))         # r_dest = (enumtype-name r_src0) → string
+    ENUMTYPE_VARIANTS = _op(307, 1, _FOLD_SRC0, ('enumtype',))     # r_dest = (enumtype-variants r_src0) → list of symbols
+    ENUM_VARIANT = _op(308, 1, _FOLD_SRC0, ('enum',))          # r_dest = (enum-variant r_src0) → variant name symbol
+    ENUM_EQ_P = _op(309, 2, _FOLD_SRC01, ('enum', 'enum'))            # r_dest = (enum=? r_src0 r_src1)
+    ENUM_NEQ_P = _op(310, 2, _FOLD_SRC01, ('enum', 'enum'))           # r_dest = (enum!=? r_src0 r_src1)
+    ENUMTYPE_EQ_P = _op(311, 2, _FOLD_SRC01, ('enumtype', 'enumtype'))        # r_dest = (enumtype=? r_src0 r_src1)
+    ENUMTYPE_NEQ_P = _op(312, 2, _FOLD_SRC01, ('enumtype', 'enumtype'))       # r_dest = (enumtype!=? r_src0 r_src1)
 
     # Control flow (enum jump table)
-    SWITCH_ENUM = _op(329, 2, 0, ('-',))                       # SWITCH_ENUM r_src0, jt[src1] — dense enum jump table dispatch
+    SWITCH_ENUM = _op(313, 2, 0, ('enum', '-'))               # SWITCH_ENUM r_src0, jt[src1] — dense enum jump table dispatch
 
-    ENUM_TYPE = _op(330, 1, _FOLD_SRC0, ('enum',))             # r_dest = (enum-type r_src0) → MenaiEnumType value
-    ENUM_IS_INSTANCE_P = _op(331, 2, _FOLD_SRC01, ('enum', 'enumtype'))   # r_dest = (enum-is-instance? r_src0 r_src1)
+    ENUM_TYPE = _op(314, 1, _FOLD_SRC0, ('enum',))             # r_dest = (enum-type r_src0) → MenaiEnumType value
+    ENUM_IS_INSTANCE_P = _op(315, 2, _FOLD_SRC01, ('enum', 'enumtype'))   # r_dest = (enum-is-instance? r_src0 r_src1)
 
     # Integer number-theory operations
-    INTEGER_GCD = _op(332, 2, _FOLD_SRC01, ('integer', 'integer'))          # r_dest = (integer-gcd r_src0 r_src1)
-    INTEGER_LCM = _op(333, 2, _FOLD_SRC01, ('integer', 'integer'))          # r_dest = (integer-lcm r_src0 r_src1)
+    INTEGER_GCD = _op(316, 2, _FOLD_SRC01, ('integer', 'integer'))          # r_dest = (integer-gcd r_src0 r_src1)
+    INTEGER_LCM = _op(317, 2, _FOLD_SRC01, ('integer', 'integer'))          # r_dest = (integer-lcm r_src0 r_src1)
 
     # Floating point classification and decomposition
-    FLOAT_NAN_P = _op(334, 1, _FOLD_SRC0, ('float',))           # r_dest = (float-nan? r_src0)
-    FLOAT_INF_P = _op(335, 1, _FOLD_SRC0, ('float',))           # r_dest = (float-inf? r_src0)
-    FLOAT_FINITE_P = _op(336, 1, _FOLD_SRC0, ('float',))        # r_dest = (float-finite? r_src0)
-    FLOAT_MODF = _op(337, 1, _FOLD_SRC0, ('float',))            # r_dest = (float-modf r_src0) -> (frac exp) pair
-    FLOAT_FREXP = _op(338, 1, _FOLD_SRC0, ('float',))           # r_dest = (float-frexp r_src0) -> (mantissa exp) pair
-    FLOAT_LDEXP = _op(339, 2, _FOLD_SRC01, ('float', 'integer'))          # r_dest = (float-ldexp r_src0 r_src1)
+    FLOAT_NAN_P = _op(318, 1, _FOLD_SRC0, ('float',))           # r_dest = (float-nan? r_src0)
+    FLOAT_INF_P = _op(319, 1, _FOLD_SRC0, ('float',))           # r_dest = (float-inf? r_src0)
+    FLOAT_FINITE_P = _op(320, 1, _FOLD_SRC0, ('float',))        # r_dest = (float-finite? r_src0)
+    FLOAT_MODF = _op(321, 1, _FOLD_SRC0, ('float',))            # r_dest = (float-modf r_src0) -> (frac exp) pair
+    FLOAT_FREXP = _op(322, 1, _FOLD_SRC0, ('float',))           # r_dest = (float-frexp r_src0) -> (mantissa exp) pair
+    FLOAT_LDEXP = _op(323, 2, _FOLD_SRC01, ('float', 'integer'))          # r_dest = (float-ldexp r_src0 r_src1)
 
     # Character-set search
-    STRING_INDEX_ANY = _op(340, 2, _FOLD_SRC01, ('string', 'vector'))     # r_dest = (string-index-any r_src0 r_src1)
+    STRING_INDEX_ANY = _op(324, 2, _FOLD_SRC01, ('string', 'vector'))     # r_dest = (string-index-any r_src0 r_src1)
 
     # Element updates
-    LIST_WITH = _op(341, 3, _FOLD_SRC012, ('list', 'integer', None))           # r_dest = (list-with r_src0 r_src1 r_src2)
-    STRING_WITH = _op(342, 3, _FOLD_SRC012, ('string', 'integer', 'string'))         # r_dest = (string-with r_src0 r_src1 r_src2)
+    LIST_WITH = _op(325, 3, _FOLD_SRC012, ('list', 'integer', None))           # r_dest = (list-with r_src0 r_src1 r_src2)
+    STRING_WITH = _op(326, 3, _FOLD_SRC012, ('string', 'integer', 'string'))         # r_dest = (string-with r_src0 r_src1 r_src2)
 
     # Repeated construction
-    VECTOR_FILL = _op(343, 2, _FOLD_SRC01, ('integer', None))          # r_dest = (vector-fill r_src0 r_src1)
+    VECTOR_FILL = _op(327, 2, _FOLD_SRC01, ('integer', None))          # r_dest = (vector-fill r_src0 r_src1)
 
 
 # Packed instruction encoding
@@ -792,17 +775,6 @@ class Instruction:
 
         if opcode == Opcode.RAISE_ERROR:
             return f"RAISE_ERROR {self._src_name(0, rn)}"
-
-        if opcode in (Opcode.ASSERT_NONE, Opcode.ASSERT_BOOLEAN,
-                      Opcode.ASSERT_INTEGER, Opcode.ASSERT_FLOAT,
-                      Opcode.ASSERT_STRING,
-                      Opcode.ASSERT_SYMBOL, Opcode.ASSERT_LIST,
-                      Opcode.ASSERT_DICT, Opcode.ASSERT_SET,
-                      Opcode.ASSERT_FUNCTION, Opcode.ASSERT_BYTES,
-                      Opcode.ASSERT_STRUCT, Opcode.ASSERT_STRUCTTYPE,
-                      Opcode.ASSERT_VECTOR,
-                      Opcode.ASSERT_ENUM, Opcode.ASSERT_ENUMTYPE):
-            return f"{name} {rn(self.src0)}"
 
         n = self.arg_count()
         srcs = [self._src_name(i, rn) for i in range(n)]

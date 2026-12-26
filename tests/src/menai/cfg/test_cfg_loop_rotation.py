@@ -941,24 +941,6 @@ class TestFirstIterationPeelOfInvariantReads:
             "a read that indexes by the reassigned counter stays in the body"
         )
 
-    def test_guard_on_peeled_read_precedes_it(self):
-        """
-        The guard on the peeled read's result executes in the same block, after
-        the read and before every other reader of the value it guards.
-        """
-        scan = _loop_function(_compile(self.SOURCE), "scan")
-        target = _self_loop_target(scan)
-        assert target is not None
-        read_index = _find_all_ops(scan, Opcode.VECTOR_NTH)[0]
-        guards = _find_all_ops(scan, Opcode.ASSERT_VECTOR)
-        assert guards, "the peeled read keeps its guard"
-        assert guards[0] > read_index, (
-            "the guard on the read's result follows the read it checks"
-        )
-        assert guards[0] < target, (
-            "the guard is peeled with the read, not left in the body to be "
-            "re-executed on every iteration"
-        )
 
     def test_invariant_read_produces_correct_results(self):
         """

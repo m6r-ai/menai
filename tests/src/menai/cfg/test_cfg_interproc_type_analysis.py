@@ -64,7 +64,6 @@ from menai.cfg.menai_cfg import (
     MenaiCFGBuiltinInstr,
     MenaiCFGConstInstr,
     MenaiCFGFreeVarInstr,
-    MenaiCFGGuardInstr,
     MenaiCFGStructGetIndexedInstr,
     MenaiCFGStructWithIndexedInstr,
 )
@@ -970,16 +969,6 @@ class TestDictGetShadowedKey:
         assert menai.evaluate_and_format(SHADOWED_DICT_SRC) == "40"
 
 
-def _guard_count(cfg) -> int:
-    """Count guard instructions across all functions in the module."""
-    n = 0
-    for func in collect_functions(cfg):
-        for block in func.blocks:
-            for instr in block.instrs:
-                if isinstance(instr, MenaiCFGGuardInstr):
-                    n += 1
-
-    return n
 
 
 PROVABLE_PARAM_SRC = """
@@ -1008,15 +997,7 @@ class TestGuardElimination:
     analysis proves.
     """
 
-    def test_provable_param_guards_eliminated(self):
-        """Every call site passes an integer, so no integer guards are needed."""
-        cfg = _build_cfg(PROVABLE_PARAM_SRC)
-        assert _guard_count(cfg) == 0
 
-    def test_unprovable_param_guards_inserted(self):
-        """Ambiguous call-site types leave the parameters unprovable, so guards remain."""
-        cfg = _build_cfg(UNPROVABLE_PARAM_SRC)
-        assert _guard_count(cfg) > 0
 
     def test_provable_param_result_correct(self, menai):
         assert menai.evaluate_and_format(PROVABLE_PARAM_SRC) == "3"
@@ -1061,17 +1042,8 @@ class TestRecursiveParameterNotProvenFromCycle:
     invocation's argument is unconstrained and the guard must be retained.
     """
 
-    def test_self_recursive_no_caller_keeps_guard(self):
-        cfg = _build_cfg(SELF_RECURSIVE_NO_CALLER_SRC)
-        assert _guard_count(cfg) > 0
 
-    def test_mutual_recursive_no_caller_keeps_guard(self):
-        cfg = _build_cfg(MUTUAL_RECURSIVE_NO_CALLER_SRC)
-        assert _guard_count(cfg) > 0
 
-    def test_self_recursive_constant_back_edge_keeps_guard(self):
-        cfg = _build_cfg(SELF_RECURSIVE_CONSTANT_BACK_EDGE_SRC)
-        assert _guard_count(cfg) > 0
 
     def test_self_recursive_no_caller_rejects_non_list(self, menai):
         with pytest.raises(MenaiError):
@@ -1108,16 +1080,10 @@ class TestRecursiveParameterGrounding:
     degrade it but cannot ground it.
     """
 
-    def test_grounded_parameter_guard_eliminated(self):
-        cfg = _build_cfg(GROUNDED_RECURSIVE_SRC)
-        assert _guard_count(cfg) == 0
 
     def test_grounded_parameter_result_correct(self, menai):
         assert menai.evaluate_and_format(GROUNDED_RECURSIVE_SRC) == "()"
 
-    def test_cycle_degrading_grounded_parameter_keeps_guard(self):
-        cfg = _build_cfg(DEGRADED_RECURSIVE_SRC)
-        assert _guard_count(cfg) > 0
 
     def test_cycle_degrading_grounded_parameter_result_correct(self, menai):
         assert menai.evaluate_and_format(DEGRADED_RECURSIVE_SRC) == "(1)"
@@ -1191,16 +1157,6 @@ class TestAmbiguousInnerParameter:
         assert menai.evaluate_and_format(AMBIGUOUS_INNER_PARAM_SRC) == "888"
 
 
-def _non_entry_guard_count(cfg) -> int:
-    """Count guard instructions in blocks other than a function's entry block."""
-    n = 0
-    for func in collect_functions(cfg):
-        for block in func.blocks[1:]:
-            for instr in block.instrs:
-                if isinstance(instr, MenaiCFGGuardInstr):
-                    n += 1
-
-    return n
 
 
 LOOP_CARRIED_FACT_SRC = """
@@ -1235,9 +1191,6 @@ class TestLoopCarriedValueFact:
     anywhere in the loop.
     """
 
-    def test_loop_carried_value_has_no_guard(self):
-        cfg = _build_cfg(LOOP_CARRIED_FACT_SRC)
-        assert _non_entry_guard_count(cfg) == 0
 
     def test_loop_carried_value_result_correct(self, menai):
         assert menai.evaluate_and_format(LOOP_CARRIED_FACT_SRC) == "0"
@@ -1936,13 +1889,6 @@ class TestMemoDependsOnParentFactContents:
             assert again.constants == first.constants
             assert again.code_objects == first.code_objects
 
-    def test_captured_bytes_guard_eliminated(self):
-        """
-        Every call site passes bytes for `b`, so the nested helper needs no
-        guard on the value it captured.
-        """
-        cfg = _build_cfg(NESTED_CAPTURE_SRC)
-        assert _guard_count(cfg) == 0
 
     def test_result_correct(self, menai):
         assert menai.evaluate_and_format(NESTED_CAPTURE_SRC) == "((97 8) (1 3))"

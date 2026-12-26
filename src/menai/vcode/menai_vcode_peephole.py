@@ -254,7 +254,6 @@ from menai.vcode.menai_vcode import (
     MenaiVCodeApply,
     MenaiVCodeBuiltin,
     MenaiVCodeCall,
-    MenaiVCodeGuard,
     MenaiVCodeMakeClosure,
     MenaiVCodeMakeDict,
     MenaiVCodeMakeList,
@@ -527,12 +526,6 @@ def _replace_reg(
             else instr.message,
         )
 
-    if isinstance(instr, MenaiVCodeGuard):
-        return MenaiVCodeGuard(
-            value=new_reg if instr.value.id == old_id else instr.value,
-            expected_type=instr.expected_type,
-        )
-
     raise TypeError(
         f"coalesce_constants: unhandled instruction {type(instr).__name__}"
     )
@@ -682,9 +675,6 @@ def _defs_uses(instr: MenaiVCodeInstr) -> tuple[list[int], list[int]]:
     if isinstance(instr, MenaiVCodeRaise):
         message_uses = [instr.message.reg.id] if instr.message.reg is not None else []
         return [], message_uses
-
-    if isinstance(instr, MenaiVCodeGuard):
-        return [], [instr.value.id]
 
     if isinstance(instr, MenaiVCodeBuiltin):
         return [instr.dst.id], [a.reg.id for a in instr.args if a.reg is not None]

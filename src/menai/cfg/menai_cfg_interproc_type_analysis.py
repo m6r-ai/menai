@@ -132,7 +132,6 @@ from menai.cfg.menai_cfg import (
     MenaiCFGConstInstr,
     MenaiCFGFreeVarInstr,
     MenaiCFGFunction,
-    MenaiCFGGuardInstr,
     MenaiCFGMakeClosureInstr,
     MenaiCFGMakeDictInstr,
     MenaiCFGMakeListInstr,
@@ -3402,9 +3401,6 @@ def _instr_value_uses(instr: object) -> list[int]:
 
     if isinstance(instr, MenaiCFGMakeDictInstr):
         return [val.id for pair in instr.pairs for val in pair]
-
-    if isinstance(instr, MenaiCFGGuardInstr):
-        return [instr.value.id]
 
     if isinstance(instr, MenaiCFGPatchClosureInstr):
         return [instr.closure.id, instr.value.id]

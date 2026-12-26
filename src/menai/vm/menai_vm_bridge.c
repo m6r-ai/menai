@@ -1922,8 +1922,8 @@ bridge_translate_error(MenaiVMState *vs, MenaiVMError *err)
 {
     /*
      * Construct _MenaiVMRuntimeError(code, opcode, ip, call_depth,
-     * user_value, backtrace, frame_dump, arity_expected, arity_actual,
-     * arity_callee).
+     * user_value, backtrace, frame_dump, expected_type, arity_expected,
+     * arity_actual, arity_callee).
      */
     PyObject *py_user_val;
     PyObject *args;
@@ -2030,7 +2030,7 @@ bridge_translate_error(MenaiVMState *vs, MenaiVMError *err)
         Py_INCREF(py_user_val);
     }
 
-    args = Py_BuildValue("(iiiiNNNiis)", err->code, err->opcode, err->ip, err->call_depth, py_user_val, py_backtrace, py_frame_dump, err->arity_expected, err->arity_actual, err->arity_callee ? err->arity_callee : "");
+    args = Py_BuildValue("(iiiiNNNiiis)", err->code, err->opcode, err->ip, err->call_depth, py_user_val, py_backtrace, py_frame_dump, err->expected_type, err->arity_expected, err->arity_actual, err->arity_callee ? err->arity_callee : "");
     if (!args) {
         goto cleanup_bt_strings;
     }

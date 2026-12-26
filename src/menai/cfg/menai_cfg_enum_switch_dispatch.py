@@ -20,8 +20,8 @@ Safety: every test block after the first must have exactly one predecessor
 (the preceding test block), no other block may reference the SSA values the
 transformation deletes (the eq results and variant consts), and no arm target
 may itself be a test block.  The enum guard for the scrutinee is inserted by
-MenaiCFGGuardInsertion (which runs after this pass), preserving the type error
-behaviour of the original `enum=?` chain.
+the switch opcode itself: `SWITCH_ENUM`'s operand contract declares its
+scrutinee an enum, so the VM checks it and raises TYPE_MISMATCH, as `enum=?` did.
 
 A block the rewrite keeps must not hold a phi entry naming an interior test
 block.  The fused entry keeps the chain entry's block id, so an entry naming the
@@ -57,10 +57,7 @@ predecessor keeps it: a second edge is a path the identity test does not
 dominate, and the terminator cannot express "these edges only".
 
 This pass runs after MenaiCFGSimplifyBlocks (so empty indirection blocks are
-already gone and the chain is in its canonical shape) and before
-MenaiCFGGuardInsertion (so the enum=? builtins it removes have not yet had
-guards inserted for them).  The enum guard for the switch scrutinee is also
-handled by guard insertion.
+already gone and the chain is in its canonical shape).
 """
 
 from dataclasses import replace

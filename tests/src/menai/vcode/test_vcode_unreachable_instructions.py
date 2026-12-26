@@ -90,9 +90,6 @@ class TestUnreachableInstructionRemoval:
         assert int(Opcode.STRING_LENGTH) not in opcodes, (
             "a read no path reaches must not be emitted"
         )
-        assert int(Opcode.ASSERT_STRING) not in opcodes, (
-            "a check whose read is not emitted must not be emitted either"
-        )
 
     def test_conditional_arm_reached_by_falling_through_is_kept(self):
         """

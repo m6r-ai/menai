@@ -484,17 +484,19 @@ See [ADR-0048](../../../docs/adr/0048-vm-errors-carry-structured-diagnostic-cont
 
 ## The operand contract is the safety boundary
 
-The release configuration is memory-safe only for bytecode produced by the matching
-compiler: a release opcode casts what it is given without testing it, so a wrong operand is
-a wrong type read, not a wrong answer. See
+The VM checks every source position its operand contract declares, at the point of use and
+before the opcode body reads it, so a wrong-typed operand raises `MENAI_ERR_TYPE_MISMATCH`
+rather than being reinterpreted. The check is generated from the contract table
+(`tools/gen_opcode_defs.py` emits one `MENAI_CHECK_OP_<name>` per opcode) and expanded as the
+first statement of each case body. See
+[ADR-0094](../../../docs/adr/0094-the-vm-checks-its-operands.md) and
 [ADR-0091](../../../docs/adr/0091-the-vm-is-the-embedding-boundary.md).
 
 Every memory-safety assumption an opcode makes must therefore be discharged by one of three
 means, and an assumption discharged by none of them is a defect rather than an
 optimisation:
 
-- **declared** in the operand contract, which makes it checkable at the point of use and
-  checked by the debug build;
+- **declared** in the operand contract, which is what the generated check enforces;
 - **proven** by `menai_validate` before execution, which is where bounds that a declaration
   cannot express belong;
 - **checked and raised** in the opcode body, which is what a shape-dependent read does.
@@ -504,11 +506,10 @@ value is a struct, not that `items[i]` is in range, not that its `struct_type` i
 instruction names, and not that a string is long enough for an index the same instruction
 carries. Pin the shape in the body, or prove it in validation.
 
-The checked configuration raises a Menai error and leaves the reference graph consistent; it
-is a delivery mode, not a debug mode. It is built with `make build-checked` (`MENAI_CHECKED`)
-and is the operand-type check of a `MENAI_DEBUG_TYPES` build without the debug oracles. The
-`MENAI_DEBUG_*` configurations are oracles for this project's own compiler bugs and may abort.
-Do not blur the two when adding a switch.
+The check is the only configuration: there is no build that omits it, so there is no
+`MENAI_CHECKED` or `MENAI_DEBUG_TYPES` switch to keep in step. The remaining `MENAI_DEBUG_*`
+configurations (leaks, magic, GC) are oracles for this project's own bugs and may abort.
+Do not confuse them with the operand check, which raises and never aborts.
 
 ## The public interface is `menai_vm.h`
 
@@ -542,27 +543,6 @@ The C VM supports compile-time debug features via preprocessor defines:
   register-release/collection ordering in the per-execution teardown, and three pool
   invariants (a block returned to a free-list twice, a free-list whose links form a cycle, and
   a closure freed while still in the registry or on a free-list). Build with `make build-gc`.
-- `MENAI_DEBUG_TYPES` — checks every operand an opcode reads against the type its contract
-  declares, for every declared position of every instruction, before the opcode body runs.
-  Both the contract and the check are projected from `Opcode.operand_types()` into the
-  generated `MENAI_OPCODE_OPERAND_TYPES`, so the table and the checks cannot drift and no
-  position is left unchecked; an opcode that takes operands without declaring its contract
-  fails the build outright. A mismatch means the compiler's type analysis and the opcode
-  disagree, and it is reported as a type mismatch where a release build would reinterpret the
-  payload. Build with `make build-types`.
-
-  A check runs ahead of the instruction rather than inside it, on the same path, which is
-  sound only because a declaration means "this opcode reads this position on every path it
-  executes". An operand a builtin reads conditionally must be declared `any`, so that no
-  position is checked whose read a path can skip. That is the one place the debug checks
-  differ from ADR-0083's placement rule for a release build's checks, and the difference is
-  invisible: neither a result nor an error a correct program produces depends on it.
-
-- `MENAI_CHECKED` — the checked configuration: the `MENAI_DEBUG_TYPES` check in a build that
-  may ship. A mismatch raises `MENAI_ERR_TYPE_MISMATCH` through the VM's ordinary error path,
-  before the opcode has retained or released anything, so the reference graph is unchanged.
-  Build with `make build-checked`; run the suite against it with `make test-checked`.
-
 
 The `MENAI_DEBUG_GC` signals are what distinguish a lifetime bug from a functional one when a
 `MenaiVMState` is reused across many `execute()` calls — the configuration that exposes

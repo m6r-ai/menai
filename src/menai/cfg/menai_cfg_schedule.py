@@ -67,8 +67,7 @@ things are needed for that, and both are load-bearing.
 First, the order must be a pure function of the instruction set, never of the
 order the instructions arrived in.  The choice among equally deep candidates is
 therefore broken by a key derived from the instruction itself (its SSA result
-id), and that key must be unique within the block -- a guard defines no result,
-so it is keyed in a separate space from the instructions that define values.
+id), and that key must be unique within the block.
 
 Second, the emitted order must be a topological sort: an instruction is only
 eligible once every operand it reads is available.  An order that violates this
@@ -80,8 +79,8 @@ Pinned instructions
 A phi must stay at the top of its block: its arms are materialised as copies in
 the predecessors, so moving it would invalidate the edges those copies are placed
 on.  Param and free-var definitions establish slots in the entry block and are
-not reorderable.  Guards and patch-closure instructions define no result, so
-they are scheduled as ordinary nodes whose position is fixed by their operands.
+not reorderable.  Patch-closure instructions define no result, so they are
+scheduled as ordinary nodes whose position is fixed by their operands.
 
 The pass runs after loop rotation, which establishes the final loop shape and
 retargets the back-edges, and before exception-block ordering, which partitions
@@ -92,7 +91,6 @@ from menai.cfg.menai_cfg import (
     MenaiCFGBlock,
     MenaiCFGFunction,
     MenaiCFGFreeVarInstr,
-    MenaiCFGGuardInstr,
     MenaiCFGInstr,
     MenaiCFGParamInstr,
     MenaiCFGPatchClosureInstr,
@@ -308,7 +306,6 @@ class MenaiCFGSchedule(MenaiCFGPerFunctionPass):
             if result_id is not None
         }
         depth = self._chain_depths(instrs, terminator_reads)
-        guard_targets = self._guard_targets(instrs)
 
         remaining = list(instrs)
         available: set[int] = set()
@@ -318,7 +315,6 @@ class MenaiCFGSchedule(MenaiCFGPerFunctionPass):
             reorderable = [
                 instr for instr in remaining
                 if self._operands_available(instr, available, defined_in_run)
-                and self._guards_satisfied(instr, remaining, guard_targets)
             ]
 
             ready = [
@@ -346,56 +342,6 @@ class MenaiCFGSchedule(MenaiCFGPerFunctionPass):
                 available.add(result_id)
 
         return placed
-
-    def _guard_targets(self, instrs: list[MenaiCFGInstr]) -> dict[int, int]:
-        """
-        Map each guarded value id to the number of guards on it in this block.
-
-        A guard defines no result: it validates a value in place, and the
-        operations that follow rely on it having done so.  It therefore has to
-        execute before every other reader of the value it guards, which is an
-        ordering edge the ordinary data-dependency model does not express.
-        """
-        counts: dict[int, int] = {}
-        for instr in instrs:
-            if isinstance(instr, MenaiCFGGuardInstr):
-                counts[instr.value.id] = counts.get(instr.value.id, 0) + 1
-
-        return counts
-
-    def _guards_satisfied(
-        self,
-        instr: MenaiCFGInstr,
-        remaining: list[MenaiCFGInstr],
-        guard_targets: dict[int, int],
-    ) -> bool:
-        """
-        Return True if `instr` may be placed before the guards still unplaced.
-
-        A guard may always be placed.  Any other instruction that reads a value
-        with an unplaced guard must wait: the operations that follow a guard
-        skip their own type checks, so running one before the guard validates
-        its operand reads a value of the wrong type.  That is a miscompile, and
-        on the VM it corrupts memory rather than merely giving a wrong answer.
-        """
-        if not guard_targets:
-            return True
-
-        if isinstance(instr, MenaiCFGGuardInstr):
-            return True
-
-        for operand_id in value_ids_in_instr(instr):
-            if guard_targets.get(operand_id, 0) == 0:
-                continue
-
-            for candidate in remaining:
-                if not isinstance(candidate, MenaiCFGGuardInstr):
-                    continue
-
-                if candidate.value.id == operand_id:
-                    return False
-
-        return True
 
     def _transfers_satisfied(
         self,

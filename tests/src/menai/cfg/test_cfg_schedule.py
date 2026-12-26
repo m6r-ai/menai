@@ -212,17 +212,6 @@ class TestIdempotence:
         ))
         _assert_idempotent(func)
 
-    def test_guard_defines_nothing(self):
-        """A guard, which defines no result, reaches a fixed point."""
-        from menai.cfg.menai_cfg import MenaiCFGGuardInstr
-
-        func = _function((
-            _const(1, 1),
-            _builtin(2, "integer+", 1, 1),
-            MenaiCFGGuardInstr(value=_v(2), expected_type="integer"),
-            _builtin(3, "integer+", 2, 1),
-        ))
-        _assert_idempotent(func)
 
     def test_large_random_shapes(self):
         """A range of generated shapes all reach a fixed point."""
@@ -446,57 +435,7 @@ class TestAlreadyScheduled:
 class TestGuardOrdering:
     """A guard stays ahead of every other reader of the value it guards."""
 
-    def test_guard_precedes_its_uses(self):
-        """
-        A guard is not moved after an instruction that reads its operand.
 
-        A guard defines no result, so the ordinary data-dependency model has no
-        edge that ties it to the operations it protects.  Those operations skip
-        their own type checks, so running one before its guard reads a value of
-        the wrong type; on the VM that corrupts memory rather than merely giving
-        a wrong answer.
-        """
-        from menai.cfg.menai_cfg import MenaiCFGGuardInstr
-
-        func = _function((
-            _const(1, 1),
-            _builtin(2, "struct-get", 1),
-            MenaiCFGGuardInstr(value=_v(2), expected_type="integer"),
-            _builtin(3, "integer+", 2, 2),
-            _builtin(4, "integer+", 3, 2),
-        ))
-        scheduled = _assert_idempotent(func)
-
-        guard_index = next(
-            index for index, instr in enumerate(scheduled.blocks[0].instrs)
-            if isinstance(instr, MenaiCFGGuardInstr)
-        )
-        order = _order(scheduled)
-        assert guard_index < order.index(3)
-        assert guard_index < order.index(4)
-
-    def test_guard_follows_the_definition_it_guards(self):
-        """
-        A guard is placed after the definition of the value it guards.
-
-        Keeping a guard ahead of its uses must not pin it to the top of the
-        block: it still follows the definition, so the value's live range is not
-        lengthened.
-        """
-        from menai.cfg.menai_cfg import MenaiCFGGuardInstr
-
-        func = _function((
-            _const(1, 1),
-            _const(2, 2),
-            _builtin(3, "struct-get", 1),
-            MenaiCFGGuardInstr(value=_v(3), expected_type="integer"),
-            _builtin(4, "integer+", 3, 3),
-        ))
-        scheduled = _assert_idempotent(func)
-        order = _order(scheduled)
-
-        assert order.index(3) < order.index(4)
-        assert order[0] == 1
 
 
 def _generated_block(seed: int) -> MenaiCFGFunction:

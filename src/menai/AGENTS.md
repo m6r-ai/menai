@@ -250,30 +250,12 @@ optimisation. The analysis is a pure optimisation; where a type cannot be proven
 runtime path is used.
 See [ADR-0027](../../docs/adr/0027-recursion-cycle-parameter-grounding.md).
 
-### A block holds at most one guard per value and expected type
-
-Guard insertion establishes this: a guard proves a value's type on every path through its
-block, so a second guard on the same value in the same block has nothing left to check.
-
-Passes that rewrite a value's *identity* must preserve it, and that is not automatic. Two
-distinct values guarded in two blocks are each correct where they are emitted, because
-neither block dominates the other; merging one into the other rewrites the second block's
-guard onto the first value, which that block may already guard. `substitute_value_in_block`
-re-establishes the invariant as it substitutes for exactly this reason, so a pass that
-rewrites operands by hand rather than through that helper must do the same.
-
-Deleting a guard and moving one are not symmetric.  A check proven redundant — a second guard
-on the same value in the same block, or one whose operand's type the analysis proves — can
-never fire, so deleting it changes neither the result nor the error, and that is unrestricted.
-Moving one is the constrained operation: it may go only where its read goes.
-See [ADR-0083](../../docs/adr/0083-a-type-check-executes-where-its-read-does.md).
-
 ### Function provenance must follow containers
 
 A function value that reaches a call by a route the resolution does not follow contributes no
 call site, so the callee's parameter is never degraded and the reported type can be more
-precise than reality — again a miscompile, because the struct field rewrite and guard
-insertion both consume the fact.
+precise than reality — again a miscompile, because the struct field rewrite and predicate
+folding both consume the fact.
 
 Every builtin that moves a value into or out of a container must be in `_CONTAINER_FLOW_OPS`;
 a missing entry lets a function that does escape appear not to. A function that can reach an
@@ -307,22 +289,21 @@ See [ADR-0036](../../docs/adr/0036-predicate-fold-may-consume-interprocedural-fa
 ### The type-signature table is the builtins' operand and result contract
 
 `BUILTIN_TYPE_SIGNATURES` is the only place the compiler learns a builtin's argument and
-result types, and both are consumed as proven facts. Guard insertion emits a guard only for an
-argument whose declared type is specific, so an operand an opcode reads as a given type must
-be declared as that type — the guard the declaration buys *is* the check. The result type
-becomes the call's proven fact, which predicate folding and guard insertion both trust.
+result types, and both are consumed as proven facts. An operand an opcode reads as a given
+type must be declared as that type, because the declaration is what the VM's generated
+operand check enforces: the opcode raises on a mismatch where the declaration is specific,
+and imposes nothing where it is `any`. The result type becomes the call's proven fact, which
+predicate folding consumes.
 
-Declaring `any` is safe and forfeits optimisation; declaring a specific type that is wrong is a
-miscompile. Every declared result type is checked against the type the builtin actually
-produces, so drift fails a test.
+Declaring `any` is safe and forfeits optimisation and checking; declaring a specific type
+that is wrong raises on a correct program. Every declared result type is checked against the
+type the builtin actually produces, so drift fails a test.
 
-The same declarations also specify the VM's debug-mode checks: the per-opcode operand types are
-their projection, generated mechanically so no position the table declares can be left
-unchecked, and an undeclared contract is a build failure rather than a silent pass. Release
-builds omit those checks because the sealed source bundle makes the compiler the only producer
-of code, so a check at every read would only guard against a bug in the code that chose the
-opcode.
-See [ADR-0084](../../docs/adr/0084-the-signature-table-describes-what-the-vm-checks.md).
+The per-opcode operand contract is the projection of the same declarations into the VM,
+generated mechanically so no position the table declares can be left unchecked; an
+undeclared contract is a build failure rather than a silent pass.
+See [ADR-0094](../../docs/adr/0094-the-vm-checks-its-operands.md), which supersedes
+[ADR-0084](../../docs/adr/0084-the-signature-table-describes-what-the-vm-checks.md).
 
 ### Menai is pure — dead code elimination is always safe
 
@@ -354,6 +335,41 @@ while it remains it keeps its value's reference count above zero, which is the s
 sweep exists to prevent.  `remove_unreachable_blocks` drops the entries with the blocks, and
 `assert_cfg_invariants` fails the pass that returns a CFG where one is still dangling — the
 VCode builder silently emits no copy for a missing predecessor, so nothing else reports it.
+
+### Empty-block bypass is not reusable after loops are rotated
+
+`MenaiCFGSimplifyBlocks` collapses blocks that are pure indirections, and that is sound where
+it runs: no loop has been rotated yet.  It is not a general-purpose cleanup to call from a
+later pass.  `MenaiCFGLICM` retargets every back edge at the loop-entry block it created, and
+`MenaiCFGLoopRotation` recognises a back edge that is already rotated by the target it chose,
+so collapsing a block a back edge names either skips the loop's test on every iteration after
+the first or makes rotation rotate the loop again.  This is "a phi a terminator names is never
+rewritten away" ([ADR-0071](../../docs/adr/0071-phi-chain-collapse-must-bypass-its-block.md))
+applied to the block a terminator names, not only to the values it names.  Loop-invariant
+code motion must not leave its loop-entry block empty in the first place; removing the
+resulting block afterwards is not equivalent.
+
+`bypass_empty_blocks` is the exception that proves the rule: it declines any block a
+`MenaiCFGSelfLoopTerm` targets, so it is the one form of block bypass that is safe wherever it
+runs.  That guard is the precondition for `clean_up_after_branch_rewrite` being callable from
+a pass at any position; a bypass that does not make the same check is not interchangeable
+with it.
+
+### A raising read is hoisted only where its check would have run
+
+Purity makes *elimination* safe, not *motion*: a Menai expression can raise — the VM
+checks each typed operand against the contract its opcode declares, and raises on a
+mismatch — and a raise is observable (there are no handlers, so it terminates the program).
+Hoisting an expression to a point that executes on more paths can therefore make a program
+raise where it previously completed, or compute a value on a path whose reader never runs.
+
+For loop-invariant code motion a single dominance condition satisfies both: the
+instruction's block must dominate the *hoist target*, not merely every back-edge block,
+because the zero-trip path executes the preamble and no iteration at all.
+See [ADR-0085](../../docs/adr/0085-an-inlined-argument-is-evaluated-where-the-call-evaluated-it.md)
+and [ADR-0086](../../docs/adr/0086-a-loop-invariant-read-moves-with-the-guard-on-its-result.md),
+both narrowed by [ADR-0094](../../docs/adr/0094-the-vm-checks-its-operands.md): the check
+now lives inside the read it protects, so there is no separate guard to move with it.
 
 ### Empty-block bypass is not reusable after loops are rotated
 
@@ -416,17 +432,15 @@ See [ADR-0083](../../docs/adr/0083-a-type-check-executes-where-its-read-does.md)
 See [ADR-0085](../../docs/adr/0085-an-inlined-argument-is-evaluated-where-the-call-evaluated-it.md).
 See [ADR-0086](../../docs/adr/0086-a-loop-invariant-read-moves-with-the-guard-on-its-result.md).
 
-### Reordering a block must respect guards and closure patches
+### Reordering a block must respect closure patches
 
-Two constraints are not expressible as data edges: a guard must precede every other reader of
-the value it guards (the unchecked opcode would interpret the payload as the guarded type and
-corrupt memory), and every patch-closure instruction for a `$letrec` group must execute before
-any closure in that group is called (an unset capture slot fails as "cannot call non-function
-value").
+One constraint is not expressible as data edges: every patch-closure instruction for a
+`$letrec` group must execute before any closure in that group is called (an unset capture
+slot fails as "cannot call non-function value").
 
-`MenaiCFGSchedule` implements both and leaves a block containing patch-closure instructions
-unscheduled; its module docstring is the reference. The general rule for any future reordering
-pass: an instruction that defines no result is not automatically position-free.
+`MenaiCFGSchedule` implements it and leaves a block containing patch-closure instructions
+unscheduled; its module docstring is the reference. The general rule for any future
+reordering pass: an instruction that defines no result is not automatically position-free.
 
 ### `$letrec` reaching the IR builder is always a genuine mutually-recursive group
 

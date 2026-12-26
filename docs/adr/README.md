@@ -170,3 +170,4 @@ What costs, risks, or constraints does this decision impose?
 | [0091](0091-the-vm-is-the-embedding-boundary.md) | The VM is the embedding boundary, and bytecode is trusted by provenance | Accepted |
 | [0092](0092-the-compiled-artefact-format.md) | A compiled artefact is a canonical, versioned encoding | Accepted |
 | [0093](0093-the-transcendentals-are-the-languages-own.md) | The transcendentals are the language's own, to a stated bound | Accepted |
+| [0094](0094-the-vm-checks-its-operands.md) | The VM checks the operand types its contract declares | Accepted, supersedes ADR-0084 |

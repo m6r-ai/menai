@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from enum import Enum, IntEnum
 
 from menai.bytecode.menai_bytecode import Opcode
+from menai.bytecode.menai_type_codes import TYPE_NAMES
 from menai.menai_error import MenaiCancelledException, MenaiError, MenaiEvalError
 from menai.menai_value import MenaiString, MenaiValue
 
@@ -152,6 +153,8 @@ class _MenaiVMRuntimeError(Exception):
             register contents of each live frame at error time (deepest frame
             first), or empty list if none.  Used to diagnose register-level
             errors such as "cannot call non-function value".
+        expected_type: Type the failing operand check required, as the number
+            the VM reports for it, or 0 when the raise was not an operand check.
         arity_expected: Parameter count the callee declared, or -1 when the
             error is not an arity error.
         arity_actual: Number of arguments the caller supplied, or -1.
@@ -167,6 +170,7 @@ class _MenaiVMRuntimeError(Exception):
         user_value: MenaiValue | None = None,
         backtrace: list[tuple[str | None, int, str | None]] | None = None,
         frame_dump: list[tuple[str | None, int, list[MenaiValue]]] | None = None,
+        expected_type: int = 0,
         arity_expected: int = -1,
         arity_actual: int = -1,
         arity_callee: str = "",
@@ -178,6 +182,7 @@ class _MenaiVMRuntimeError(Exception):
         self.user_value = user_value
         self.backtrace = backtrace or []
         self.frame_dump = frame_dump or []
+        self.expected_type = expected_type
         self.arity_expected = arity_expected
         self.arity_actual = arity_actual
         self.arity_callee = arity_callee
@@ -278,52 +283,45 @@ _ERROR_TABLE: dict[VMErrorCode, _ErrorTableEntry] = {
 }
 
 
-# The type each guard opcode asserts, phrased to complete "type mismatch:
-# expects ...".  A guard is the one raise site that knows the type its operand
-# was required to have, so the message names it instead of leaving the caller
-# to work out which operand of which builtin was wrong.
-_GUARD_EXPECTATIONS: dict[Opcode, str] = {
-    Opcode.ASSERT_NONE: "#none",
-    Opcode.ASSERT_BOOLEAN: "a boolean",
-    Opcode.ASSERT_INTEGER: "an integer",
-    Opcode.ASSERT_FLOAT: "a float",
-    Opcode.ASSERT_STRING: "a string",
-    Opcode.ASSERT_SYMBOL: "a symbol",
-    Opcode.ASSERT_LIST: "a list",
-    Opcode.ASSERT_DICT: "a dict",
-    Opcode.ASSERT_SET: "a set",
-    Opcode.ASSERT_FUNCTION: "a function",
-    Opcode.ASSERT_BYTES: "a bytes value",
-    Opcode.ASSERT_STRUCT: "a struct",
-    Opcode.ASSERT_STRUCTTYPE: "a structtype",
-    Opcode.ASSERT_VECTOR: "a vector",
-    Opcode.ASSERT_ENUM: "an enum",
-    Opcode.ASSERT_ENUMTYPE: "an enumtype",
+# Each type a check can require, phrased to complete "type mismatch: expects
+# ...".  The VM numbers the types in the order TYPE_NAMES lists them, so the
+# identifier an operand check reports selects the phrase from that order.
+_TYPE_EXPECTATIONS: dict[str, str] = {
+    "none": "#none",
+    "boolean": "a boolean",
+    "integer": "an integer",
+    "float": "a float",
+    "string": "a string",
+    "symbol": "a symbol",
+    "list": "a list",
+    "dict": "a dict",
+    "set": "a set",
+    "function": "a function",
+    "bytes": "a bytes value",
+    "struct": "a struct",
+    "structtype": "a structtype",
+    "vector": "a vector",
+    "enum": "an enum",
+    "enumtype": "an enumtype",
 }
 
-
-def _type_mismatch_message(opcode: int) -> str:
+def _type_mismatch_message(expected_type: int) -> str:
     """
-    Format a type mismatch, naming the type the failing guard required.
+    Format a type mismatch, naming the type the failing check required.
 
     Args:
-        opcode: The opcode that raised.  It is a guard opcode whenever the
-            failure came from an inserted type guard.
+        expected_type: The type the failing operand check required, as the
+            number the VM reports for it, or 0 when the raise was not an
+            operand check.
 
     Returns:
-        The error message.  A mismatch from any other opcode keeps the bare
-        "type mismatch", because that opcode does not say what it expected.
+        The error message.  A mismatch that names no type keeps the bare
+        "type mismatch".
     """
-    try:
-        expectation = _GUARD_EXPECTATIONS.get(Opcode(opcode))
+    if 1 <= expected_type <= len(TYPE_NAMES):
+        return f"type mismatch: expects {_TYPE_EXPECTATIONS[TYPE_NAMES[expected_type - 1]]}"
 
-    except ValueError:
-        expectation = None
-
-    if expectation is None:
-        return "type mismatch"
-
-    return f"type mismatch: expects {expectation}"
+    return "type mismatch"
 
 
 def translate_vm_error(
@@ -334,6 +332,7 @@ def translate_vm_error(
     user_value: MenaiValue | None = None,
     backtrace: list[tuple[str | None, int, str | None]] | None = None,
     frame_dump: list[tuple[str | None, int, list[MenaiValue]]] | None = None,
+    expected_type: int = 0,
     arity_expected: int = -1,
     arity_actual: int = -1,
     arity_callee: str = "",
@@ -359,6 +358,9 @@ def translate_vm_error(
             C VM call stack at error time, or None if unavailable.
         frame_dump: List of (name, ip, [register values]) tuples from the C VM
             capturing each live frame's registers at error time, or None.
+        expected_type: Type the failing operand check required, as the number
+            the VM reports for it, or 0 when the raise was not an operand
+            check.
         arity_expected: Parameter count the callee declared, or -1 when the
             error is not an arity error.
         arity_actual: Number of arguments the caller supplied, or -1.
@@ -417,7 +419,7 @@ def translate_vm_error(
         message = f"undefined variable: {user_value.to_python()}"
 
     if code == VMErrorCode.TYPE_MISMATCH:
-        message = _type_mismatch_message(opcode)
+        message = _type_mismatch_message(expected_type)
 
     elif code == VMErrorCode.ARITY_MISMATCH:
         callee = f'"{arity_callee}" ' if arity_callee else ""

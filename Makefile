@@ -132,36 +132,6 @@ build-debug: $(GEN_OPCODE_HEADER)
 	@touch $(CONFIG_PREFIX)debug
 
 #
-# Build with the per-instruction operand-type checks enabled
-# (MENAI_DEBUG_TYPES).
-#
-.PHONY: build-types
-
-build-types: $(GEN_OPCODE_HEADER)
-	@rm -f $(SO_FILES)
-	@rm -rf build/temp.* build/lib.*
-	MENAI_DEBUG_TYPES=1 $(PYTHON) setup.py build_ext --inplace
-	@mkdir -p $(CONFIG_STAMP_DIR) && touch $(SO_FILES)
-	@rm -f $(filter-out $(CONFIG_PREFIX)types,$(ALL_CONFIG_STAMPS))
-	@touch $(CONFIG_PREFIX)types
-
-#
-# Build the checked configuration (MENAI_CHECKED): the operand-type checks of
-# a MENAI_DEBUG_TYPES build in a build that may ship.  A mismatch raises a
-# Menai error rather than aborting, and none of the debug oracles are in it.
-# See ADR-0091 D4.
-#
-.PHONY: build-checked
-
-build-checked: $(GEN_OPCODE_HEADER)
-	@rm -f $(SO_FILES)
-	@rm -rf build/temp.* build/lib.*
-	MENAI_CHECKED=1 $(PYTHON) setup.py build_ext --inplace
-	@mkdir -p $(CONFIG_STAMP_DIR) && touch $(SO_FILES)
-	@rm -f $(filter-out $(CONFIG_PREFIX)checked,$(ALL_CONFIG_STAMPS))
-	@touch $(CONFIG_PREFIX)checked
-
-#
 # Build with magic detection and closure-collector / teardown tracing
 # (MENAI_DEBUG_GC).  Used to diagnose lifetime bugs that surface only when a
 # MenaiVMState is reused across many execute() calls.
@@ -193,42 +163,6 @@ test:
 
 test-fast:
 	$(PYTHON) -m pytest tests/ --ignore=tests/src/menai/stdlib
-
-#
-# Run the full test suite against the operand-type checks.  ADR-0084 makes this
-# configuration mandatory in CI rather than a convenience: it is the oracle that
-# makes the compiler's type analysis trustworthy, and the release build omits
-# every one of those checks.  A failure here is a compiler bug or a wrong
-# declaration, not a failing test.
-#
-# `build` runs afterwards, so the tree is left in the configuration benchmarks
-# are allowed to run against, and the stamps are what make that restore a real
-# rebuild rather than a silent no-op.  If the suite fails the recipe stops
-# before it, which leaves the debug build in place for diagnosis; `make build`
-# then restores the release build.
-#
-# `build` is invoked as a sub-make so that it re-reads the Makefile, and so that
-# the stamps it finds are the ones `build-types` left.  The environment prefix
-# on the `setup.py` line is scoped to that line, so nothing leaks into it.
-#
-.PHONY: test-types
-
-test-types:
-	$(MAKE) build-types
-	$(PYTHON) -m pytest tests/ -x -q
-	$(MAKE) build
-
-#
-# Run the full test suite against the checked configuration.  A host that
-# accepts bytecode it did not compile ships this configuration, so the suite
-# must pass under it as well.
-#
-.PHONY: test-checked
-
-test-checked:
-	$(MAKE) build-checked
-	$(PYTHON) -m pytest tests/ -x -q
-	$(MAKE) build
 
 #
 # Remove the compiled .so files, generated opcode header, and cached

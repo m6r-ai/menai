@@ -79,20 +79,6 @@ operands are all loop-invariant.  The base cases are:
     by the self-loop: either its index is beyond the length of
     SelfLoopTerm.args, or every back-edge passes the param itself.
 
-Guards on loop-carried values
------------------------------
-A guard on a value that the self-loop reassigns is never treated as
-loop-invariant.  The back-edge type describes the value from the second
-iteration onwards; the first iteration's value is whatever the caller passed,
-which the back-edge says nothing about.  Hoisting or dropping such a guard on
-the strength of the back-edge type would rely on a fact that only holds after
-the first iteration.
-
-Such a guard is rewritten instead: a guard on the value's initial incoming
-value is placed in the preamble, which checks the first iteration once, and
-the original guard is dropped.  The back-edge preserves the type on every
-later iteration, so nothing is left unchecked.
-
 Block splitting
 ---------------
 When at least one instruction is hoisted, the hoisting target depends on
@@ -149,7 +135,6 @@ from menai.cfg.menai_cfg import (
     MenaiCFGConstInstr,
     MenaiCFGFreeVarInstr,
     MenaiCFGFunction,
-    MenaiCFGGuardInstr,
     MenaiCFGInstr,
     MenaiCFGJumpTerm,
     MenaiCFGMakeDictInstr,
@@ -298,9 +283,6 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         # Build a map from SSA value id to defining instruction for type lookup.
         def_map = self._build_def_map(func)
 
-        # Compute back-edge types for guard invariance checks.
-        back_edge_types = self._back_edge_types(self_loops, param_ids, def_map)
-
         # Compute the set of loop-invariant SSA value ids.
         invariant_ids = self._compute_invariant_values(
             func, unchanged_param_ids,
@@ -319,73 +301,21 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         # hoisted instructions go into the new preamble, which is that block).
         hoist_target_id = pre_header.id if pre_header is not None else entry.id
 
-        # Guards on loop-carried phis are rewritten rather than moved: see
-        # _rewrite_phi_guards.  The rewritten guards go in the same preamble.
-        rewritten_guards = self._rewrite_phi_guards(
-            func, self_loops, back_edge_types, def_map, loop_block_ids,
-        )
-
         # Dominators of the whole function, and the block that defines each SSA
-        # value.  A guard may be hoisted only to a point its operand's defining
-        # block dominates.
+        # value.  An instruction may be hoisted only to a point its operand's
+        # defining block dominates.
         dom = compute_dominators(func)
         def_block_ids = self._defining_block_ids(func)
 
-        # The guard each value has inside the loop, so a read can carry its
-        # check into the preamble immediately ahead of itself.  Order matters: a
-        # guard the preamble appends after its reader has moved too late, and the
-        # unchecked opcode would interpret the payload as the guarded type.
-        guard_by_value = self._guard_by_value(func, loop_block_ids)
-
-        # Two sets, computed together so they cannot disagree: the reads that may
-        # enter the preamble because the exit test reads their result, and the
-        # guards that travel with them.
-        admitted_reads, admitted_guards = self._admitted_by_the_exit_test(
+        # The reads that may enter the preamble because the exit test reads
+        # their result.
+        admitted_reads = self._admitted_by_the_exit_test(
             func, header, invariant_ids, dom, def_block_ids,
-            hoist_target_id, def_map, guard_by_value, rewritten_guards,
+            hoist_target_id, def_map,
         )
 
         # Collect hoistable instructions from blocks inside the loop.
         preamble_instrs: list[MenaiCFGInstr] = []
-
-        # Guards already in the preamble.  A rewritten guard that duplicates
-        # one of them is redundant: the preamble already checks that type on
-        # that value before the loop is entered.
-        #
-        # A function-level self-loop's hoist target is the entry block, whose
-        # guards are about to be split into the preamble and the loop entry.
-        # Those guards are not "already in the preamble" in the sense that
-        # matters here, so they are not seeded: seeding them would suppress
-        # the hoisted copy while the original is moved out, dropping the guard
-        # entirely.
-        seen_guards: set[tuple[int, str]] = (
-            self._guards_in_block(func, hoist_target_id)
-            if pre_header is not None
-            else set()
-        )
-
-        for guard in rewritten_guards:
-            key = (guard.value.id, guard.expected_type)
-            if key in seen_guards:
-                continue
-
-            seen_guards.add(key)
-            preamble_instrs.append(guard)
-
-        # The loop-carried values whose guard the preamble now covers.  The
-        # guard on such a value is dropped from its block: the preamble guard
-        # checks the value's first-iteration value, and the back-edge
-        # preserves the type on every later one.
-        #
-        # A guard that already sits in the hoist target is left alone.  That
-        # is the function-level self-loop case, where the param is defined in
-        # the entry block that becomes the preamble: the guard is already
-        # where it needs to be.
-        covered_value_ids = self._rewritten_value_ids(
-            func, self_loops, back_edge_types, def_map, loop_block_ids,
-        )
-
-        guards_by_value = self._guard_blocks_by_value(func)
 
         new_blocks: list[MenaiCFGBlock] = []
         for block in func.blocks:
@@ -395,43 +325,10 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
 
             remaining: list[MenaiCFGInstr] = []
             for instr in block.instrs:
-                if (
-                    isinstance(instr, MenaiCFGGuardInstr)
-                    and instr.value.id in covered_value_ids
-                    and block.id != hoist_target_id
-                ):
-                    continue
-
                 if self._is_hoistable(
                     instr, invariant_ids, block.id, hoist_target_id, dom,
-                    def_block_ids, guards_by_value, admitted_reads,
-                    admitted_guards, types,
+                    def_block_ids, admitted_reads, types,
                 ):
-                    if isinstance(instr, MenaiCFGGuardInstr):
-                        key = (instr.value.id, instr.expected_type)
-                        if key in seen_guards:
-                            continue
-
-                        seen_guards.add(key)
-
-                    # A read admitted through the exit test carries its operand
-                    # guards with it, emitted immediately ahead of itself.  The
-                    # guards belong here rather than in the block walk because the
-                    # walk visits the loop body before the entry block, so a guard
-                    # left to it would land after this reader.
-                    if getattr(instr, 'result', None) is not None:
-                        for operand_id in value_ids_in_instr(instr):
-                            carried = guard_by_value.get(operand_id)
-                            if carried is None or operand_id not in admitted_guards:
-                                continue
-
-                            key = (carried.value.id, carried.expected_type)
-                            if key in seen_guards:
-                                continue
-
-                            seen_guards.add(key)
-                            preamble_instrs.append(carried)
-
                     preamble_instrs.append(instr)
 
                 else:
@@ -461,7 +358,7 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
             # survive and the loop would be entered through a block that exists
             # only to jump (ADR-0071).  Nothing may be left behind to fill it
             # either: an instruction kept there would read a value the hoist has
-            # moved into the pre-header, and a guard kept there would follow a
+            # moved into the pre-header, and an instruction kept there would follow a
             # reader that now precedes it.  So the hoist is declined instead,
             # which forgoes an optimisation in this one shape and changes no
             # result.
@@ -491,8 +388,8 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         # nothing but its terminator, for the reason given in the pre-header
         # case above: the loop entry is named by a back edge, so it may not be
         # empty, and an instruction cannot be left behind to fill it.  Keeping
-        # one would put a guard after a reader hoisted into the preamble, and a
-        # guard must precede every reader of the value it guards.
+        # one would put an instruction after a reader hoisted into the preamble,
+        # where that reader no longer has it.
         if not loop_instrs:
             return func, False
 
@@ -597,9 +494,6 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
                     if not isinstance(instr, PURE_VALUE_INSTR_TYPES):
                         continue
 
-                    if isinstance(instr, MenaiCFGGuardInstr):
-                        continue
-
                     result = getattr(instr, 'result', None)
                     if result is None or result.id in invariant:
                         continue
@@ -612,19 +506,6 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
             if not changed:
                 break
 
-        # A guard on a reassigned loop-carried value is deliberately not added
-        # to the invariant set, even when the back-edge type matches.  The
-        # back-edge type describes the value from the second iteration
-        # onwards; the first iteration's value is whatever the caller passed,
-        # which the back-edge says nothing about.  Treating such a guard as
-        # invariant would let it be hoisted or dropped on the strength of a
-        # fact that only holds after the first iteration.
-        #
-        # `_rewrite_phi_guards` handles these guards instead: it replaces the
-        # guard with one on the value's initial incoming value, placed in the
-        # preamble, which checks the first iteration and is skipped by the
-        # back-edge.
-
         return invariant
 
     def _is_hoistable(
@@ -635,30 +516,14 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         hoist_target_id: int,
         dom: dict[int, set[int]],
         def_block_ids: dict[int, int],
-        guards_by_value: dict[int, list[int]],
         admitted_reads: set[int],
-        admitted_guards: dict[int, MenaiCFGGuardInstr],
         types: dict[int, TypeFact],
     ) -> bool:
         """
         Return True if an instruction should be hoisted into the preamble.
 
         A hoistable instruction type whose result is loop-invariant is
-        hoisted.  Guards are hoisted when their operand is invariant.
-
-        A guard is additionally hoisted only when its operand is already
-        available at the hoist target, which requires the operand's defining
-        block to dominate the target.  The defining block then executes on
-        every path into the target, so the value has been assigned before the
-        guard runs.
-
-        A loop-carried phi is defined in the loop header, and the header does
-        not dominate the pre-header the guard would be hoisted into.  A guard
-        on such a phi is therefore never hoisted, even though the phi's type
-        is preserved across the back-edge: hoisting it would read the phi's
-        register before the first iteration has assigned it.  The guard stays
-        in the loop body, where the phi has already been assigned by the time
-        it runs.
+        hoisted.
 
         An instruction that can raise is hoisted only out of a block that
         dominates the hoist target, so that it executes on every path that
@@ -666,9 +531,10 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         true and neither is a coincidence: the instruction already runs whenever
         the preamble runs, so hoisting cannot make it fire where it did not; and
         the block it came from still executes whenever the preamble does, so the
-        instruction's result is read where it is now computed.  Splitting a read
-        from the guard that protects it is the failure this prevents: the
-        unchecked opcode would reinterpret the payload rather than raise.
+        instruction's result is read where it is now computed.  A typed operand
+        whose type is not established at the target is the case that matters: the
+        opcode checks it, so hoisting the read raises where the other path
+        previously completed.
 
         Dominance of the *back edges* is not the condition.  It says every
         iteration reaches the block, which leaves the zero-trip path — the one
@@ -679,23 +545,12 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
             return False
 
         if (
-            self._instruction_may_raise(instr, guards_by_value, dom, hoist_target_id, types)
+            self._instruction_may_raise(instr, types)
             and not self._executes_where_read(
                 instr, block_id, hoist_target_id, dom, admitted_reads,
-                admitted_guards,
             )
         ):
             return False
-
-        if isinstance(instr, MenaiCFGGuardInstr):
-            if instr.value.id not in invariant_ids:
-                return False
-
-            def_block_id = def_block_ids.get(instr.value.id)
-            if def_block_id is None:
-                return False
-
-            return def_block_id in dom[hoist_target_id]
 
         result = getattr(instr, 'result', None)
         if result is None:
@@ -725,7 +580,6 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         hoist_target_id: int,
         dom: dict[int, set[int]],
         admitted_reads: set[int],
-        admitted_guards: dict[int, MenaiCFGGuardInstr],
     ) -> bool:
         """
         Return True if hoisting `instr` cannot make it run on a path that does
@@ -738,14 +592,11 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         The second case is a read whose result feeds the loop header's exit test.
         That test runs on the zero-trip path as well as on every iteration, so the
         result is read wherever the preamble runs.  The read may only go if the
-        guard on each of its operands goes with it, which `admitted_reads` and
-        `admitted_guards` have already settled together.
+        operand on which it depends is admitted too, which `admitted_reads`
+        has already settled.
         """
         if block_id in dom[hoist_target_id]:
             return True
-
-        if isinstance(instr, MenaiCFGGuardInstr):
-            return admitted_guards.get(instr.value.id) is instr
 
         result = getattr(instr, 'result', None)
         return result is not None and result.id in admitted_reads
@@ -759,33 +610,23 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         def_block_ids: dict[int, int],
         hoist_target_id: int,
         def_map: dict[int, MenaiCFGInstr],
-        guard_by_value: dict[int, MenaiCFGGuardInstr],
-        rewritten_guards: list[MenaiCFGGuardInstr],
-    ) -> tuple[set[int], dict[int, MenaiCFGGuardInstr]]:
+    ) -> set[int]:
         """
-        Return the reads the exit test admits and the guards that travel with them.
+        Return the reads the exit test admits into the preamble.
 
         A value is read on every path through the preamble when the loop header's
         exit test reads it: the test runs before the first iteration and after
-        every one, so it covers the zero-trip path too.  A read of such a value may
-        therefore be hoisted — but only as a pair, because a read whose operand is
-        guarded in the loop may move only if that guard moves with it (ADR-0083).
+        every one, so it covers the zero-trip path too.  A read of such a value
+        may therefore be hoisted.
 
-        The two sets are a joint fixed point, for the reason the interprocedural
-        analysis iterates its parameter flag with the value flag: admitting a read
-        is what justifies moving a guard, and moving that guard is what makes the
-        value readable by the next read outwards.  Settling one and then the other
-        leaves a two-hop chain half-admitted.
-
-        A guard is emitted together with the read that needs it, so it needs no
-        sequencing across blocks.  What it does need is for the value it checks to
-        exist where it runs: that value's definition must dominate the hoist
-        target, which is why a guard on a value defined inside the loop is never
-        admitted here.
+        A read is admitted only when every operand it uses is loop-invariant and
+        already exists at the hoist target: the operand's defining block must
+        dominate the target, so the read runs only where its operands exist.  That
+        is what stops a read whose operand is defined inside the loop from being
+        admitted.
         """
-        reads = self._values_read_by_the_exit_test(func, header, rewritten_guards)
+        reads = self._values_read_by_the_exit_test(func, header)
         admitted_reads: set[int] = set()
-        admitted_guards: dict[int, MenaiCFGGuardInstr] = {}
 
         while True:
             added = False
@@ -799,94 +640,50 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
                 if value_id not in invariant_ids:
                     continue
 
-                guards = [
-                    (operand_id, guard_by_value.get(operand_id))
-                    for operand_id in value_ids_in_instr(instr)
-                ]
                 if not all(
-                    guard is None
-                    or operand_id in admitted_guards
-                    or self._guard_exists_at_target(
-                        operand_id, hoist_target_id, dom, invariant_ids,
-                        def_block_ids,
+                    operand_id in admitted_reads
+                    or (
+                        operand_id in invariant_ids
+                        and self._defined_before_target(
+                            operand_id, hoist_target_id, dom, def_block_ids,
+                        )
                     )
-                    for operand_id, guard in guards
+                    for operand_id in value_ids_in_instr(instr)
                 ):
                     continue
 
                 admitted_reads.add(value_id)
                 added = True
-                for operand_id, guard in guards:
-                    if (
-                        guard is not None
-                        and operand_id not in admitted_guards
-                        and self._guard_exists_at_target(
-                            operand_id, hoist_target_id, dom, invariant_ids,
-                            def_block_ids,
-                        )
-                    ):
-                        admitted_guards[operand_id] = guard
 
             if not added:
-                return admitted_reads, admitted_guards
+                return admitted_reads
 
-    def _guard_exists_at_target(
+    def _defined_before_target(
         self,
         value_id: int,
         hoist_target_id: int,
         dom: dict[int, set[int]],
-        invariant_ids: set[int],
         def_block_ids: dict[int, int],
     ) -> bool:
         """
-        Return True if a guard on `value_id` may run at the hoist target.
+        Return True if `value_id`'s definition dominates the hoist target.
 
-        The value must be invariant, so the check says the same thing on every
-        iteration, and its definition must dominate the target, so the check runs
-        only where the value exists.
+        An instruction that uses it may be hoisted only to a point where the
+        value exists, which is what its defining block dominating the target
+        states.
         """
-        if value_id not in invariant_ids:
-            return False
-
         def_block_id = def_block_ids.get(value_id)
         return def_block_id is not None and def_block_id in dom[hoist_target_id]
-
-    def _guard_by_value(
-        self, func: MenaiCFGFunction, loop_block_ids: set[int],
-    ) -> dict[int, MenaiCFGGuardInstr]:
-        """
-        Return the guard each value has inside the loop, keyed by value id.
-
-        A value has at most one guard per block, so a value guarded in one loop
-        block has exactly one guard to carry.  A value guarded in two blocks has
-        two; the first is used, and carrying one is enough because a guard proves
-        the type for every reader after it.
-        """
-        result: dict[int, MenaiCFGGuardInstr] = {}
-        for block in func.blocks:
-            if block.id not in loop_block_ids:
-                continue
-
-            for instr in block.instrs:
-                if isinstance(instr, MenaiCFGGuardInstr):
-                    result.setdefault(instr.value.id, instr)
-
-        return result
 
     def _values_read_by_the_exit_test(
         self,
         func: MenaiCFGFunction,
         header: MenaiCFGBlock,
-        rewritten_guards: list[MenaiCFGGuardInstr],
     ) -> set[int]:
         """
         Return the ids of the values the loop header's exit test reads.
 
-        The base set is what the header's terminator names, plus the value each
-        rewritten guard reads: `_rewrite_phi_guards` turns a guard on a
-        loop-carried value into a guard on that value's first-iteration value, and
-        that guard runs in the preamble, so the value it checks is one the
-        preamble path reads.
+        The base set is what the header's terminator names.
 
         A value defined by a hoistable instruction contributes its own operands,
         because the preamble recomputes it from them: if the exit test reads
@@ -897,7 +694,6 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         def_map = self._build_def_map(func)
         result: set[int] = set()
         pending = list(self._terminator_value_ids(header.terminator))
-        pending.extend(guard.value.id for guard in rewritten_guards)
 
         while pending:
             value_id = pending.pop()
@@ -933,25 +729,22 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
     def _instruction_may_raise(
         self,
         instr: MenaiCFGInstr,
-        guards_by_value: dict[int, list[int]],
-        dom: dict[int, set[int]],
-        hoist_target_id: int,
         types: dict[int, TypeFact],
     ) -> bool:
         """
         Return True if an instruction can raise a runtime error.
 
-        A guard raises on a type mismatch.  A call or apply can raise
-        unconditionally: it can reach `error`, or recurse into a function that
-        raises.  A builtin raises when the registry classifies it as raising.
-        A builtin that reads an operand of a specific type also raises when that
-        type is not established at the hoist target: the operational opcodes do
-        not check their operands, so a wrong-typed value is reinterpreted rather
-        than reported.  The type is established there when the operand's
-        analysis fact is already that type, or when a guard for it sits in a
-        block that dominates the target.  A guard in a block that does not
-        dominate the target does not establish it, since hoisting would leave
-        the guard behind.
+        A call or apply can raise unconditionally: it can reach `error`, or
+        recurse into a function that raises.  A builtin raises when the registry
+        classifies it as raising, and when it reads an operand of a specific
+        type that is not established at the hoist target: the opcode checks that
+        type and raises on a mismatch, so a read hoisted to a point where the
+        type is no longer proved raises on a path that previously completed.
+
+        The type is established at the target when the operand's analysis fact
+        is already that type.  The analysis fact, not the fact at the read,
+        decides it, because a refinement a branch proves at the read does not
+        hold at a hoist target outside the branch.
 
         A branch refinement can prove an operand's type where the read sits —
         `none?` on a `none | bytes` value proves bytes on its false edge — but
@@ -959,14 +752,12 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         This is why the analysis fact, not the fact at the read, decides the
         typed-operand case: the read may move only if the type is established
         where it is going.  Without this, a `bytes-length` proven bytes by a
-        branch test is hoisted out of the branch and reinterprets `#none`.
+        branch test is hoisted out of the branch and raises on the `#none` the
+        other path carries.
 
         The remaining hoistable instructions (constants, and the container and
         closure constructors) are total.
         """
-        if isinstance(instr, MenaiCFGGuardInstr):
-            return True
-
         if isinstance(instr, (MenaiCFGCallInstr, MenaiCFGApplyInstr)):
             return True
 
@@ -978,13 +769,6 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
                         continue
 
                     operand_id = instr.args[position].id
-                    guarded_at_target = any(
-                        guard_block_id in dom[hoist_target_id]
-                        for guard_block_id in guards_by_value.get(operand_id, ())
-                    )
-                    if guarded_at_target:
-                        continue
-
                     if types.get(operand_id, BOTTOM).kind == expected:
                         continue
 
@@ -993,30 +777,7 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
             if MenaiBuiltinRegistry.builtin_may_raise(instr.op):
                 return True
 
-            for operand_id in value_ids_in_instr(instr):
-                for guard_block_id in guards_by_value.get(operand_id, ()):
-                    if guard_block_id not in dom[hoist_target_id]:
-                        return True
-
         return False
-
-    @staticmethod
-    def _guard_blocks_by_value(func: MenaiCFGFunction) -> dict[int, list[int]]:
-        """
-        Map each guarded value id to the blocks that hold a guard on it.
-
-        A guard establishes the operand's type for the readers that follow it,
-        and operational opcodes do not check their operand types, so a reader may
-        only be moved to a point that the guard still dominates.  The map lets
-        the hoist decision ask that question per operand.
-        """
-        result: dict[int, list[int]] = {}
-        for block in func.blocks:
-            for instr in block.instrs:
-                if isinstance(instr, MenaiCFGGuardInstr):
-                    result.setdefault(instr.value.id, []).append(block.id)
-
-        return result
 
     def _build_def_map(
         self, func: MenaiCFGFunction,
@@ -1031,183 +792,14 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
 
         return result
 
-    @staticmethod
-    def _guards_in_block(
-        func: MenaiCFGFunction, block_id: int,
-    ) -> set[tuple[int, str]]:
-        """Return the (value id, expected type) pairs of a block's guards."""
-        result: set[tuple[int, str]] = set()
-        for block in func.blocks:
-            if block.id != block_id:
-                continue
-
-            for instr in block.instrs:
-                if isinstance(instr, MenaiCFGGuardInstr):
-                    result.add((instr.value.id, instr.expected_type))
-
-        return result
-
-    def _rewritable_phi_initial(
-        self,
-        value_id: int,
-        expected_type: str,
-        back_edge_types: dict[int, str | None],
-        def_map: dict[int, MenaiCFGInstr],
-        back_edge_block_ids: set[int],
-    ) -> MenaiCFGValue | None:
-        """
-        Return the value a guard on a loop-carried value should be rewritten
-        to check, or None when the guard cannot be rewritten.
-
-        A loop-carried value's first-iteration value is its initial incoming
-        value; every later iteration receives the back-edge value.  A guard is
-        rewritable when the back-edge value already has the guarded type, so
-        only the first iteration needs checking, and when the initial value is
-        available in the preamble.
-
-        Two shapes are handled:
-
-          - A phi in the loop header.  Its initial value is the incoming value
-            from a non-back-edge predecessor, and there must be exactly one so
-            the preamble dominates it.
-          - A function param reassigned by a function-level self-loop.  The
-            param is defined in the entry block, which becomes the preamble,
-            so the guard can simply stay on the param.
-
-        A phi whose back-edge incoming value is the phi itself never changes,
-        so its initial value is its value on every iteration.
-        """
-        phi = def_map.get(value_id)
-        if isinstance(phi, MenaiCFGParamInstr):
-            if back_edge_types.get(value_id) != expected_type:
-                return None
-
-            # A param's initial value is the param itself, so rewriting the
-            # guard would produce the same guard on the same value.  That is a
-            # no-op, not a rewrite: report it as unrewritable so the guard is
-            # left where it is.
-            return None
-
-        if not isinstance(phi, MenaiCFGPhiInstr):
-            return None
-
-        initial = [
-            value for value, pred_id in phi.incoming
-            if pred_id not in back_edge_block_ids
-        ]
-        if len(initial) != 1:
-            return None
-
-        back_edge_incoming = [
-            value for value, pred_id in phi.incoming
-            if pred_id in back_edge_block_ids
-        ]
-
-        # A phi that passes itself across the back-edge never changes, so its
-        # initial value is its value on every iteration.
-        if back_edge_incoming and all(
-            value.id == value_id for value in back_edge_incoming
-        ):
-            return initial[0]
-
-        if back_edge_types.get(value_id) != expected_type:
-            return None
-
-        return initial[0]
-
-    def _rewritten_value_ids(
-        self,
-        func: MenaiCFGFunction,
-        self_loops: list[MenaiCFGSelfLoopTerm],
-        back_edge_types: dict[int, str | None],
-        def_map: dict[int, MenaiCFGInstr],
-        loop_block_ids: set[int],
-    ) -> set[int]:
-        """Return the ids of loop-carried values whose guard the preamble covers."""
-        back_edge_block_ids = self._self_loop_block_ids(func, self_loops)
-        result: set[int] = set()
-        for block in func.blocks:
-            if block.id not in loop_block_ids:
-                continue
-
-            for instr in block.instrs:
-                if not isinstance(instr, MenaiCFGGuardInstr):
-                    continue
-
-                if self._rewritable_phi_initial(
-                    instr.value.id, instr.expected_type,
-                    back_edge_types, def_map, back_edge_block_ids,
-                ) is not None:
-                    result.add(instr.value.id)
-
-        return result
-
-    def _rewrite_phi_guards(
-        self,
-        func: MenaiCFGFunction,
-        self_loops: list[MenaiCFGSelfLoopTerm],
-        back_edge_types: dict[int, str | None],
-        def_map: dict[int, MenaiCFGInstr],
-        loop_block_ids: set[int],
-    ) -> list[MenaiCFGGuardInstr]:
-        """
-        Return guards to place in the preamble in place of guards on
-        loop-carried phis.
-
-        A guard on a loop-carried phi cannot be hoisted: the phi is assigned
-        in the loop header, so any block the guard could move to precedes the
-        assignment and would read the phi's register before it is written.
-
-        The guard is redundant instead, and can be eliminated.  A phi's value
-        is the initial incoming value on the first iteration and the back-edge
-        value on every later one.  When the back-edge value's type matches the
-        guard's expected type, every iteration after the first satisfies the
-        guard by construction, so only the first iteration needs checking.
-        Guarding the phi's initial incoming value in the preamble checks
-        exactly that, once, and the guard on the phi itself is dropped.
-
-        Returns the guards to append to the preamble, in no particular order.
-        The caller removes the original guards from their blocks.
-        """
-        back_edge_block_ids = self._self_loop_block_ids(func, self_loops)
-        result: list[MenaiCFGGuardInstr] = []
-        seen: set[tuple[int, str]] = set()
-
-        for block in func.blocks:
-            if block.id not in loop_block_ids:
-                continue
-
-            for instr in block.instrs:
-                if not isinstance(instr, MenaiCFGGuardInstr):
-                    continue
-
-                initial = self._rewritable_phi_initial(
-                    instr.value.id, instr.expected_type,
-                    back_edge_types, def_map, back_edge_block_ids,
-                )
-                if initial is None:
-                    continue
-
-                key = (initial.id, instr.expected_type)
-                if key in seen:
-                    continue
-
-                seen.add(key)
-                result.append(MenaiCFGGuardInstr(
-                    value=initial,
-                    expected_type=instr.expected_type,
-                ))
-
-        return result
-
     def _defining_block_ids(
         self, func: MenaiCFGFunction,
     ) -> dict[int, int]:
         """
         Map SSA value id -> the id of the block that defines it.
 
-        Used to check that a value is available at a hoist point: a guard may
-        be hoisted only to a block dominated by its operand's defining block.
+        Used to check that a value is available at a hoist point: an instruction
+        may be hoisted only to a block dominated by its operand's defining block.
         """
         result: dict[int, int] = {}
         for block in func.blocks:
@@ -1215,54 +807,6 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
                 r = getattr(instr, 'result', None)
                 if r is not None:
                     result[r.id] = block.id
-
-        return result
-
-    def _back_edge_types(
-        self,
-        self_loops: list[MenaiCFGSelfLoopTerm],
-        param_ids: dict[int, int],
-        def_map: dict[int, MenaiCFGInstr],
-    ) -> dict[int, str | None]:
-        """
-        Map loop-carried SSA value id -> type at the self-loop back-edge.
-
-        For each loop-carried value, the back-edge type is the type of the
-        corresponding SelfLoopTerm arg (the new value assigned to it on the
-        back-edge).  When a loop has several back-edges, the value's type is
-        the join of the args from all of them: the common type when every
-        back-edge agrees, otherwise unknown (None).  The arg's type is
-        determined by examining the instruction that defines its SSA value.
-
-        Which values a back-edge carries depends on how the loop was lowered.
-        A function-level self-loop (a tail-recursive function) reassigns the
-        function's params, so the carried values are the params.  A
-        MenaiIRLoop (`param_vals` is not None) reassigns the loop's phi
-        values instead, so the carried values are those phis and the function's
-        params are never touched.  Keying the result by the carried value in
-        both cases is what lets the guard-invariance check in
-        `_compute_invariant_values` find the back-edge type of a loop-carried
-        phi: keying by param would leave every phi unlisted, and the guard on
-        it would be treated as loop-variant and re-executed on every iteration.
-        """
-        result: dict[int, str | None] = {}
-        for index, carried_id in self._carried_values(self_loops, param_ids).items():
-            types: list[str | None] = []
-            arity_ok = True
-            for self_loop in self_loops:
-                if index >= len(self_loop.args):
-                    arity_ok = False
-                    break
-
-                types.append(self._type_of_value(self_loop.args[index], def_map))
-
-            if not arity_ok or not types:
-                result[carried_id] = None
-                continue
-
-            first = types[0]
-            agrees = first is not None and all(t == first for t in types[1:])
-            result[carried_id] = first if agrees else None
 
         return result
 
@@ -1303,9 +847,6 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
 
         if isinstance(instr, MenaiCFGConstInstr):
             return _value_type(instr.value)
-
-        if isinstance(instr, MenaiCFGGuardInstr):
-            return instr.expected_type
 
         if isinstance(instr, MenaiCFGBuiltinInstr):
             sig = BUILTIN_TYPE_SIGNATURES.get(instr.op)

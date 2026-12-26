@@ -60,15 +60,11 @@ back-edge rather than two.
 Rotation also makes the body's loop-invariant head peelable.  Its test runs on
 the first iteration only, so a block inserted between the header and the body
 runs exactly when the loop body first runs — the one position from which a
-loop-invariant guard or computation can be executed once per loop entry without
-also executing on the zero-trip path that ADR-0083 protects.  That block is
-created here whenever the body computes something invariant across iterations.
-The back edge then enters the body past it, so later iterations neither
-re-check a value that has not changed nor recompute a value they already hold.
-A read out of a loop-invariant container moves with the guard on its result:
-that is the case ADR-0083 leaves open, because the check cannot be deleted
-(nothing proves the element's type) and cannot be hoisted on its own (its
-operand only exists once the read has run).
+loop-invariant computation can be executed once per loop entry without also
+executing on the zero-trip path that ADR-0083 protects.  That block is created
+here whenever the body computes something invariant across iterations.  The
+back edge then enters the body past it, so later iterations do not recompute a
+value they already hold.
 See `_peel_first_iteration`.
 
 A decided back-edge usually needs no continue block at all: it jumps at the
@@ -87,20 +83,12 @@ rotation.
 
 The rotated test is a copy of the header block's test instructions
 (everything except the param, free-var and phi definitions), not just the
-branch condition.  The header block also holds the guards and intermediate
-computations the test depends on, and those must be re-executed on every
-iteration just as the condition must.  Copying the test and remapping its
+branch condition.  The header block also holds the intermediate computations
+the test depends on, and those must be re-executed on every iteration just as
+the condition must.  Copying the test and remapping its
 result SSA values to fresh ids keeps the copy self-contained while its
 operands continue to reference the parameter and free-var values, which the
 back-edge moves update in place.
-
-A guard is the one instruction the copy drops.  When its operand is not
-rebound by the back-edge, the value the copy would check is the one the header
-already checked, so the repeated check can never fire; deleting a check that
-cannot fire changes neither a result nor an error, and it keeps the loop from
-paying a compare per iteration for a proof it already holds (ADR-0083).  A
-guard on a rebound value stays, because a loop-carried value is a different
-value on the next iteration.
 
 Applicability
 -------------
@@ -140,7 +128,6 @@ from menai.cfg.menai_cfg import (
     MenaiCFGConstInstr,
     MenaiCFGFreeVarInstr,
     MenaiCFGFunction,
-    MenaiCFGGuardInstr,
     MenaiCFGInstr,
     MenaiCFGJumpTerm,
     MenaiCFGMakeClosureInstr,
@@ -347,7 +334,7 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
                 retarget[enter_id] = next_block_id - 1
                 continue
 
-            copy_instrs = self._rotated_test_instrs(func, header, test_instrs, self_loop)
+            copy_instrs = list(test_instrs)
 
             remap: dict[int, MenaiCFGValue] = {}
             for instr in copy_instrs:
@@ -585,43 +572,6 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
             for operand_id in value_ids_in_instr(instr)
         )
 
-    def _rotated_test_instrs(
-        self,
-        func: MenaiCFGFunction,
-        header: MenaiCFGBlock,
-        test_instrs: list[MenaiCFGInstr],
-        self_loop: MenaiCFGSelfLoopTerm,
-    ) -> list[MenaiCFGInstr]:
-        """
-        Return the header test instructions the rotated test should re-execute.
-
-        A guard the header already performs is dropped when its operand is not
-        rebound by this back-edge.  The operand then holds, at the rotated test,
-        the value it held when the header guard ran, so the repeated check can
-        never fire.  A check that cannot fire may be deleted, and this is the one
-        form of guard elimination that is free: it changes neither a result nor an
-        error (ADR-0083).  Keeping it would have the loop pay a compare per
-        iteration for a proof it already holds.
-
-        A guard on a rebound value stays: a loop-carried value is a different
-        value on the next iteration, so the header's check says nothing about it.
-        """
-        rebound = self._rebound_value_ids(func, self_loop)
-        checked = {
-            (instr.value.id, instr.expected_type)
-            for instr in header.instrs
-            if isinstance(instr, MenaiCFGGuardInstr)
-        }
-
-        return [
-            instr for instr in test_instrs
-            if not (
-                isinstance(instr, MenaiCFGGuardInstr)
-                and instr.value.id not in rebound
-                and (instr.value.id, instr.expected_type) in checked
-            )
-        ]
-
     def _rebound_value_ids(
         self, func: MenaiCFGFunction, self_loop: MenaiCFGSelfLoopTerm,
     ) -> set[int]:
@@ -668,40 +618,25 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         a continue block that re-runs the test and branches straight into the
         body.  So a block placed between the header and the body runs exactly on
         the paths that reach the body's reads — not on the zero-trip path, which
-        is what forbids hoisting these guards into the preamble.
+        is what forbids hoisting those reads into the preamble.
 
-        Two kinds of instruction move.  A guard whose operand already exists at
-        loop entry moves: one on a value defined outside the loop, or on a
-        parameter or phi no back edge rebinds.  Such a value is the same on every
-        iteration, so a check that passed on the first iteration can never fire
-        on a later one, and re-running it is pure cost.  A guard on a value the
-        loop reassigns stays: its first-iteration value says nothing about the
-        rest.
-
-        A read moves when all of its operands qualify the same way, and its guard
-        moves with it.  The pairing is what ADR-0083 requires and what a
-        guard-only peel cannot reach: the guard at issue checks the result of the
-        read, so its operand does not exist at loop entry and it cannot move on
-        its own, while leaving it behind once the read has moved would leave the
-        later reader unchecked \u2014 the operand would be reinterpreted as the
-        guarded type instead of raising.  Adding each moved read's result to
-        `available` as the walk proceeds is what keeps the two together: the guard
-        that follows the read in the body finds its operand available, and lands
-        in the same block, after it.
+        A read moves when all of its operands already exist at loop entry: a
+        value defined outside the loop, or a parameter or phi no back edge
+        rebinds.  Such a value is the same on every iteration, so the read
+        computes the same result each time and re-running it is pure cost.
+        Adding each moved read's result to `available` as the walk proceeds is
+        what lets a read that depends on an earlier one move with it.
 
         A read that a phi in the body carries is not moved.  Phi elimination
         writes a phi's incoming values as copies at the end of the predecessor,
         ahead of that block's own instructions, so a read moved out of the block
         would be written after the copy and the first iteration would carry
-        whatever the slot held before \u2014 a wrong program rather than a slow one.
+        whatever the slot held before — a wrong program rather than a slow one.
 
         The instructions that move keep their relative order, and a read may not
         pass an instruction that stays behind and can raise: whether a program
         raises, and which error it raises, is part of its meaning (ADR-0082), so
-        the peel must not reorder two raising instructions.  A guard is exempt
-        from that test, because guard insertion places it immediately before the
-        read it protects and there is therefore no raising instruction between it
-        and the head of the block for it to cross.
+        the peel must not reorder two raising instructions.
         """
         by_id = blocks_by_id(func)
         loop_ids = self._body_region(by_id, body, header) | {header.id}
@@ -719,11 +654,6 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         remaining: list[MenaiCFGInstr] = []
         blocked = False
         for instr in body.instrs:
-            if isinstance(instr, MenaiCFGGuardInstr):
-                if instr.value.id in available:
-                    peeled.append(instr)
-                    continue
-
             result = getattr(instr, 'result', None)
             if (
                 not blocked
@@ -865,7 +795,7 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         value's first-iteration value is whatever the caller passed, and the back
         edge supplies a different one afterwards.
 
-        A guard or read moved out of the body may only use one of these values,
+        A read moved out of the body may only use one of these values,
         since the peeled block runs before the body has computed anything.
         Nothing the body defines qualifies, including a phi the body holds: its
         incoming copies are emitted at the end of the body's predecessors, so on
@@ -875,9 +805,6 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
         for block in func.blocks:
             outside = block.id not in loop_ids
             for instr in block.instrs:
-                if isinstance(instr, MenaiCFGGuardInstr):
-                    continue
-
                 result = getattr(instr, 'result', None)
                 if result is None:
                     continue
@@ -1167,9 +1094,6 @@ class MenaiCFGLoopRotation(MenaiCFGPerFunctionPass):
                 index=instr.index,
                 value=rv(instr.value),
             )
-
-        if isinstance(instr, MenaiCFGGuardInstr):
-            return MenaiCFGGuardInstr(value=rv(instr.value), expected_type=instr.expected_type)
 
         if isinstance(instr, MenaiCFGPhiInstr):
             return MenaiCFGPhiInstr(

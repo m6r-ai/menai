@@ -1055,6 +1055,13 @@ typedef struct {
     int call_depth;         /* call stack depth at time of error */
     MenaiValue *user_value;    /* retained MenaiValue *; the record owns it */
 
+    /*
+     * Operand type a MENAI_ERR_TYPE_MISMATCH raise required, as a MENAI_OPT_*
+     * identifier, or MENAI_OPT_UNRESTRICTED when the raise was not an operand
+     * check (a guard opcode reports its own expectation from its identity).
+     */
+    int expected_type;
+
     /* Arity diagnostics (MENAI_ERR_ARITY_MISMATCH / STRUCT_ARITY_MISMATCH). */
     int arity_expected;     /* callee's declared parameter count, or -1 */
     int arity_actual;       /* arguments supplied by the caller, or -1 */
@@ -1121,7 +1128,7 @@ int menai_validate(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *
  * because the eight bytes below it are not a pool header.
  */
 #define IS_MENAI_NONE(o) (menai_tag(o) == MENAI_TAG_NONE)
-#define IS_MENAI_BOOLEAN(o) (menai_tag(o) == MENAI_TAG_TRUE || menai_tag(o) == MENAI_TAG_FALSE)
+#define IS_MENAI_BOOLEAN(o) (((menai_tag(o)) ^ MENAI_TAG_FALSE) < 2u)
 #define IS_MENAI_INTEGER(o) (menai_tag(o) == MENAI_TAG_INLINE_INTEGER || (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_INTEGER))
 #define IS_MENAI_FLOAT(o) (menai_tag(o) == MENAI_TAG_INLINE_FLOAT || (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_FLOAT))
 #define IS_MENAI_STRING(o) (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_STRING)
