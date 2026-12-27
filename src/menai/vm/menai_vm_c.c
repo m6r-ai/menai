@@ -558,6 +558,15 @@ operand(MenaiValue **constants_items, MenaiValue **frame_regs, int field, int is
  * The loop keeps only src0; most bodies that need the others decode them from
  * the instruction word themselves, so the two remaining positions are decoded
  * here rather than read from a variable that may not exist.
+ *
+ * Where the check sits is the body's decision, and it is the first thing that
+ * reads an operand that has to be safe.  A body whose fast path is a tag test
+ * — "both operands are inline integers?" — expands the check after that fast
+ * path and before the slow one that dereferences: the tag test is itself the
+ * proof the fast path needs, so the check would otherwise test the same tags a
+ * second time.  A body that reads an operand before its fast path, because the
+ * read is more than a tag test (division's zero test, a shift's count), keeps
+ * the check in front of that read.  See ADR-0094.
  */
 #define MENAI_CHECK_OPERANDS(op) \
     MENAI_CHECK_##op(constants_items, frame_regs, src0, \
@@ -2025,25 +2034,36 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_EQ_P: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_EQ_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
+
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
+                bool_store(vs, frame_regs, dest, (uintptr_t)a == (uintptr_t)b);
+                break;
+            }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_EQ_P);
             bool_store(vs, frame_regs, dest, menai_integer_equal(a, b));
             break;
         }
 
         case OP_INTEGER_NEQ_P: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_NEQ_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
+
+            if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
+                bool_store(vs, frame_regs, dest, (uintptr_t)a != (uintptr_t)b);
+                break;
+            }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_NEQ_P);
             bool_store(vs, frame_regs, dest, !menai_integer_equal(a, b));
             break;
         }
 
         case OP_INTEGER_LT_P: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_LT_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2052,6 +2072,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 bool_store(vs, frame_regs, dest, menai_inline_integer_value(a) < menai_inline_integer_value(b));
                 break;
             }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_LT_P);
 
             const MenaiBigInt *ma = menai_integer_is_big(a) ? &menai_integer_boxed(a)->big : NULL;
             const MenaiBigInt *mb = menai_integer_is_big(b) ? &menai_integer_boxed(b)->big : NULL;
@@ -2081,7 +2103,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_GT_P: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_GT_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2090,6 +2111,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 bool_store(vs, frame_regs, dest, menai_inline_integer_value(a) > menai_inline_integer_value(b));
                 break;
             }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_GT_P);
 
             const MenaiBigInt *ma = menai_integer_is_big(a) ? &menai_integer_boxed(a)->big : NULL;
             const MenaiBigInt *mb = menai_integer_is_big(b) ? &menai_integer_boxed(b)->big : NULL;
@@ -2119,7 +2142,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_LTE_P: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_LTE_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2128,6 +2150,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 bool_store(vs, frame_regs, dest, menai_inline_integer_value(a) <= menai_inline_integer_value(b));
                 break;
             }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_LTE_P);
 
             const MenaiBigInt *ma = menai_integer_is_big(a) ? &menai_integer_boxed(a)->big : NULL;
             const MenaiBigInt *mb = menai_integer_is_big(b) ? &menai_integer_boxed(b)->big : NULL;
@@ -2157,7 +2181,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_GTE_P: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_GTE_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2166,6 +2189,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 bool_store(vs, frame_regs, dest, menai_inline_integer_value(a) >= menai_inline_integer_value(b));
                 break;
             }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_GTE_P);
 
             const MenaiBigInt *ma = menai_integer_is_big(a) ? &menai_integer_boxed(a)->big : NULL;
             const MenaiBigInt *mb = menai_integer_is_big(b) ? &menai_integer_boxed(b)->big : NULL;
@@ -2195,7 +2220,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_ABS: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_ABS);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
 
             if (menai_integer_is_inline(a)) {
@@ -2224,6 +2248,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 break;
             }
 
+            MENAI_CHECK_OPERANDS(OP_INTEGER_ABS);
+
             MenaiBigInt res;
             menai_bigint_init(&res);
             vm_err = menai_bigint_abs(vs, &menai_integer_boxed(a)->big, &res);
@@ -2243,7 +2269,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_NEG: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_NEG);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
 
             if (menai_integer_is_inline(a)) {
@@ -2271,6 +2296,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 break;
             }
 
+            MENAI_CHECK_OPERANDS(OP_INTEGER_NEG);
+
             MenaiBigInt res;
             menai_bigint_init(&res);
             vm_err = menai_bigint_neg(vs, &menai_integer_boxed(a)->big, &res);
@@ -2290,7 +2317,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_BIT_NOT: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_BIT_NOT);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
 
             if (MENAI_LIKELY(menai_integer_is_inline(a))) {
@@ -2303,6 +2329,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 frame_regs[dest] = menai_make_inline_integer(~menai_inline_integer_value(a));
                 break;
             }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_BIT_NOT);
 
             MenaiBigInt tmp;
             menai_bigint_init(&tmp);
@@ -2332,7 +2360,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_ADD: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_ADD);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2360,6 +2387,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 frame_regs[dest] = (MenaiValue *)r;
                 break;
             }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_ADD);
 
             MenaiBigInt av;
             menai_bigint_init(&av);
@@ -2399,7 +2428,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_SUB: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_SUB);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2428,6 +2456,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 frame_regs[dest] = (MenaiValue *)r;
                 break;
             }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_SUB);
 
             MenaiBigInt av;
             menai_bigint_init(&av);
@@ -2467,7 +2497,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_MUL: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_MUL);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2494,6 +2523,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                     break;
                 }
             }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_MUL);
 
             MenaiBigInt av;
             menai_bigint_init(&av);
@@ -2724,7 +2755,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_BIT_OR: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_BIT_OR);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2741,6 +2771,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 frame_regs[dest] = menai_make_inline_integer(menai_inline_integer_value(a) | menai_inline_integer_value(b));
                 break;
             }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_BIT_OR);
 
             MenaiBigInt av;
             menai_bigint_init(&av);
@@ -2779,7 +2811,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_BIT_AND: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_BIT_AND);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2789,6 +2820,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 frame_regs[dest] = menai_make_inline_integer(menai_inline_integer_value(a) & menai_inline_integer_value(b));
                 break;
             }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_BIT_AND);
 
             MenaiBigInt av;
             menai_bigint_init(&av);
@@ -2828,7 +2861,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_BIT_XOR: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_BIT_XOR);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -2838,6 +2870,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 frame_regs[dest] = menai_make_inline_integer(menai_inline_integer_value(a) ^ menai_inline_integer_value(b));
                 break;
             }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_BIT_XOR);
 
             MenaiBigInt av;
             menai_bigint_init(&av);
@@ -3009,7 +3043,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_MIN: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_MIN);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3021,6 +3054,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 frame_regs[dest] = val;
                 break;
             }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_MIN);
 
             const MenaiBigInt *ma = menai_integer_is_big(a) ? &menai_integer_boxed(a)->big : NULL;
             const MenaiBigInt *mb = menai_integer_is_big(b) ? &menai_integer_boxed(b)->big : NULL;
@@ -3053,7 +3088,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         case OP_INTEGER_MAX: {
-            MENAI_CHECK_OPERANDS(OP_INTEGER_MAX);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
@@ -3065,6 +3099,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 frame_regs[dest] = val;
                 break;
             }
+
+            MENAI_CHECK_OPERANDS(OP_INTEGER_MAX);
 
             const MenaiBigInt *ma = menai_integer_is_big(a) ? &menai_integer_boxed(a)->big : NULL;
             const MenaiBigInt *mb = menai_integer_is_big(b) ? &menai_integer_boxed(b)->big : NULL;

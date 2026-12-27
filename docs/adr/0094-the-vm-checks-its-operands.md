@@ -40,6 +40,18 @@ body expands its own macro as its first statement.  There is no loop over
 positions, no table lookup, and no call: a position the contract leaves
 unrestricted expands to nothing.
 
+**A body may expand its check after a fast path that is itself a tag test.**
+The check belongs before the first read that the contract has to discharge, not
+before the case statement.  An arithmetic opcode's fast path tests that both
+operands are inline integers and, when they are, reads nothing else: the tag
+test is the proof that read needs, so expanding the contract check in front of
+it tests the same tags twice.  The check moves to the top of the slow path,
+which is the code that reads a header.  A body whose fast path reads an operand
+before testing it — the zero test the division and modulo opcodes do, the shift
+count the shift opcodes do — keeps the check in front of that read.  What the
+rule forbids is unchanged: an operand is never dereferenced before its type is
+established, by the tag test or by the check.
+
 **D2. A guard instruction is an artefact of the decision D1 replaces, and it is
 removed.**  The compiler no longer inserts type assertions, the assertion
 opcodes are gone from the instruction set, and with them the machinery the

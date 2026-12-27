@@ -487,8 +487,10 @@ See [ADR-0048](../../../docs/adr/0048-vm-errors-carry-structured-diagnostic-cont
 The VM checks every source position its operand contract declares, at the point of use and
 before the opcode body reads it, so a wrong-typed operand raises `MENAI_ERR_TYPE_MISMATCH`
 rather than being reinterpreted. The check is generated from the contract table
-(`tools/gen_opcode_defs.py` emits one `MENAI_CHECK_OP_<name>` per opcode) and expanded as the
-first statement of each case body. See
+(`tools/gen_opcode_defs.py` emits one `MENAI_CHECK_OP_<name>` per opcode) and expanded before
+the first read the contract discharges — which, in a body whose fast path is itself a tag test,
+is the top of the slow path rather than the first statement of the case. An operand is never
+dereferenced before its type is established, by the tag test or by the check. See
 [ADR-0094](../../../docs/adr/0094-the-vm-checks-its-operands.md) and
 [ADR-0091](../../../docs/adr/0091-the-vm-is-the-embedding-boundary.md).
 
