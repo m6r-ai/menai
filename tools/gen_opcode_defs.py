@@ -368,15 +368,24 @@ def main() -> None:
     # defined by the interpreter, which owns the operand resolution and the
     # error a mismatch raises; a position the contract leaves unrestricted
     # expands to nothing.
+    #
+    # The foldability mask says which positions may hold a constant-pool index.
+    # A position outside it never does, so its operand is resolved as a register
+    # with no test of the tag bit: the validator rejects a tag bit the mask does
+    # not permit, so the bit is zero in every instruction that can execute.
+    # Passing the literal 0 rather than the bit lets the interpreter fold the
+    # choice away.
     lines.append("/*")
     lines.append(" * Per-opcode operand checks: one inline tag test per declared source position.")
     lines.append(" * MENAI_CHECK_OPERAND is defined by the interpreter, and a position the contract")
     lines.append(" * leaves unrestricted expands to nothing.")
     lines.append(" */")
-    for name, _value, _arg_count, _const_mask, types_token in matches:
+    for name, _value, _arg_count, const_mask, types_token in matches:
         declared = _parse_types(types_token)
+        foldable = resolve_mask(const_mask)
         checks = [
-            f"MENAI_CHECK_OPERAND(ci, regs, s{pos}, (tag) & {1 << pos}, "
+            f"MENAI_CHECK_OPERAND(ci, regs, s{pos}, "
+            f"{f'(tag) & {1 << pos}' if foldable & (1 << pos) else '0'}, "
             f"IS_MENAI_{type_name.upper()}, MENAI_OPT_{type_name.upper()})"
             for pos, type_name in enumerate(declared)
             if type_name not in ("", _NO_REQUIREMENT)
