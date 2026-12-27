@@ -471,14 +471,6 @@ menai_integer_sign(MenaiValue *val)
     return ((MenaiInteger *)val)->big.sign;
 }
 
-static inline void
-bool_store(MenaiVMState *vs, MenaiValue **regs, int slot, int cond)
-{
-    MenaiValue *b = cond ? menai_boolean_true() : menai_boolean_false();
-    menai_value_release(vs, regs[slot]);
-    regs[slot] = b;
-}
-
 /*
  * Frame struct
  *
@@ -1899,13 +1891,17 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_NONE_P: {
             MENAI_CHECK_OPERANDS(OP_NONE_P);
-            bool_store(vs, frame_regs, dest, IS_MENAI_NONE(frame_regs[src0]));
+            MenaiValue *bool_val = IS_MENAI_NONE(frame_regs[src0]) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
         case OP_BOOLEAN_P: {
             MENAI_CHECK_OPERANDS(OP_BOOLEAN_P);
-            bool_store(vs, frame_regs, dest, IS_MENAI_BOOLEAN(frame_regs[src0]));
+            MenaiValue *bool_val = IS_MENAI_BOOLEAN(frame_regs[src0]) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -1914,7 +1910,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *a = frame_regs[src0];
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = frame_regs[src1];
-            bool_store(vs, frame_regs, dest, menai_boolean_equal(a, b));
+            MenaiValue *bool_val = menai_boolean_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -1923,19 +1921,25 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *a = frame_regs[src0];
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = frame_regs[src1];
-            bool_store(vs, frame_regs, dest, !menai_boolean_equal(a, b));
+            MenaiValue *bool_val = !menai_boolean_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
         case OP_BOOLEAN_NOT: {
             MENAI_CHECK_OPERANDS(OP_BOOLEAN_NOT);
-            bool_store(vs, frame_regs, dest, menai_is_false(frame_regs[src0]));
+            MenaiValue *bool_val = menai_is_false(frame_regs[src0]) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
         case OP_SYMBOL_P: {
             MENAI_CHECK_OPERANDS(OP_SYMBOL_P);
-            bool_store(vs, frame_regs, dest, IS_MENAI_SYMBOL(frame_regs[src0]));
+            MenaiValue *bool_val = IS_MENAI_SYMBOL(frame_regs[src0]) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -1944,7 +1948,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiSymbol *a = (MenaiSymbol *)frame_regs[src0];
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiSymbol *b = (MenaiSymbol *)frame_regs[src1];
-            bool_store(vs, frame_regs, dest, menai_symbol_equal(a, b));
+            MenaiValue *bool_val = menai_symbol_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -1953,7 +1959,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiSymbol *a = (MenaiSymbol *)frame_regs[src0];
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiSymbol *b = (MenaiSymbol *)frame_regs[src1];
-            bool_store(vs, frame_regs, dest, !menai_symbol_equal(a, b));
+            MenaiValue *bool_val = !menai_symbol_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -1969,7 +1977,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_FUNCTION_P: {
             MENAI_CHECK_OPERANDS(OP_FUNCTION_P);
-            bool_store(vs, frame_regs, dest, IS_MENAI_FUNCTION(frame_regs[src0]));
+            MenaiValue *bool_val = IS_MENAI_FUNCTION(frame_regs[src0]) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -1978,7 +1988,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *a = frame_regs[src0];
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = frame_regs[src1];
-            bool_store(vs, frame_regs, dest, menai_function_equal(a, b));
+            MenaiValue *bool_val = menai_function_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -1987,7 +1999,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *a = frame_regs[src0];
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = frame_regs[src1];
-            bool_store(vs, frame_regs, dest, !menai_function_equal(a, b));
+            MenaiValue *bool_val = !menai_function_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -2003,7 +2017,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FUNCTION_VARIADIC_P: {
             MENAI_CHECK_OPERANDS(OP_FUNCTION_VARIADIC_P);
             MenaiFunction *f = (MenaiFunction *)frame_regs[src0];
-            bool_store(vs, frame_regs, dest, f->bytecode->is_variadic);
+            MenaiValue *bool_val = f->bytecode->is_variadic ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -2022,14 +2038,18 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             int accepts = is_var ? (n >= pc - 1) : (n == pc);
-            bool_store(vs, frame_regs, dest, accepts);
+            MenaiValue *bool_val = accepts ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
         case OP_INTEGER_P: {
             MENAI_CHECK_OPERANDS(OP_INTEGER_P);
             MenaiValue *v = operand(constants_items, frame_regs, src0, tag & 1);
-            bool_store(vs, frame_regs, dest, IS_MENAI_INTEGER(v));
+            MenaiValue *bool_val = IS_MENAI_INTEGER(v) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -2039,12 +2059,16 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
             if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
-                bool_store(vs, frame_regs, dest, (uintptr_t)a == (uintptr_t)b);
+                MenaiValue *bool_val = (uintptr_t)a == (uintptr_t)b ? menai_boolean_true() : menai_boolean_false();
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = bool_val;
                 break;
             }
 
             MENAI_CHECK_OPERANDS(OP_INTEGER_EQ_P);
-            bool_store(vs, frame_regs, dest, menai_integer_equal(a, b));
+            MenaiValue *bool_val = menai_integer_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -2054,12 +2078,16 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
             if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
-                bool_store(vs, frame_regs, dest, (uintptr_t)a != (uintptr_t)b);
+                MenaiValue *bool_val = (uintptr_t)a != (uintptr_t)b ? menai_boolean_true() : menai_boolean_false();
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = bool_val;
                 break;
             }
 
             MENAI_CHECK_OPERANDS(OP_INTEGER_NEQ_P);
-            bool_store(vs, frame_regs, dest, !menai_integer_equal(a, b));
+            MenaiValue *bool_val = !menai_integer_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -2069,7 +2097,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
             if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
-                bool_store(vs, frame_regs, dest, menai_inline_integer_value(a) < menai_inline_integer_value(b));
+                MenaiValue *bool_val = menai_inline_integer_value(a) < menai_inline_integer_value(b) ? menai_boolean_true() : menai_boolean_false();
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = bool_val;
                 break;
             }
 
@@ -2095,7 +2125,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             const MenaiBigInt *pa = !menai_integer_is_inline(a) ? ma : &tmp_a;
             const MenaiBigInt *pb = !menai_integer_is_inline(b) ? mb : &tmp_b;
-            bool_store(vs, frame_regs, dest, menai_bigint_lt(pa, pb));
+            MenaiValue *bool_val = menai_bigint_lt(pa, pb) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
 
             menai_bigint_final(vs, &tmp_a);
             menai_bigint_final(vs, &tmp_b);
@@ -2108,7 +2140,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
             if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
-                bool_store(vs, frame_regs, dest, menai_inline_integer_value(a) > menai_inline_integer_value(b));
+                MenaiValue *bool_val = menai_inline_integer_value(a) > menai_inline_integer_value(b) ? menai_boolean_true() : menai_boolean_false();
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = bool_val;
                 break;
             }
 
@@ -2134,7 +2168,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             const MenaiBigInt *pa = !menai_integer_is_inline(a) ? ma : &tmp_a;
             const MenaiBigInt *pb = !menai_integer_is_inline(b) ? mb : &tmp_b;
-            bool_store(vs, frame_regs, dest, menai_bigint_gt(pa, pb));
+            MenaiValue *bool_val = menai_bigint_gt(pa, pb) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
 
             menai_bigint_final(vs, &tmp_a);
             menai_bigint_final(vs, &tmp_b);
@@ -2147,7 +2183,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
             if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
-                bool_store(vs, frame_regs, dest, menai_inline_integer_value(a) <= menai_inline_integer_value(b));
+                MenaiValue *bool_val = menai_inline_integer_value(a) <= menai_inline_integer_value(b) ? menai_boolean_true() : menai_boolean_false();
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = bool_val;
                 break;
             }
 
@@ -2173,7 +2211,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             const MenaiBigInt *pa = !menai_integer_is_inline(a) ? ma : &tmp_a;
             const MenaiBigInt *pb = !menai_integer_is_inline(b) ? mb : &tmp_b;
-            bool_store(vs, frame_regs, dest, menai_bigint_le(pa, pb));
+            MenaiValue *bool_val = menai_bigint_le(pa, pb) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
 
             menai_bigint_final(vs, &tmp_a);
             menai_bigint_final(vs, &tmp_b);
@@ -2186,7 +2226,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
 
             if (MENAI_LIKELY(menai_integer_is_inline(a) && menai_integer_is_inline(b))) {
-                bool_store(vs, frame_regs, dest, menai_inline_integer_value(a) >= menai_inline_integer_value(b));
+                MenaiValue *bool_val = menai_inline_integer_value(a) >= menai_inline_integer_value(b) ? menai_boolean_true() : menai_boolean_false();
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = bool_val;
                 break;
             }
 
@@ -2212,7 +2254,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             const MenaiBigInt *pa = !menai_integer_is_inline(a) ? ma : &tmp_a;
             const MenaiBigInt *pb = !menai_integer_is_inline(b) ? mb : &tmp_b;
-            bool_store(vs, frame_regs, dest, menai_bigint_ge(pa, pb));
+            MenaiValue *bool_val = menai_bigint_ge(pa, pb) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
 
             menai_bigint_final(vs, &tmp_a);
             menai_bigint_final(vs, &tmp_b);
@@ -3376,7 +3420,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_P: {
             MENAI_CHECK_OPERANDS(OP_FLOAT_P);
             MenaiValue *v = operand(constants_items, frame_regs, src0, tag & 1);
-            bool_store(vs, frame_regs, dest, IS_MENAI_FLOAT(v));
+            MenaiValue *bool_val = IS_MENAI_FLOAT(v) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -3385,7 +3431,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_float_equal(a, b));
+            MenaiValue *bool_val = menai_float_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -3394,7 +3442,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, !menai_float_equal(a, b));
+            MenaiValue *bool_val = !menai_float_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -3403,7 +3453,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_float_value(a) < menai_float_value(b));
+            MenaiValue *bool_val = menai_float_value(a) < menai_float_value(b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -3412,7 +3464,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_float_value(a) > menai_float_value(b));
+            MenaiValue *bool_val = menai_float_value(a) > menai_float_value(b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -3421,7 +3475,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_float_value(a) <= menai_float_value(b));
+            MenaiValue *bool_val = menai_float_value(a) <= menai_float_value(b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -3430,7 +3486,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_float_value(a) >= menai_float_value(b));
+            MenaiValue *bool_val = menai_float_value(a) >= menai_float_value(b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -4316,21 +4374,27 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_FLOAT_NAN_P: {
             MENAI_CHECK_OPERANDS(OP_FLOAT_NAN_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            bool_store(vs, frame_regs, dest, menai_float_is_nan(menai_float_value(a)));
+            MenaiValue *bool_val = menai_float_is_nan(menai_float_value(a)) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
         case OP_FLOAT_INF_P: {
             MENAI_CHECK_OPERANDS(OP_FLOAT_INF_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            bool_store(vs, frame_regs, dest, menai_float_is_inf(menai_float_value(a)));
+            MenaiValue *bool_val = menai_float_is_inf(menai_float_value(a)) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
         case OP_FLOAT_FINITE_P: {
             MENAI_CHECK_OPERANDS(OP_FLOAT_FINITE_P);
             MenaiValue *a = (MenaiValue *)operand(constants_items, frame_regs, src0, tag & 1);
-            bool_store(vs, frame_regs, dest, menai_float_is_finite(menai_float_value(a)));
+            MenaiValue *bool_val = menai_float_is_finite(menai_float_value(a)) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -4565,7 +4629,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_STRING_P: {
             MENAI_CHECK_OPERANDS(OP_STRING_P);
             MenaiValue *v = operand(constants_items, frame_regs, src0, tag & 1);
-            bool_store(vs, frame_regs, dest, IS_MENAI_STRING(v));
+            MenaiValue *bool_val = IS_MENAI_STRING(v) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -4574,7 +4640,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_string_equal(a, b));
+            MenaiValue *bool_val = menai_string_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -4583,7 +4651,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, !menai_string_equal(a, b));
+            MenaiValue *bool_val = !menai_string_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -4592,7 +4662,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_string_compare(a, b) < 0);
+            MenaiValue *bool_val = menai_string_compare(a, b) < 0 ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -4601,7 +4673,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_string_compare(a, b) > 0);
+            MenaiValue *bool_val = menai_string_compare(a, b) > 0 ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -4610,7 +4684,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_string_compare(a, b) <= 0);
+            MenaiValue *bool_val = menai_string_compare(a, b) <= 0 ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -4619,7 +4695,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiString *a = (MenaiString *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiString *b = (MenaiString *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_string_compare(a, b) >= 0);
+            MenaiValue *bool_val = menai_string_compare(a, b) >= 0 ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -4767,7 +4845,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 match = (memcmp(s->data, p->data, (size_t)plen * sizeof(uint32_t)) == 0);
             }
 
-            bool_store(vs, frame_regs, dest, match);
+            MenaiValue *bool_val = match ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -4784,7 +4864,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 match = (memcmp(s->data + (slen - sulen), su->data, (size_t)sulen * sizeof(uint32_t)) == 0);
             }
 
-            bool_store(vs, frame_regs, dest, match);
+            MenaiValue *bool_val = match ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -5299,7 +5381,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_BYTES_P: {
             MENAI_CHECK_OPERANDS(OP_BYTES_P);
-            bool_store(vs, frame_regs, dest, IS_MENAI_BYTES(operand(constants_items, frame_regs, src0, tag & 1)));
+            MenaiValue *bool_val = IS_MENAI_BYTES(operand(constants_items, frame_regs, src0, tag & 1)) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -5308,7 +5392,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_bytes_equal(a, b));
+            MenaiValue *bool_val = menai_bytes_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -5317,7 +5403,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, !menai_bytes_equal(a, b));
+            MenaiValue *bool_val = !menai_bytes_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -5947,7 +6035,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_bytes_compare(a, b) < 0);
+            MenaiValue *bool_val = menai_bytes_compare(a, b) < 0 ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -5956,7 +6046,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_bytes_compare(a, b) > 0);
+            MenaiValue *bool_val = menai_bytes_compare(a, b) > 0 ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -5965,7 +6057,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_bytes_compare(a, b) <= 0);
+            MenaiValue *bool_val = menai_bytes_compare(a, b) <= 0 ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -5974,7 +6068,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiBytes *a = (MenaiBytes *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiBytes *b = (MenaiBytes *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_bytes_compare(a, b) >= 0);
+            MenaiValue *bool_val = menai_bytes_compare(a, b) >= 0 ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -6818,7 +6914,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_VECTOR_P: {
             MENAI_CHECK_OPERANDS(OP_VECTOR_P);
-            bool_store(vs, frame_regs, dest, IS_MENAI_VECTOR(operand(constants_items, frame_regs, src0, tag & 1)));
+            MenaiValue *bool_val = IS_MENAI_VECTOR(operand(constants_items, frame_regs, src0, tag & 1)) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -6827,7 +6925,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiVector *a = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiVector *b = (MenaiVector *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_vector_equal(a, b));
+            MenaiValue *bool_val = menai_vector_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -6836,7 +6936,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiVector *a = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiVector *b = (MenaiVector *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, !menai_vector_equal(a, b));
+            MenaiValue *bool_val = !menai_vector_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -7075,7 +7177,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         case OP_VECTOR_EMPTY_P: {
             MENAI_CHECK_OPERANDS(OP_VECTOR_EMPTY_P);
             MenaiVector *a = (MenaiVector *)operand(constants_items, frame_regs, src0, tag & 1);
-            bool_store(vs, frame_regs, dest, a->length == 0);
+            MenaiValue *bool_val = a->length == 0 ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -7092,7 +7196,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 }
             }
 
-            bool_store(vs, frame_regs, dest, found);
+            MenaiValue *bool_val = found ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -7173,7 +7279,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_LIST_P: {
             MENAI_CHECK_OPERANDS(OP_LIST_P);
-            bool_store(vs, frame_regs, dest, IS_MENAI_LIST(operand(constants_items, frame_regs, src0, tag & 1)));
+            MenaiValue *bool_val = IS_MENAI_LIST(operand(constants_items, frame_regs, src0, tag & 1)) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -7182,7 +7290,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiList *b = (MenaiList *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_list_equal(a, b));
+            MenaiValue *bool_val = menai_list_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -7191,7 +7301,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiList *b = (MenaiList *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, !menai_list_equal(a, b));
+            MenaiValue *bool_val = !menai_list_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -7199,7 +7311,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MENAI_CHECK_OPERANDS(OP_LIST_NULL_P);
             MenaiList *a = (MenaiList *)operand(constants_items, frame_regs, src0, tag & 1);
             int is_null = (a->length == 0);
-            bool_store(vs, frame_regs, dest, is_null);
+            MenaiValue *bool_val = is_null ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -7580,7 +7694,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 cur = cur->tail;
             }
 
-            bool_store(vs, frame_regs, dest, mem_found);
+            MenaiValue *bool_val = mem_found ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -7913,7 +8029,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_DICT_P: {
             MENAI_CHECK_OPERANDS(OP_DICT_P);
-            bool_store(vs, frame_regs, dest, IS_MENAI_DICT(operand(constants_items, frame_regs, src0, tag & 1)));
+            MenaiValue *bool_val = IS_MENAI_DICT(operand(constants_items, frame_regs, src0, tag & 1)) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -7922,7 +8040,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiDict *a = (MenaiDict *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiDict *b = (MenaiDict *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_dict_equal(a, b));
+            MenaiValue *bool_val = menai_dict_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -7931,7 +8051,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiDict *a = (MenaiDict *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiDict *b = (MenaiDict *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, !menai_dict_equal(a, b));
+            MenaiValue *bool_val = !menai_dict_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -8010,7 +8132,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             int has = (menai_ht_lookup(&a->ht, key, h) >= 0);
-            bool_store(vs, frame_regs, dest, has);
+            MenaiValue *bool_val = has ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -8408,7 +8532,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_SET_P: {
             MENAI_CHECK_OPERANDS(OP_SET_P);
-            bool_store(vs, frame_regs, dest, IS_MENAI_SET(operand(constants_items, frame_regs, src0, tag & 1)));
+            MenaiValue *bool_val = IS_MENAI_SET(operand(constants_items, frame_regs, src0, tag & 1)) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -8417,7 +8543,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiSet *a = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiSet *b = (MenaiSet *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_set_equal(a, b));
+            MenaiValue *bool_val = menai_set_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -8426,7 +8554,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiSet *a = (MenaiSet *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiSet *b = (MenaiSet *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, !menai_set_equal(a, b));
+            MenaiValue *bool_val = !menai_set_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -8451,7 +8581,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             ssize_t idx = menai_ht_lookup(&a->ht, item, h);
-            bool_store(vs, frame_regs, dest, idx >= 0);
+            MenaiValue *bool_val = idx >= 0 ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -8875,7 +9007,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiSet *subset = (MenaiSet *)operand(constants_items, frame_regs, src1, tag & 2);
             if (subset->length > superset->length) {
-                bool_store(vs, frame_regs, dest, 0);
+                MenaiValue *bool_val = menai_boolean_false();
+                menai_value_release(vs, frame_regs[dest]);
+                frame_regs[dest] = bool_val;
                 break;
             }
 
@@ -8889,7 +9023,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 }
             }
 
-            bool_store(vs, frame_regs, dest, is_subset);
+            MenaiValue *bool_val = is_subset ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -9249,7 +9385,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_STRUCT_P: {
             MENAI_CHECK_OPERANDS(OP_STRUCT_P);
-            bool_store(vs, frame_regs, dest, IS_MENAI_STRUCT(operand(constants_items, frame_regs, src0, tag & 1)));
+            MenaiValue *bool_val = IS_MENAI_STRUCT(operand(constants_items, frame_regs, src0, tag & 1)) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -9260,7 +9398,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiStructType *stype = (MenaiStructType *)operand(constants_items, frame_regs, src1, tag & 2);
             int tag_a = ((MenaiStructType *)sval->struct_type)->tag;
             int tag_b = stype->tag;
-            bool_store(vs, frame_regs, dest, tag_a == tag_b);
+            MenaiValue *bool_val = tag_a == tag_b ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -9398,7 +9538,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiStruct *a = (MenaiStruct *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiStruct *b = (MenaiStruct *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_struct_equal(a, b));
+            MenaiValue *bool_val = menai_struct_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -9407,7 +9549,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiStruct *a = (MenaiStruct *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiStruct *b = (MenaiStruct *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, !menai_struct_equal(a, b));
+            MenaiValue *bool_val = !menai_struct_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -9465,7 +9609,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
         case OP_STRUCTTYPE_P: {
             MENAI_CHECK_OPERANDS(OP_STRUCTTYPE_P);
-            bool_store(vs, frame_regs, dest, IS_MENAI_STRUCTTYPE(operand(constants_items, frame_regs, src0, tag & 1)));
+            MenaiValue *bool_val = IS_MENAI_STRUCTTYPE(operand(constants_items, frame_regs, src0, tag & 1)) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -9474,7 +9620,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiStructType *a = (MenaiStructType *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiStructType *b = (MenaiStructType *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_structtype_equal(a, b));
+            MenaiValue *bool_val = menai_structtype_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -9483,13 +9631,17 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiStructType *a = (MenaiStructType *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiStructType *b = (MenaiStructType *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, !menai_structtype_equal(a, b));
+            MenaiValue *bool_val = !menai_structtype_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
         case OP_ENUM_P: {
             MENAI_CHECK_OPERANDS(OP_ENUM_P);
-            bool_store(vs, frame_regs, dest, IS_MENAI_ENUM(operand(constants_items, frame_regs, src0, tag & 1)));
+            MenaiValue *bool_val = IS_MENAI_ENUM(operand(constants_items, frame_regs, src0, tag & 1)) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -9498,7 +9650,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiEnum *a = (MenaiEnum *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiEnum *b = (MenaiEnum *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_enum_equal(a, b));
+            MenaiValue *bool_val = menai_enum_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -9507,7 +9661,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiEnum *a = (MenaiEnum *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiEnum *b = (MenaiEnum *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, !menai_enum_equal(a, b));
+            MenaiValue *bool_val = !menai_enum_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -9550,13 +9706,17 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiEnumType *etype = (MenaiEnumType *)operand(constants_items, frame_regs, src1, tag & 2);
             int tag_a = ((MenaiEnumType *)e->enum_type)->tag;
             int tag_b = etype->tag;
-            bool_store(vs, frame_regs, dest, tag_a == tag_b);
+            MenaiValue *bool_val = tag_a == tag_b ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
         case OP_ENUMTYPE_P: {
             MENAI_CHECK_OPERANDS(OP_ENUMTYPE_P);
-            bool_store(vs, frame_regs, dest, IS_MENAI_ENUMTYPE(operand(constants_items, frame_regs, src0, tag & 1)));
+            MenaiValue *bool_val = IS_MENAI_ENUMTYPE(operand(constants_items, frame_regs, src0, tag & 1)) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -9565,7 +9725,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiEnumType *a = (MenaiEnumType *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiEnumType *b = (MenaiEnumType *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, menai_enumtype_equal(a, b));
+            MenaiValue *bool_val = menai_enumtype_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
@@ -9574,7 +9736,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiEnumType *a = (MenaiEnumType *)operand(constants_items, frame_regs, src0, tag & 1);
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiEnumType *b = (MenaiEnumType *)operand(constants_items, frame_regs, src1, tag & 2);
-            bool_store(vs, frame_regs, dest, !menai_enumtype_equal(a, b));
+            MenaiValue *bool_val = !menai_enumtype_equal(a, b) ? menai_boolean_true() : menai_boolean_false();
+            menai_value_release(vs, frame_regs[dest]);
+            frame_regs[dest] = bool_val;
             break;
         }
 
