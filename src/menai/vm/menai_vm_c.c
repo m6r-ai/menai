@@ -841,13 +841,11 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             instr_count = 0;
 
             if (MENAI_UNLIKELY(vs->_cancel_flag)) {
-                vm_err = MENAI_ERR_CANCELLED;
-                goto error;
+                goto error_cancelled;
             }
 
             if (fires_left != 0 && --fires_left == 0) {
-                vm_err = MENAI_ERR_BUDGET_EXCEEDED;
-                goto error;
+                goto error_budget_exceeded;
             }
         }
 
@@ -867,8 +865,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
          * it was produced.  See ADR-0094.
          */
         if (MENAI_UNLIKELY(opcode < 0 || opcode >= MENAI_OPCODE_COUNT)) {
-            vm_err = MENAI_ERR_UNIMPLEMENTED_OPCODE;
-            goto error;
+            goto error_unimplemented_opcode;
         }
 
         if (profiling) {
@@ -1040,8 +1037,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
              * which is a compiler fault, so report it rather than jump.
              */
             if (t->default_target < 0) {
-                vm_err = MENAI_ERR_EXHAUSTIVE_SWITCH;
-                goto error;
+                goto error_exhaustive_switch;
             }
 
             ip = t->default_target;
@@ -1057,9 +1053,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
              * MenaiValue.  The bridge releases it after conversion.
              */
             menai_value_retain(val);
-            vm_err = MENAI_ERR_USER_ERROR;
             vm_user_value = val;
-            goto error;
+            goto error_user_error;
         }
 
         case OP_RETURN: {
@@ -1159,8 +1154,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             if (IS_MENAI_FUNCTION(raw)) {
                 if (MENAI_UNLIKELY(frame_depth >= MAX_FRAME_DEPTH)) {
-                    vm_err = MENAI_ERR_CALL_DEPTH_EXCEEDED;
-                    goto error;
+                    goto error_call_depth_exceeded;
                 }
 
                 MenaiFunction *fraw = (MenaiFunction *)raw;
@@ -1203,10 +1197,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 MenaiStructType *sraw = (MenaiStructType *)raw;
                 int n_fields = sraw->nfields;
                 if (MENAI_UNLIKELY(arity != (int)n_fields)) {
-                    vm_err = MENAI_ERR_STRUCT_ARITY_MISMATCH;
                     vm_arity_expected = (int)n_fields;
                     vm_arity_actual = arity;
-                    goto error;
+                    goto error_struct_arity_mismatch;
                 }
 
                 MenaiStruct *instance = alloc_menai_struct(vs, sraw, n_fields);
@@ -1237,24 +1230,21 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                  */
                 MenaiEnumType *eraw = (MenaiEnumType *)raw;
                 if (MENAI_UNLIKELY(arity != 1)) {
-                    vm_err = MENAI_ERR_ARITY_MISMATCH;
                     vm_arity_expected = 1;
                     vm_arity_actual = arity;
-                    goto error;
+                    goto error_arity_mismatch;
                 }
 
                 MenaiValue *arg = regs[callee_base];
                 if (MENAI_UNLIKELY(!IS_MENAI_SYMBOL(arg))) {
-                    vm_err = MENAI_ERR_NOT_SYMBOL;
-                    goto error;
+                    goto error_not_symbol;
                 }
 
                 MenaiString *variant_name = ((MenaiSymbol *)arg)->name;
                 ssize_t variant_index = menai_ht_lookup(&eraw->variant_ht, (MenaiValue *)variant_name,
                                                         menai_string_hash(variant_name));
                 if (MENAI_UNLIKELY(variant_index < 0)) {
-                    vm_err = MENAI_ERR_ENUM_VARIANT_NOT_FOUND;
-                    goto error;
+                    goto error_enum_variant_not_found;
                 }
 
                 MenaiEnum *instance = alloc_menai_enum(vs, eraw, (int)variant_index);
@@ -1267,8 +1257,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 break;
             }
 
-            vm_err = MENAI_ERR_NOT_CALLABLE;
-            goto error;
+            goto error_not_callable;
         }
 
         case OP_TAIL_CALL: {
@@ -1351,10 +1340,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 MenaiStructType *sraw = (MenaiStructType *)raw;
                 int n_fields = sraw->nfields;
                 if (MENAI_UNLIKELY(n_args != (int)n_fields)) {
-                    vm_err = MENAI_ERR_STRUCT_ARITY_MISMATCH;
                     vm_arity_expected = (int)n_fields;
                     vm_arity_actual = n_args;
-                    goto error;
+                    goto error_struct_arity_mismatch;
                 }
 
                 MenaiStruct *retval = alloc_menai_struct(vs, sraw, n_fields);
@@ -1398,24 +1386,21 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                  */
                 MenaiEnumType *eraw = (MenaiEnumType *)raw;
                 if (MENAI_UNLIKELY(n_args != 1)) {
-                    vm_err = MENAI_ERR_ARITY_MISMATCH;
                     vm_arity_expected = 1;
                     vm_arity_actual = n_args;
-                    goto error;
+                    goto error_arity_mismatch;
                 }
 
                 MenaiValue *arg = frame_regs[local_count];
                 if (MENAI_UNLIKELY(!IS_MENAI_SYMBOL(arg))) {
-                    vm_err = MENAI_ERR_NOT_SYMBOL;
-                    goto error;
+                    goto error_not_symbol;
                 }
 
                 MenaiString *variant_name = ((MenaiSymbol *)arg)->name;
                 ssize_t variant_index = menai_ht_lookup(&eraw->variant_ht, (MenaiValue *)variant_name,
                                                         menai_string_hash(variant_name));
                 if (MENAI_UNLIKELY(variant_index < 0)) {
-                    vm_err = MENAI_ERR_ENUM_VARIANT_NOT_FOUND;
-                    goto error;
+                    goto error_enum_variant_not_found;
                 }
 
                 MenaiEnum *retval = alloc_menai_enum(vs, eraw, (int)variant_index);
@@ -1441,8 +1426,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 break;
             }
 
-            vm_err = MENAI_ERR_NOT_CALLABLE;
-            goto error;
+            goto error_not_callable;
         }
 
         case OP_APPLY: {
@@ -1455,8 +1439,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *raw_args = frame_regs[src1];
             if (MENAI_UNLIKELY(!IS_MENAI_LIST(raw_args))) {
-                vm_err = MENAI_ERR_APPLY_SECOND_NOT_LIST;
-                goto error;
+                goto error_apply_second_not_list;
             }
 
             MenaiList *list = (MenaiList *)raw_args;
@@ -1482,9 +1465,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             if (IS_MENAI_FUNCTION(raw_func)) {
                 if (MENAI_UNLIKELY(frame_depth >= MAX_FRAME_DEPTH)) {
-                    vm_err = MENAI_ERR_CALL_DEPTH_EXCEEDED;
                     menai_pool_free(vs, apply_elems);
-                    goto error;
+                    goto error_call_depth_exceeded;
                 }
 
                 int callee_base = frame->base + frame->local_count;
@@ -1548,11 +1530,10 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 MenaiStructType *sraw_func = (MenaiStructType *)raw_func;
                 int n_fields = sraw_func->nfields;
                 if (MENAI_UNLIKELY(arity != (int)n_fields)) {
-                    vm_err = MENAI_ERR_STRUCT_ARITY_MISMATCH;
                     vm_arity_expected = (int)n_fields;
                     vm_arity_actual = arity;
                     menai_pool_free(vs, apply_elems);
-                    goto error;
+                    goto error_struct_arity_mismatch;
                 }
 
                 /*
@@ -1564,9 +1545,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                  */
                 MenaiStruct *instance = alloc_menai_struct(vs, sraw_func, n_fields);
                 if (MENAI_UNLIKELY(!instance)) {
-                    vm_err = MENAI_ERR_NOMEM;
                     menai_pool_free(vs, apply_elems);
-                    goto error;
+                    goto error_nomem;
                 }
 
                 for (int i = 0; i < n_fields; i++) {
@@ -1587,34 +1567,30 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                  */
                 MenaiEnumType *eraw_func = (MenaiEnumType *)raw_func;
                 if (MENAI_UNLIKELY(arity != 1)) {
-                    vm_err = MENAI_ERR_ARITY_MISMATCH;
                     vm_arity_expected = 1;
                     vm_arity_actual = arity;
                     menai_pool_free(vs, apply_elems);
-                    goto error;
+                    goto error_arity_mismatch;
                 }
 
                 MenaiValue *arg = apply_elems[0];
                 if (MENAI_UNLIKELY(!IS_MENAI_SYMBOL(arg))) {
-                    vm_err = MENAI_ERR_NOT_SYMBOL;
                     menai_pool_free(vs, apply_elems);
-                    goto error;
+                    goto error_not_symbol;
                 }
 
                 MenaiString *variant_name = ((MenaiSymbol *)arg)->name;
                 ssize_t variant_index = menai_ht_lookup(&eraw_func->variant_ht, (MenaiValue *)variant_name,
                                                         menai_string_hash(variant_name));
                 if (MENAI_UNLIKELY(variant_index < 0)) {
-                    vm_err = MENAI_ERR_ENUM_VARIANT_NOT_FOUND;
                     menai_pool_free(vs, apply_elems);
-                    goto error;
+                    goto error_enum_variant_not_found;
                 }
 
                 MenaiEnum *instance = alloc_menai_enum(vs, eraw_func, (int)variant_index);
                 if (MENAI_UNLIKELY(!instance)) {
-                    vm_err = MENAI_ERR_NOMEM;
                     menai_pool_free(vs, apply_elems);
-                    goto error;
+                    goto error_nomem;
                 }
 
                 menai_pool_free(vs, apply_elems);
@@ -1623,9 +1599,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 break;
             }
 
-            vm_err = MENAI_ERR_APPLY_FIRST_NOT_FUNCTION;
             menai_pool_free(vs, apply_elems);
-            goto error;
+            goto error_apply_first_not_function;
         }
 
         case OP_TAIL_APPLY: {
@@ -1639,8 +1614,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiValue *raw_args = frame_regs[src1];
 
             if (MENAI_UNLIKELY(!IS_MENAI_LIST(raw_args))) {
-                vm_err = MENAI_ERR_APPLY_SECOND_NOT_LIST;
-                goto error;
+                goto error_apply_second_not_list;
             }
 
             MenaiList *list = (MenaiList *)raw_args;
@@ -1739,11 +1713,10 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 MenaiStructType *sraw_func = (MenaiStructType *)raw_func;
                 int n_fields = sraw_func->nfields;
                 if (MENAI_UNLIKELY(arity != (int)n_fields)) {
-                    vm_err = MENAI_ERR_STRUCT_ARITY_MISMATCH;
                     vm_arity_expected = (int)n_fields;
                     vm_arity_actual = arity;
                     menai_pool_free(vs, apply_elems);
-                    goto error;
+                    goto error_struct_arity_mismatch;
                 }
 
                 /*
@@ -1752,9 +1725,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                  */
                 MenaiStruct *retval = alloc_menai_struct(vs, sraw_func, n_fields);
                 if (MENAI_UNLIKELY(!retval)) {
-                    vm_err = MENAI_ERR_NOMEM;
                     menai_pool_free(vs, apply_elems);
-                    goto error;
+                    goto error_nomem;
                 }
 
                 for (int i = 0; i < n_fields; i++) {
@@ -1788,34 +1760,30 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                  */
                 MenaiEnumType *eraw_func = (MenaiEnumType *)raw_func;
                 if (MENAI_UNLIKELY(arity != 1)) {
-                    vm_err = MENAI_ERR_ARITY_MISMATCH;
                     vm_arity_expected = 1;
                     vm_arity_actual = arity;
                     menai_pool_free(vs, apply_elems);
-                    goto error;
+                    goto error_arity_mismatch;
                 }
 
                 MenaiValue *arg = apply_elems[0];
                 if (MENAI_UNLIKELY(!IS_MENAI_SYMBOL(arg))) {
-                    vm_err = MENAI_ERR_NOT_SYMBOL;
                     menai_pool_free(vs, apply_elems);
-                    goto error;
+                    goto error_not_symbol;
                 }
 
                 MenaiString *variant_name = ((MenaiSymbol *)arg)->name;
                 ssize_t variant_index = menai_ht_lookup(&eraw_func->variant_ht, (MenaiValue *)variant_name,
                                                         menai_string_hash(variant_name));
                 if (MENAI_UNLIKELY(variant_index < 0)) {
-                    vm_err = MENAI_ERR_ENUM_VARIANT_NOT_FOUND;
                     menai_pool_free(vs, apply_elems);
-                    goto error;
+                    goto error_enum_variant_not_found;
                 }
 
                 MenaiEnum *retval = alloc_menai_enum(vs, eraw_func, (int)variant_index);
                 if (MENAI_UNLIKELY(!retval)) {
-                    vm_err = MENAI_ERR_NOMEM;
                     menai_pool_free(vs, apply_elems);
-                    goto error;
+                    goto error_nomem;
                 }
 
                 menai_pool_free(vs, apply_elems);
@@ -1837,9 +1805,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 break;
             }
 
-            vm_err = MENAI_ERR_APPLY_FIRST_NOT_FUNCTION;
             menai_pool_free(vs, apply_elems);
-            goto error;
+            goto error_apply_first_not_function;
         }
 
         case OP_NONE_P: {
@@ -2842,8 +2809,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             int b_is_neg = menai_integer_sign(b) < 0;
             if (MENAI_UNLIKELY(b_is_neg)) {
-                vm_err = MENAI_ERR_NEGATIVE_EXPONENT;
-                goto error;
+                goto error_negative_exponent;
             }
 
             MenaiBigInt av;
@@ -2935,8 +2901,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             menai_bigint_final(vs, &av);
             menai_bigint_final(vs, &bv);
             MenaiValue *r = alloc_menai_integer_from_bigint(vs, res);
-            if (!r) {
-                goto error;
+            if (MENAI_UNLIKELY(!r)) {
+                goto error_nomem;
             }
 
             menai_value_release(vs, frame_regs[dest]);
@@ -3094,8 +3060,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             ssize_t shift;
             if (MENAI_UNLIKELY(menai_integer_to_inline(b, &shift) < 0)) {
-                vm_err = MENAI_ERR_SHIFT_TOO_LARGE;
-                goto error;
+                goto error_shift_too_large;
             }
 
             if (MENAI_UNLIKELY(shift < 0)) {
@@ -3169,8 +3134,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             ssize_t shift;
             if (MENAI_UNLIKELY(menai_integer_to_inline(b, &shift) < 0)) {
-                vm_err = MENAI_ERR_SHIFT_TOO_LARGE;
-                goto error;
+                goto error_shift_too_large;
             }
 
             if (MENAI_UNLIKELY(shift < 0)) {
@@ -3540,13 +3504,11 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             ssize_t cp;
             if (MENAI_UNLIKELY(menai_integer_to_inline(a, &cp) < 0)) {
-                vm_err = MENAI_ERR_INVALID_CODEPOINT;
-                goto error;
+                goto error_invalid_codepoint;
             }
 
             if (MENAI_UNLIKELY(cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))) {
-                vm_err = MENAI_ERR_INVALID_CODEPOINT;
-                goto error;
+                goto error_invalid_codepoint;
             }
 
             MenaiString *r = alloc_menai_string(vs, 1);
@@ -4062,8 +4024,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             double av = menai_float_value(a);
             double bv = menai_float_value(b);
             if (MENAI_UNLIKELY(bv <= 0.0 || bv == 1.0)) {
-                vm_err = MENAI_ERR_INVALID_LOG_BASE;
-                goto error;
+                goto error_invalid_log_base;
             }
 
             if (MENAI_UNLIKELY(av < 0.0)) {
@@ -4903,8 +4864,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
              * ready for PATCH_CLOSURE to fill in.
              */
             if (MENAI_UNLIKELY(src0 >= (int)frame->nchildren)) {
-                vm_err = MENAI_ERR_CLOSURE_INDEX_OUT_OF_RANGE;
-                goto error;
+                goto error_closure_index_out_of_range;
             }
 
             MenaiFunction *func = alloc_menai_function(vs, frame->children[src0]);
@@ -4930,8 +4890,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiFunction *closure = (MenaiFunction *)closure_value;
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             if (MENAI_UNLIKELY(src1 >= closure->ncap)) {
-                vm_err = MENAI_ERR_CLOSURE_INDEX_OUT_OF_RANGE;
-                goto error;
+                goto error_closure_index_out_of_range;
             }
 
             MenaiValue *old = closure->captures[src1];
@@ -5351,8 +5310,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             if (MENAI_UNLIKELY(ch->length != 1)) {
-                vm_err = MENAI_ERR_NOT_SINGLE_CHAR_STRING;
-                goto error;
+                goto error_not_single_char_string;
             }
 
             /*
@@ -5638,8 +5596,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiString *a = (MenaiString *)a_value;
             ssize_t slen = a->length;
             if (MENAI_UNLIKELY(slen != 1)) {
-                vm_err = MENAI_ERR_NOT_SINGLE_CHAR_STRING;
-                goto error;
+                goto error_not_single_char_string;
             }
 
             int64_t codepoint = (int64_t)a->data[0];
@@ -6013,22 +5970,19 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             while (cur->head) {
                 MenaiValue *elem = cur->head;
                 if (MENAI_UNLIKELY(!IS_MENAI_INTEGER(elem))) {
-                    vm_err = MENAI_ERR_LIST_ELEMENTS_NOT_INTEGERS;
                     menai_value_release(vs, (MenaiValue *)mb);
-                    goto error;
+                    goto error_list_elements_not_integers;
                 }
 
                 long val;
                 if (MENAI_UNLIKELY(menai_integer_to_long((MenaiValue *)elem, &val) < 0)) {
-                    vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE;
                     menai_value_release(vs, (MenaiValue *)mb);
-                    goto error;
+                    goto error_value_out_of_range;
                 }
 
                 if (MENAI_UNLIKELY(val < 0 || val > 255)) {
-                    vm_err = MENAI_ERR_VALUE_OUT_OF_RANGE;
                     menai_value_release(vs, (MenaiValue *)mb);
-                    goto error;
+                    goto error_value_out_of_range;
                 }
 
                 mb->inline_data[i] = (uint8_t)val;
@@ -6305,8 +6259,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             const uint32_t *cp = s->data;
 
             if (MENAI_UNLIKELY(slen % 2 != 0)) {
-                vm_err = MENAI_ERR_HEX_EVEN_LENGTH;
-                goto error;
+                goto error_hex_even_length;
             }
 
             ssize_t nbytes = slen / 2;
@@ -6338,9 +6291,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 }
 
                 if (MENAI_UNLIKELY(hi_val < 0 || lo_val < 0)) {
-                    vm_err = MENAI_ERR_INVALID_HEX_CHAR;
                     menai_value_release(vs, (MenaiValue *)mb);
-                    goto error;
+                    goto error_invalid_hex_char;
                 }
 
                 mb->inline_data[i] = (uint8_t)((hi_val << 4) | lo_val);
@@ -7200,8 +7152,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int byte;
             do {
                 if (MENAI_UNLIKELY(pos >= blen)) {
-                    vm_err = MENAI_ERR_TRUNCATED_LEB128;
-                    goto error;
+                    goto error_truncated_leb128;
                 }
 
                 byte = d[pos];
@@ -7353,8 +7304,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int byte;
             do {
                 if (MENAI_UNLIKELY(pos >= blen)) {
-                    vm_err = MENAI_ERR_TRUNCATED_LEB128;
-                    goto error;
+                    goto error_truncated_leb128;
                 }
 
                 byte = d[pos];
@@ -7425,8 +7375,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
             long long val;
             if (MENAI_UNLIKELY(menai_integer_to_long_long(v, &val) < 0)) {
-                vm_err = MENAI_ERR_OVERFLOW;
-                goto error;
+                goto error_overflow;
             }
 
             uint8_t buf[10];
@@ -8676,8 +8625,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             MenaiList *cur = a;
             while (cur->head) {
                 if (MENAI_UNLIKELY(!IS_MENAI_STRING(cur->head))) {
-                    vm_err = MENAI_ERR_LIST_TO_STRING_NOT_STRINGS;
-                    goto error;
+                    goto error_list_to_string_not_strings;
                 }
                 cur = cur->tail;
             }
@@ -9963,8 +9911,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             if (MENAI_UNLIKELY(step == 0)) {
-                vm_err = MENAI_ERR_RANGE_ZERO_STEP;
-                goto error;
+                goto error_range_zero_step;
             }
 
             /* Compute length */
@@ -10070,10 +10017,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 MenaiValue *elem = frame_regs[base + i];
                 hash_t h = menai_value_hash(elem);
                 if (MENAI_UNLIKELY(h == -1)) {
-                    vm_err = MENAI_ERR_UNHASHABLE_KEY;
                     r->length = out;
                     menai_value_release(vs, (MenaiValue *)r);
-                    goto error;
+                    goto error_unhashable_key;
                 }
 
                 if (menai_ht_lookup(&r->ht, elem, h) >= 0) {
@@ -10140,10 +10086,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 MenaiValue *v = frame_regs[base + i * 2 + 1];
                 hash_t h = menai_value_hash(k);
                 if (MENAI_UNLIKELY(h == -1)) {
-                    vm_err = MENAI_ERR_UNHASHABLE_KEY;
                     r->length = out;
                     menai_value_release(vs, (MenaiValue *)r);
-                    goto error;
+                    goto error_unhashable_key;
                 }
 
                 MenaiDictElement *elem = alloc_menai_dict_element(vs, k, v, h);
@@ -10303,8 +10248,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             hash_t h = menai_string_hash(field_name);
             int fi = (int)menai_ht_lookup(&stype->field_ht, (MenaiValue *)field_name, h);
             if (MENAI_UNLIKELY(fi < 0)) {
-                vm_err = MENAI_ERR_STRUCT_FIELD_NOT_FOUND;
-                goto error;
+                goto error_struct_field_not_found;
             }
 
             MenaiValue *fv = sval->items[fi];
@@ -10363,8 +10307,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             hash_t h = menai_string_hash(field_name);
             int fi = (int)menai_ht_lookup(&stype->field_ht, (MenaiValue *)field_name, h);
             if (MENAI_UNLIKELY(fi < 0)) {
-                vm_err = MENAI_ERR_STRUCT_FIELD_NOT_FOUND;
-                goto error;
+                goto error_struct_field_not_found;
             }
 
             int src2 = (int)(word & FIELD_MASK);
@@ -10791,8 +10734,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
         }
 
         default:
-            vm_err = MENAI_ERR_UNIMPLEMENTED_OPCODE;
-            goto error;
+            goto error_unimplemented_opcode;
         }
 
         continue;
@@ -10878,11 +10820,38 @@ type_mismatch_vector:
     goto error;
 
     /*
-     * The same for an error code a body raises at three sites or more: the
-     * raise is identical at each, so the body jumps and the code is stated
-     * once.  A raise that releases something or sets a context field first
-     * keeps its own two lines.
+     * One label per error code: a body sets what is specific to the failure —
+     * the expected type, the arity, the raised value — releases what it must,
+     * and jumps to the label, which states the code once.
      */
+error_apply_first_not_function:
+    vm_err = MENAI_ERR_APPLY_FIRST_NOT_FUNCTION;
+    goto error;
+
+error_apply_second_not_list:
+    vm_err = MENAI_ERR_APPLY_SECOND_NOT_LIST;
+    goto error;
+
+error_arity_mismatch:
+    vm_err = MENAI_ERR_ARITY_MISMATCH;
+    goto error;
+
+error_budget_exceeded:
+    vm_err = MENAI_ERR_BUDGET_EXCEEDED;
+    goto error;
+
+error_call_depth_exceeded:
+    vm_err = MENAI_ERR_CALL_DEPTH_EXCEEDED;
+    goto error;
+
+error_cancelled:
+    vm_err = MENAI_ERR_CANCELLED;
+    goto error;
+
+error_closure_index_out_of_range:
+    vm_err = MENAI_ERR_CLOSURE_INDEX_OUT_OF_RANGE;
+    goto error;
+
 error_division_by_zero:
     vm_err = MENAI_ERR_DIVISION_BY_ZERO;
     goto error;
@@ -10891,8 +10860,32 @@ error_empty_list:
     vm_err = MENAI_ERR_EMPTY_LIST;
     goto error;
 
+error_enum_variant_not_found:
+    vm_err = MENAI_ERR_ENUM_VARIANT_NOT_FOUND;
+    goto error;
+
+error_exhaustive_switch:
+    vm_err = MENAI_ERR_EXHAUSTIVE_SWITCH;
+    goto error;
+
+error_hex_even_length:
+    vm_err = MENAI_ERR_HEX_EVEN_LENGTH;
+    goto error;
+
 error_index_out_of_range:
     vm_err = MENAI_ERR_INDEX_OUT_OF_RANGE;
+    goto error;
+
+error_invalid_codepoint:
+    vm_err = MENAI_ERR_INVALID_CODEPOINT;
+    goto error;
+
+error_invalid_hex_char:
+    vm_err = MENAI_ERR_INVALID_HEX_CHAR;
+    goto error;
+
+error_invalid_log_base:
+    vm_err = MENAI_ERR_INVALID_LOG_BASE;
     goto error;
 
 error_invalid_radix:
@@ -10907,12 +10900,24 @@ error_invalid_utf8:
     vm_err = MENAI_ERR_INVALID_UTF8;
     goto error;
 
+error_list_elements_not_integers:
+    vm_err = MENAI_ERR_LIST_ELEMENTS_NOT_INTEGERS;
+    goto error;
+
+error_list_to_string_not_strings:
+    vm_err = MENAI_ERR_LIST_TO_STRING_NOT_STRINGS;
+    goto error;
+
 error_modulo_by_zero:
     vm_err = MENAI_ERR_MODULO_BY_ZERO;
     goto error;
 
 error_negative_argument:
     vm_err = MENAI_ERR_NEGATIVE_ARGUMENT;
+    goto error;
+
+error_negative_exponent:
+    vm_err = MENAI_ERR_NEGATIVE_EXPONENT;
     goto error;
 
 error_negative_shift:
@@ -10927,8 +10932,32 @@ error_nomem:
     vm_err = MENAI_ERR_NOMEM;
     goto error;
 
+error_not_callable:
+    vm_err = MENAI_ERR_NOT_CALLABLE;
+    goto error;
+
+error_not_single_char_string:
+    vm_err = MENAI_ERR_NOT_SINGLE_CHAR_STRING;
+    goto error;
+
+error_not_symbol:
+    vm_err = MENAI_ERR_NOT_SYMBOL;
+    goto error;
+
 error_offset_out_of_bounds:
     vm_err = MENAI_ERR_OFFSET_OUT_OF_BOUNDS;
+    goto error;
+
+error_overflow:
+    vm_err = MENAI_ERR_OVERFLOW;
+    goto error;
+
+error_range_zero_step:
+    vm_err = MENAI_ERR_RANGE_ZERO_STEP;
+    goto error;
+
+error_shift_too_large:
+    vm_err = MENAI_ERR_SHIFT_TOO_LARGE;
     goto error;
 
 error_slice_end_out_of_range:
@@ -10943,8 +10972,28 @@ error_slice_start_out_of_range:
     vm_err = MENAI_ERR_SLICE_START_OUT_OF_RANGE;
     goto error;
 
+error_struct_arity_mismatch:
+    vm_err = MENAI_ERR_STRUCT_ARITY_MISMATCH;
+    goto error;
+
+error_struct_field_not_found:
+    vm_err = MENAI_ERR_STRUCT_FIELD_NOT_FOUND;
+    goto error;
+
+error_truncated_leb128:
+    vm_err = MENAI_ERR_TRUNCATED_LEB128;
+    goto error;
+
 error_unhashable_key:
     vm_err = MENAI_ERR_UNHASHABLE_KEY;
+    goto error;
+
+error_unimplemented_opcode:
+    vm_err = MENAI_ERR_UNIMPLEMENTED_OPCODE;
+    goto error;
+
+error_user_error:
+    vm_err = MENAI_ERR_USER_ERROR;
     goto error;
 
 error_value_out_of_range:

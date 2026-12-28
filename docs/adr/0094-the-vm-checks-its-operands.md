@@ -41,8 +41,10 @@ site: a failing check jumps to one label per type, at the foot of
 `execute_loop` beside the `error:` label, where `vm_err`, `vm_expected_type`
 and the jump to the unwind are stated once.  A check therefore costs one
 conditional branch in the body instead of the two stores and a branch it cost
-inline, and the same idiom covers the error codes a body raises at three sites
-or more (`error_nomem` and its siblings).
+inline.  Every error code a body names has a label there the same way
+(`error_nomem` and its siblings), and a site that has more to say says it before
+the jump: it sets the field the code is reported with, or releases what it
+holds.  No `vm_err` assignment is written outside the label blocks.
 
 The check was generated when this decision was first taken: the operand
 contract table that ADR-0084 made the single description of what an opcode

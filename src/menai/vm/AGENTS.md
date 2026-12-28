@@ -501,11 +501,13 @@ the value for the read that follows.
 
 The raise lives once per type in a block at the foot of `execute_loop`, beside the `error:`
 label, so a check costs one conditional branch and the three statements that set the error are
-written once.  A raise that a body makes at three sites or more gets a label the same way
-(`error_nomem` and its siblings); one that releases something or sets a context field first
-keeps its own two lines, because it is not the same tail.  The labels are not a macro, and a
-`goto` to one is a plain branch, so nothing rewrites or re-resolves an operand behind the
-body's back and an arm with no check is visible as one. See
+written once.  Every other code a body raises has a label of its own there (`error_nomem` and
+its siblings), and a site that has more to say puts that before the jump: it sets the field the
+code is reported with — `vm_arity_expected`, `vm_expected_type`, `vm_user_value` — or releases
+what it holds, then jumps.  Nothing but the jump is duplicated, and a `vm_err` assignment
+appears in the file only in the label blocks.  The labels are not a macro, and a `goto` to one
+is a plain branch, so nothing rewrites or re-resolves an operand behind the body's back and an
+arm with no check is visible as one. See
 [ADR-0094](../../../docs/adr/0094-the-vm-checks-its-operands.md) and
 [ADR-0091](../../../docs/adr/0091-the-vm-is-the-embedding-boundary.md).
 

@@ -134,10 +134,12 @@ Internal structure changes:
   arm says what it checks.  The contract tuple on `_op`, the generated `MENAI_CHECK_OP_*`
   macros and the build's totality check on that table are gone; `python -m tools.opcode_audit`
   lists the arms that read an operand and raise nothing.
-- The raises those checks make are one shared block per type, reached by a `goto`, and the
-  same is done for the error codes a body raises at three sites or more (`error_nomem` and
-  its siblings): the text of the VM's object file is 10% smaller than with the tails written
-  inline at every site, and the checks are a branch each.
+- Every raise in the VM is one shared block per type, or per error code, reached by a `goto`:
+  a body sets what is specific to the failure — the expected type, the arity, the raised value —
+  releases what it must, and jumps, so the code is stated once and the check is a branch.  The
+  VM's object text is 10% smaller than with the same raise written out at each site.
+- `integer-bit-or` raised an allocation failure without an error code, so a failed allocation
+  there returned a NULL result with the code left at zero.
 
 ## v0.13.0 (2026-11-30)
 
