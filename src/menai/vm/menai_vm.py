@@ -117,8 +117,11 @@ class MenaiVM:
         Return timing data from the most recent execute() call.
 
         Returns a dict with:
-            "convert_ns" — nanoseconds converting Python CodeObject to native.
+            "convert_ns" — nanoseconds converting the Python CodeObject to native.
             "execute_ns" — nanoseconds in VM execution.
+            "result_ns" — nanoseconds converting the result to a Python value;
+                a structured result pays a boxed object per element here, so
+                this can dwarf execute_ns when a large value is returned.
         """
         return cast(dict[str, int], _c_vm_get_timing_data(self._state))
 

@@ -1309,9 +1309,10 @@ typedef struct MenaiVMState {
      */
     MenaiVMError error;
 
-    /* Timing data — last execute call's conversion and execution times in nanoseconds. */
+    /* Timing data — last execute call's conversion, execution and result times in nanoseconds. */
     uint64_t _convert_time_ns;
     uint64_t _execute_time_ns;
+    uint64_t _result_time_ns;
 
 #ifdef MENAI_DEBUG_LEAKS
     MenaiLeakSet _leak_set;

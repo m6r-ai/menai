@@ -2280,7 +2280,7 @@ menai_vm_c_execute(PyObject *self, PyObject *args)
 
     PyObject *slow = menai_value_to_slow_value(vs, result);
     _t1 = perf_counter_ns();
-    vs->_convert_time_ns += (uint64_t)(_t1 - _t0);
+    vs->_result_time_ns = (uint64_t)(_t1 - _t0);
 
     menai_value_release(vs, result);
     return slow;
@@ -2676,8 +2676,11 @@ menai_vm_c_get_trace_data(PyObject *self, PyObject *capsule)
  * menai_vm_c_get_timing_data — Python-callable wrapper.
  *
  * get_timing_data(state_capsule) returns a dict with:
- *   "convert_ns" — nanoseconds spent converting Python CodeObject to native.
+ *   "convert_ns" — nanoseconds spent converting the Python CodeObject to native.
  *   "execute_ns" — nanoseconds spent in VM execution.
+ *   "result_ns" — nanoseconds spent converting the result to a Python value
+ *                 (menai_value_to_slow_value, which boxes every element of a
+ *                 structured result).
  * Times are from the most recent execute() call.
  */
 static PyObject *
@@ -2697,23 +2700,31 @@ menai_vm_c_get_timing_data(PyObject *self, PyObject *capsule)
     PyObject *convert_val = PyLong_FromUnsignedLongLong(vs->_convert_time_ns);
     PyObject *execute_key = PyUnicode_FromString("execute_ns");
     PyObject *execute_val = PyLong_FromUnsignedLongLong(vs->_execute_time_ns);
+    PyObject *result_key = PyUnicode_FromString("result_ns");
+    PyObject *result_val = PyLong_FromUnsignedLongLong(vs->_result_time_ns);
 
-    if (!convert_key || !convert_val || !execute_key || !execute_val) {
+    if (!convert_key || !convert_val || !execute_key || !execute_val ||
+            !result_key || !result_val) {
         Py_XDECREF(convert_key);
         Py_XDECREF(convert_val);
         Py_XDECREF(execute_key);
         Py_XDECREF(execute_val);
+        Py_XDECREF(result_key);
+        Py_XDECREF(result_val);
         Py_DECREF(result);
         return NULL;
     }
 
     PyDict_SetItem(result, convert_key, convert_val);
     PyDict_SetItem(result, execute_key, execute_val);
+    PyDict_SetItem(result, result_key, result_val);
 
     Py_DECREF(convert_key);
     Py_DECREF(convert_val);
     Py_DECREF(execute_key);
     Py_DECREF(execute_val);
+    Py_DECREF(result_key);
+    Py_DECREF(result_val);
 
     return result;
 }
@@ -3725,7 +3736,7 @@ static PyMethodDef menai_vm_c_methods[] = {
         "get_timing_data",
         menai_vm_c_get_timing_data,
         METH_O,
-        "Return timing data (convert_ns, execute_ns) from the last execute call."
+        "Return timing data (convert_ns, execute_ns, result_ns) from the last execute call."
     },
     {
         "fold_upcase",
