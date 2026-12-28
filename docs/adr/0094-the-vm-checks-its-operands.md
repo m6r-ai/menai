@@ -36,7 +36,13 @@ opcode's own case body.**  The check is written where the read is: a tag test
 against the type that read requires, raising `MENAI_ERR_TYPE_MISMATCH` with the
 type it required (D4).  There is no macro, no table and no call.  A body
 resolves the operand once through `operand()`, tests the value it resolved, and
-casts it for the read that follows.
+casts it for the read that follows.  The raise itself is not written at the
+site: a failing check jumps to one label per type, at the foot of
+`execute_loop` beside the `error:` label, where `vm_err`, `vm_expected_type`
+and the jump to the unwind are stated once.  A check therefore costs one
+conditional branch in the body instead of the two stores and a branch it cost
+inline, and the same idiom covers the error codes a body raises at three sites
+or more (`error_nomem` and its siblings).
 
 The check was generated when this decision was first taken: the operand
 contract table that ADR-0084 made the single description of what an opcode
