@@ -32,23 +32,89 @@ def _vm_source() -> str:
     return (base / "src" / "menai" / "vm" / "menai_vm_c.c").read_text(encoding="utf-8")
 
 
+def _skip_comment_or_literal(source: str, index: int) -> int:
+    """
+    Return the index just past the comment or literal that starts at index.
+
+    Returns index unchanged when the text there is ordinary code.  A brace
+    must be matched only in code: the dispatch cases carry comments and
+    string literals that contain braces.
+    """
+    if source.startswith("/*", index):
+        end = source.find("*/", index + 2)
+        return len(source) if end < 0 else end + 2
+
+    if source.startswith("//", index):
+        end = source.find("\n", index)
+        return len(source) if end < 0 else end
+
+    if source[index] in "\"'":
+        quote = source[index]
+        cursor = index + 1
+        while cursor < len(source):
+            if source[cursor] == "\\":
+                cursor += 2
+            elif source[cursor] == quote:
+                return cursor + 1
+            else:
+                cursor += 1
+
+        return len(source)
+
+    return index
+
+
+def _block_end(source: str, open_index: int) -> int:
+    """
+    Return the index just past the brace that closes the one at open_index.
+    """
+    depth = 0
+    cursor = open_index
+    while cursor < len(source):
+        cursor = _skip_comment_or_literal(source, cursor)
+        if cursor >= len(source):
+            break
+
+        if source[cursor] == "{":
+            depth += 1
+        elif source[cursor] == "}":
+            depth -= 1
+            if depth == 0:
+                return cursor + 1
+
+        cursor += 1
+
+    return len(source)
+
+
 def _case_body(source: str, opcode: Opcode) -> str | None:
     """
     Return the body of the `case OP_<NAME>: { ... }` block for opcode.
 
-    The body runs from the case label to the closing brace at the same
-    indentation.  Returns None if the opcode has no case block.
+    The body is the brace-matched block that follows the label, which is how a
+    case of the dispatch switch is written.  A case with no braced block runs
+    to the next case label.  Returns None if the opcode has no case label.
     """
     label = f"case OP_{opcode.name}:"
     start = source.find(label)
     if start < 0:
         return None
 
-    end = source.find("\n        }", start)
-    if end < 0:
-        return None
+    cursor = start + len(label)
+    while cursor < len(source):
+        cursor = _skip_comment_or_literal(source, cursor)
+        if cursor >= len(source):
+            break
 
-    return source[start:end]
+        if source[cursor] == "{":
+            return source[start:_block_end(source, cursor)]
+
+        if source.startswith("case OP_", cursor) or source.startswith("default:", cursor):
+            break
+
+        cursor += 1
+
+    return source[start:cursor]
 
 
 def _macro_body(source: str, opcode: Opcode) -> str | None:
