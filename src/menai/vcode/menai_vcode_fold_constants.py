@@ -249,7 +249,8 @@ def _fold_once(func: MenaiVCodeFunction) -> tuple[MenaiVCodeFunction, bool]:
     # runs to a fixed point so a chain of copies is followed to its constant
     # source, and it is positional: the source must be constant at the copy's
     # own index, not merely somewhere in the function.
-    reaching = _ReachingDefinitions(instrs)
+    entry_regs = frozenset(func.param_reg_ids) | frozenset(func.free_var_reg_ids)
+    reaching = _ReachingDefinitions(instrs, entry_regs)
     changed = True
     while changed:
         changed = False
@@ -329,18 +330,25 @@ def _fold_once(func: MenaiVCodeFunction) -> tuple[MenaiVCodeFunction, bool]:
         for reg_id, defs in const_defs.items():
             if reg_id in loop_carried:
                 continue
+            # A parameter or free variable is also defined at entry, by the
+            # caller, so that entry definition always looks like an alternative
+            # that survives; removing a body definition of it would leave the
+            # register holding the caller's value where the constant belongs.
+            if reg_id in entry_regs:
+                continue
 
+            folded = folded_use_indices.get(reg_id, set())
             for def_idx in defs:
-                if def_idx in remove_indices:
+                if def_idx < 0 or def_idx in remove_indices:
                     continue
 
-                folded = folded_use_indices.get(reg_id, set())
+                # A definition may be dropped only when no unfolded use can
+                # observe it: a use it reaches with no other definition of the
+                # register on the way, and which was not folded.
                 if all(
                     use_idx in folded
                     or use_idx in remove_indices
-                    or reaching.has_surviving_alternative(
-                        reg_id, def_idx, use_idx, remove_indices
-                    )
+                    or not reaching.reaches(def_idx, use_idx)
                     for use_idx in use_indices.get(reg_id, [])
                 ):
                     remove_indices.add(def_idx)
@@ -700,33 +708,39 @@ def _evaluate_constant_builtins(
     return result
 
 
+# The definition index of a register the caller defines before the first
+# instruction (a parameter or a free variable).  It sorts before every
+# instruction index, so a use is always after it.
+ENTRY_DEF_INDEX = -1
+
+
 class _ReachingDefinitions:
     """
     Answers which definition of a register reaches a given instruction.
 
-    VCode is a flat instruction list in reverse-post-order with forward jumps
-    plus explicit back-edges to a loop entry label.  A register may be defined
-    more than once — a loop-carried variable has a seed before the loop and a
-    definition on the back-edge — so "the value of r at instruction i" depends
-    on position, not merely on the set of definitions of r.
-
     The question this class answers is: can the definition at index `d` be the
-    one that produced the value read at index `i`?  Two routes exist:
+    one that produced the value read at index `i`?  It is answered in the
+    reaching-definitions sense, over the instruction list's control-flow graph:
+    a definition reaches an instruction when some path runs from the one to the
+    other without passing another definition of the same register.
 
-    - Forward: `d < i` and no label between them is a jump target.  Control can
-      only fall through from `d` to `i`, so `d` is the reaching definition.
-      A label between them may be entered from elsewhere, so a definition
-      before it does not necessarily reach past it.
-    - Backward: a back-edge jumps from some index after `i` to a label at or
-      before `i`, and `d` lies between that label and the jump.  The loop body
-      then re-executes, so `d` reaches `i` on the next iteration.
+    The graph is built from the instructions themselves — fall-through, jump
+    and conditional-jump targets, switch targets, and return and raise ending
+    a path — rather than from their positions in the list, so a back-edge is
+    just another edge: a definition inside a loop reaches the instruction that
+    follows it *and* the uses earlier in the body on the next iteration, and a
+    definition before the loop reaches the loop body only until the body
+    redefines the register.
 
-    A definition inside a loop body does *not* reach a use that precedes it
-    within the same iteration, which is what makes it safe to fold a seed
-    without folding the variable's uses inside the loop.
+    A parameter or free variable is defined at entry by its caller, which is a
+    definition with no instruction of its own (ENTRY_DEF_INDEX).
     """
 
-    def __init__(self, instrs: tuple[MenaiVCodeInstr, ...]) -> None:
+    def __init__(
+        self,
+        instrs: tuple[MenaiVCodeInstr, ...],
+        entry_regs: frozenset[int] = frozenset(),
+    ) -> None:
         self._instrs = instrs
 
         # Register id → number of instructions that define it.
@@ -738,12 +752,18 @@ class _ReachingDefinitions:
         # instruction list into a scan of the two or three definitions that exist.
         self._defs_by_reg: dict[int, list[int]] = {}
 
-        # Instruction index → label name defined there.
-        self._label_at: dict[int, str] = {}
+        # A function's parameters and free variables are defined at entry, by
+        # the caller, before the first instruction.  That definition has no
+        # instruction index; it is recorded at ENTRY_DEF_INDEX, which sorts
+        # before every instruction, so a register the body also assigns has no
+        # single definition and the assignment is not folded into the uses the
+        # parameter's own value reaches.
+        for reg_id in entry_regs:
+            self._def_counts[reg_id] = self._def_counts.get(reg_id, 0) + 1
+            self._defs_by_reg.setdefault(reg_id, []).append(ENTRY_DEF_INDEX)
+
         # Label name → instruction index it appears at.
         self._label_index: dict[str, int] = {}
-        # Label name → indices of instructions that jump to it.
-        self._jump_sources: dict[str, list[int]] = {}
 
         for idx, instr in enumerate(instrs):
             defs, _ = _defs_uses(instr)
@@ -752,12 +772,9 @@ class _ReachingDefinitions:
                 self._defs_by_reg.setdefault(reg_id, []).append(idx)
 
             if isinstance(instr, MenaiVCodeLabel):
-                self._label_at[idx] = instr.name
                 self._label_index[instr.name] = idx
-                continue
 
-            for label in self._targets(instr):
-                self._jump_sources.setdefault(label, []).append(idx)
+        self._reachable_from_def = self._build_reachability()
 
     @staticmethod
     def _targets(instr: MenaiVCodeInstr) -> tuple[str, ...]:
@@ -773,113 +790,86 @@ class _ReachingDefinitions:
 
         return ()
 
-    def _entered_before(self, idx: int, limit: int) -> bool:
+    def _successor_indices(self) -> list[tuple[int, ...]]:
         """
-        Return True if the label at idx can be entered from before `limit`.
+        Return the control-flow successors of every instruction index.
 
-        A label is a point control can arrive at from elsewhere.  It only
-        interrupts a fall-through from an earlier instruction to a later one
-        when some jump into it originates before that later instruction: a jump
-        from beyond it is a back-edge that closes a loop starting at the label,
-        and cannot be how control arrived at the later instruction on the path
-        being considered.
+        The successors of a jump are its target labels (the label's own index,
+        where control resumes); a conditional jump also falls through to the
+        next instruction, and a switch to its target labels only.  A return or
+        a raise ends the path.  Anything else falls through.
         """
-        name = self._label_at.get(idx)
-        if name is None:
-            return False
+        count = len(self._instrs)
+        successors: list[tuple[int, ...]] = []
+        for idx, instr in enumerate(self._instrs):
+            if isinstance(instr, (MenaiVCodeReturn, MenaiVCodeRaise)):
+                successors.append(())
+                continue
 
-        return any(source < limit for source in self._jump_sources.get(name, ()))
+            targets = self._targets(instr)
+            if not targets:
+                out = [idx + 1]
+
+            else:
+                out = [self._label_index[name] for name in targets if name in self._label_index]
+                if isinstance(instr, (MenaiVCodeJumpIfTrue, MenaiVCodeJumpIfFalse)):
+                    out.append(idx + 1)
+
+            successors.append(tuple(index for index in out if index < count))
+
+        return successors
+
+    def _build_reachability(self) -> set[tuple[int, int]]:
+        """
+        Return the (definition index, index) pairs at which a value can be read.
+
+        Each definition is walked forward through the successor graph, stopping
+        at any instruction that defines the same register again: that is what a
+        definition reaches in the reaching-definitions sense.  A parameter's
+        entry definition (ENTRY_DEF_INDEX) starts at the first instruction.
+        """
+        successors = self._successor_indices()
+
+        defined_at: dict[int, set[int]] = {}
+        for reg_id, def_idxs in self._defs_by_reg.items():
+            for def_idx in def_idxs:
+                if def_idx != ENTRY_DEF_INDEX:
+                    defined_at.setdefault(def_idx, set()).add(reg_id)
+
+        reachable: set[tuple[int, int]] = set()
+        for reg_id, def_idxs in self._defs_by_reg.items():
+            for def_idx in def_idxs:
+                if def_idx == ENTRY_DEF_INDEX:
+                    stack = [0] if self._instrs else []
+
+                else:
+                    stack = list(successors[def_idx])
+
+                seen: set[int] = set()
+                while stack:
+                    idx = stack.pop()
+                    if idx in seen:
+                        continue
+
+                    seen.add(idx)
+                    if reg_id in defined_at.get(idx, ()):
+                        continue
+
+                    reachable.add((def_idx, idx))
+                    stack.extend(successors[idx])
+
+        return reachable
 
     def reaches(self, def_idx: int, use_idx: int) -> bool:
-        """
-        Return True if a definition at def_idx can reach use_idx.
-
-        Only position is considered here; the caller supplies the definitions.
-        """
-        if def_idx == use_idx:
-            return False
-
-        if def_idx < use_idx:
-            return not any(
-                self._entered_before(idx, use_idx) for idx in range(def_idx + 1, use_idx)
-            )
-
-        # def_idx > use_idx: reachable only through a back-edge.  The jump must
-        # originate at or after the definition and target a label at or before
-        # the use, and the definition must lie inside the loop body that the
-        # back-edge closes — between the target label and the jump.  A
-        # definition outside that span is not re-executed by the back-edge, so
-        # the jump does not carry it to the use.
-        for name, sources in self._jump_sources.items():
-            target = self._label_index.get(name)
-            if target is None or target > use_idx:
-                continue
-
-            if target < def_idx and any(source >= def_idx for source in sources):
-                return True
-
-        return False
+        """Return True if the definition at def_idx can be observed at use_idx."""
+        return (def_idx, use_idx) in self._reachable_from_def
 
     def definition_reaches(self, reg_id: int, def_idx: int, use_idx: int) -> bool:
-        """
-        Return True if the definition at def_idx can be observed at use_idx.
-
-        A register with exactly one definition reaches every use, whatever lies
-        between them: no other instruction can have written the register, so
-        the sole definition is the only value the use can read.  The positional
-        test is only needed to disambiguate between competing definitions.
-        """
-        if self._def_counts.get(reg_id, 0) == 1:
-            return def_idx != use_idx
-
-        return self.reaches(def_idx, use_idx)
-
-    def reaches_by_fallthrough(self, def_idx: int, use_idx: int) -> bool:
-        """
-        Return True if def_idx reaches use_idx by falling straight through.
-
-        This is a stronger condition than `reaches`: the definition precedes
-        the use with no jump target between them, so control reaches the use
-        from the definition on the direct path.  A definition that reaches a
-        use only through a back-edge does not satisfy this, because the
-        back-edge covers later iterations only — the first iteration still
-        arrives from the fall-through definition.
-        """
-        if def_idx >= use_idx:
+        """Return True if the definition at def_idx of reg_id reaches use_idx."""
+        if def_idx not in self._defs_by_reg.get(reg_id, ()):
             return False
 
-        return not any(
-            self._entered_before(idx, use_idx) for idx in range(def_idx + 1, use_idx)
-        )
-
-    def has_surviving_alternative(
-        self,
-        reg_id: int,
-        def_idx: int,
-        use_idx: int,
-        removed: set[int],
-    ) -> bool:
-        """
-        Return True if some other definition reaching use_idx will survive.
-
-        This is the condition under which def_idx is safe to remove: the use
-        still has a definition to read.  Every definition of the register is
-        considered, not only the constant ones, because a use reached by a
-        non-constant definition is still covered by it.  `removed` are the
-        indices already scheduled for removal.
-
-        The alternative must reach the use by fall-through.  A definition that
-        reaches it only through a back-edge covers later iterations but not the
-        first, so it cannot stand in for a definition on the entry path.
-        """
-        for other_idx in self._defs_by_reg.get(reg_id, ()):
-            if other_idx == def_idx or other_idx in removed:
-                continue
-
-            if self.reaches_by_fallthrough(other_idx, use_idx):
-                return True
-
-        return False
+        return (def_idx, use_idx) in self._reachable_from_def
 
     def constant_at(
         self,

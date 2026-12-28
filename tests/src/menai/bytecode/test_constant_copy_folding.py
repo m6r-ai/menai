@@ -452,3 +452,38 @@ class TestConstantCopyFoldingCorrectness:
               (evens (list 1 2 3 4 5 6)))
         """)
         assert result == [2, 4, 6]
+
+
+class TestLoopCarriedConstantNotFolded:
+    """
+    A loop-carried variable the loop reassigns is never folded to a constant.
+
+    The variable has two constant definitions — the seed before the loop and
+    the value the back edge writes — so no single constant describes it at a
+    use inside the loop: the first iteration reads the seed, later ones read
+    the back-edge value.  Folding either into such a use replaces the variable
+    with one constant on every iteration.
+    """
+
+    _LOOP = """
+        (let ((loop (lambda (n changed)
+                      (if (integer=? n 0)
+                          (list changed)
+                          (loop (integer- n 1) #t)))))
+          (list (loop 0 #f) (loop 3 #f)))
+    """
+
+    def test_seed_is_read_on_the_first_iteration(self, menai):
+        """The first pass through the loop returns the seed, not the back-edge value."""
+        assert menai.evaluate(self._LOOP) == [[False], [True]]
+
+    def test_accumulator_seeded_with_a_constant(self, menai):
+        """A loop-carried accumulator keeps its seed and its updates."""
+        result = menai.evaluate("""
+            (let ((loop (lambda (n total)
+                          (if (integer=? n 0)
+                              total
+                              (loop (integer- n 1) (integer+ total 1))))))
+              (list (loop 0 10) (loop 3 10)))
+        """)
+        assert result == [10, 13]
