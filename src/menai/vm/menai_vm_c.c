@@ -4965,14 +4965,14 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 break;
             }
 
-            MenaiString *r = alloc_menai_string(vs, a->length + b->length);
+            ssize_t la = a->length;
+            ssize_t lb = b->length;
+            MenaiString *r = alloc_menai_string(vs, la + lb);
             if (MENAI_UNLIKELY(!r)) {
                 goto error_nomem;
             }
 
-            ssize_t la = a->length;
             memcpy(r->data, a->data, (size_t)la * sizeof(uint32_t));
-            ssize_t lb = b->length;
             memcpy(r->data + la, b->data, (size_t)lb * sizeof(uint32_t));
             menai_value_release(vs, frame_regs[dest]);
             frame_regs[dest] = (MenaiValue *)r;
@@ -5066,7 +5066,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error_type_mismatch_string;
             }
 
-            MenaiString *a = (MenaiString *)a_value;
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *idx_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             if (MENAI_UNLIKELY(!IS_MENAI_INTEGER(idx_val))) {
@@ -5079,18 +5078,18 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error_type_mismatch_string;
             }
 
-            MenaiString *ch = (MenaiString *)ch_value;
-
             ssize_t idx;
             if (MENAI_UNLIKELY(menai_integer_to_inline(idx_val, &idx) < 0)) {
                 goto error_index_out_of_range;
             }
 
+            MenaiString *a = (MenaiString *)a_value;
             ssize_t slen = a->length;
             if (MENAI_UNLIKELY(idx < 0 || idx >= slen)) {
                 goto error_index_out_of_range;
             }
 
+            MenaiString *ch = (MenaiString *)ch_value;
             if (MENAI_UNLIKELY(ch->length != 1)) {
                 goto error_not_single_char_string;
             }
@@ -5146,7 +5145,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error_type_mismatch_string;
             }
 
-            MenaiString *a = (MenaiString *)a_value;
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *b = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             int src2 = (int)(word & FIELD_MASK);
@@ -5165,6 +5163,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error_slice_end_out_of_range;
             }
 
+            MenaiString *a = (MenaiString *)a_value;
             ssize_t slen = a->length;
             if (MENAI_UNLIKELY(start < 0)) {
                 goto error_negative_slice_index;
@@ -7282,7 +7281,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error_type_mismatch_vector;
             }
 
-            MenaiVector *v = (MenaiVector *)v_value;
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *idx_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             if (MENAI_UNLIKELY(!IS_MENAI_INTEGER(idx_val))) {
@@ -7294,6 +7292,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error_index_out_of_range;
             }
 
+            MenaiVector *v = (MenaiVector *)v_value;
             ssize_t vlen = v->length;
             if (MENAI_UNLIKELY(idx < 0 || idx >= vlen)) {
                 goto error_index_out_of_range;
@@ -7312,7 +7311,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error_type_mismatch_vector;
             }
 
-            MenaiVector *v = (MenaiVector *)v_value;
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *idx_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             if (MENAI_UNLIKELY(!IS_MENAI_INTEGER(idx_val))) {
@@ -7326,6 +7324,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error_index_out_of_range;
             }
 
+            MenaiVector *v = (MenaiVector *)v_value;
             ssize_t vlen = v->length;
             if (MENAI_UNLIKELY(idx < 0 || idx >= vlen)) {
                 goto error_index_out_of_range;
@@ -7405,7 +7404,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error_type_mismatch_vector;
             }
 
-            MenaiVector *v = (MenaiVector *)v_value;
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *start_val = (MenaiValue *)operand(constants_items, frame_regs, src1, tag & 2);
             int src2 = (int)(word & FIELD_MASK);
@@ -7414,6 +7412,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error_type_mismatch_integer;
             }
 
+            MenaiVector *v = (MenaiVector *)v_value;
             ssize_t vlen = v->length;
 
             ssize_t start;
@@ -7464,9 +7463,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error_type_mismatch_vector;
             }
 
-            MenaiVector *a = (MenaiVector *)a_value;
-            MenaiVector *b = (MenaiVector *)b_value;
-
             /*
              * Append in place when nothing else can observe the receiver.  The
              * conditions are OP_STRING_CONCAT's and OP_BYTES_CONCAT's: dest ==
@@ -7484,6 +7480,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
              * A vector is not hashable, so unlike bytes and strings there is no
              * cached hash to clear.
              */
+            MenaiVector *a = (MenaiVector *)a_value;
+            MenaiVector *b = (MenaiVector *)b_value;
             if ((tag & 1) == 0 && dest == src0 && !a->owner && b != a &&
                     menai_get_pool_header((void *)a)->ob_refcnt == 1) {
                 if (MENAI_UNLIKELY(menai_vector_append_slot(vs, &frame_regs[dest], b) < 0)) {
@@ -7536,7 +7534,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
             int found = 0;
-            for (ssize_t i = 0; i < a->length; i++) {
+            ssize_t a_len = a->length;
+            for (ssize_t i = 0; i < a_len; i++) {
                 if (menai_value_equal(a->data[i], item)) {
                     found = 1;
                     break;
@@ -7559,7 +7558,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
             ssize_t found = -1;
-            for (ssize_t i = 0; i < a->length; i++) {
+            ssize_t a_len = a->length;
+            for (ssize_t i = 0; i < a_len; i++) {
                 if (menai_value_equal(a->data[i], item)) {
                     found = i;
                     break;
@@ -9150,7 +9150,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error_type_mismatch_set;
             }
 
-            MenaiSet *a = (MenaiSet *)a_value;
             int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
             MenaiValue *item = operand(constants_items, frame_regs, src1, tag & 2);
             hash_t h = menai_value_hash(item);
@@ -9158,6 +9157,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 goto error_unhashable_key;
             }
 
+            MenaiSet *a = (MenaiSet *)a_value;
             ssize_t remove_idx = menai_ht_lookup(&a->ht, item, h);
             if (remove_idx < 0) {
                 MenaiValue *val = (MenaiValue *)a;
@@ -9175,8 +9175,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
              * after the removed one shift down, so every stored index changes and the
              * table is rebuilt in its existing allocation.
              */
-            if ((tag & 1) == 0 && dest == src0 &&
-                    menai_get_pool_header((void *)a)->ob_refcnt == 1) {
+            if ((tag & 1) == 0 && dest == src0 && menai_get_pool_header((void *)a)->ob_refcnt == 1) {
                 MenaiSetElement *removed = a->elements[remove_idx];
                 menai_ht_clear(&a->ht);
 
@@ -9237,8 +9236,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             MenaiSet *a = (MenaiSet *)a_value;
-            MenaiSet *b = (MenaiSet *)b_value;
             ssize_t na = a->length;
+            MenaiSet *b = (MenaiSet *)b_value;
             ssize_t nb = b->length;
             ssize_t cap = na + nb;
 
@@ -9320,7 +9319,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             MenaiSet *a = (MenaiSet *)a_value;
-            MenaiSet *b = (MenaiSet *)b_value;
             ssize_t na = a->length;
 
             /*
@@ -9329,6 +9327,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
              * surviving members are compacted down and the table is rebuilt in its
              * existing allocation, because every stored index changes.
              */
+            MenaiSet *b = (MenaiSet *)b_value;
             if ((tag & 1) == 0 && dest == src0 && b != a &&
                     menai_get_pool_header((void *)a)->ob_refcnt == 1) {
                 /*
@@ -9402,7 +9401,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
             }
 
             MenaiSet *a = (MenaiSet *)a_value;
-            MenaiSet *b = (MenaiSet *)b_value;
             ssize_t na = a->length;
 
             /*
@@ -9411,6 +9409,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
              * members are compacted down and the table is rebuilt in its existing
              * allocation.
              */
+            MenaiSet *b = (MenaiSet *)b_value;
             if ((tag & 1) == 0 && dest == src0 && b != a &&
                     menai_get_pool_header((void *)a)->ob_refcnt == 1) {
                 menai_ht_clear(&a->ht);
