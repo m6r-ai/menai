@@ -289,19 +289,17 @@ See [ADR-0036](../../docs/adr/0036-predicate-fold-may-consume-interprocedural-fa
 ### The type-signature table is the builtins' operand and result contract
 
 `BUILTIN_TYPE_SIGNATURES` is the only place the compiler learns a builtin's argument and
-result types, and both are consumed as proven facts. An operand an opcode reads as a given
-type must be declared as that type, because the declaration is what the VM's generated
-operand check enforces: the opcode raises on a mismatch where the declaration is specific,
-and imposes nothing where it is `any`. The result type becomes the call's proven fact, which
-predicate folding consumes.
+result types, and both are consumed as proven facts. The declaration is also what the VM's
+operand check is written against: an opcode whose case arm tests an operand raises on a
+mismatch where the signature names a type, and imposes nothing where it is `any`. The result
+type becomes the call's proven fact, which predicate folding consumes.
 
 Declaring `any` is safe and forfeits optimisation and checking; declaring a specific type
 that is wrong raises on a correct program. Every declared result type is checked against the
 type the builtin actually produces, so drift fails a test.
 
-The per-opcode operand contract is the projection of the same declarations into the VM,
-generated mechanically so no position the table declares can be left unchecked; an
-undeclared contract is a build failure rather than a silent pass.
+Nothing generates the checks in the VM from this table: each is written by hand in the opcode's
+case arm, so a signature and the check beside the read have to be kept in step by the author.
 See [ADR-0094](../../docs/adr/0094-the-vm-checks-its-operands.md), which supersedes
 [ADR-0084](../../docs/adr/0084-the-signature-table-describes-what-the-vm-checks.md).
 

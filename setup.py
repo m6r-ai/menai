@@ -108,15 +108,11 @@ extensions = [
                   "-falign-functions=32", "-falign-loops=32"]
         ),
         define_macros=(
-            [("MENAI_CHECKED", "1")] if os.environ.get("MENAI_CHECKED") else []
-        ) + (
             [("MENAI_DEBUG_LEAKS", "1")] if os.environ.get("MENAI_DEBUG_LEAKS") else []
         ) + (
             [("MENAI_DEBUG_MAGIC", "1")] if os.environ.get("MENAI_DEBUG_MAGIC") else []
         ) + (
             [("MENAI_DEBUG_GC", "1")] if os.environ.get("MENAI_DEBUG_GC") else []
-        ) + (
-            [("MENAI_DEBUG_TYPES", "1")] if os.environ.get("MENAI_DEBUG_TYPES") else []
         ),
     ),
 ]

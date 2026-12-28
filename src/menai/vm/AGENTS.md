@@ -484,34 +484,43 @@ See [ADR-0048](../../../docs/adr/0048-vm-errors-carry-structured-diagnostic-cont
 
 ## The operand contract is the safety boundary
 
-The VM checks every source position its operand contract declares, at the point of use and
-before the opcode body reads it, so a wrong-typed operand raises `MENAI_ERR_TYPE_MISMATCH`
-rather than being reinterpreted. The check is generated from the contract table
-(`tools/gen_opcode_defs.py` emits one `MENAI_CHECK_OP_<name>` per opcode) and expanded before
-the first read the contract discharges — which, in a body whose fast path is itself a tag test,
-is the top of the slow path rather than the first statement of the case. An operand is never
-dereferenced before its type is established, by the tag test or by the check. See
+The VM checks every operand its opcodes read, at the point of use and before the read it
+discharges, so a wrong-typed operand raises `MENAI_ERR_TYPE_MISMATCH` rather than being
+reinterpreted. The check is four lines of C written in the case body beside the read: resolve
+the position once through `operand()`, test the value you resolved, cast it for the read that
+follows. There is no macro and no generated table, so nothing rewrites or re-resolves an
+operand behind the body's back, and an arm with no check is visible as one. See
 [ADR-0094](../../../docs/adr/0094-the-vm-checks-its-operands.md) and
 [ADR-0091](../../../docs/adr/0091-the-vm-is-the-embedding-boundary.md).
 
-Every memory-safety assumption an opcode makes must therefore be discharged by one of three
-means, and an assumption discharged by none of them is a defect rather than an
-optimisation:
+An operand is never dereferenced before its type is established, by the tag test or by the
+check. Where the body's fast path is itself a tag test — "both operands are inline integers?"
+— the check sits at the top of the slow path rather than in front of the fast one, because the
+tag test is already the proof that path needs; `OP_INTEGER_DIV`, `OP_INTEGER_MOD` and the two
+shifts take that shape too, raising the error the fast path can raise before the check is
+reached.
 
-- **declared** in the operand contract, which is what the generated check enforces;
-- **proven** by `menai_validate` before execution, which is where bounds that a declaration
+Every memory-safety assumption an opcode makes must therefore be discharged by one of three
+means, and an assumption discharged by none of them is a defect rather than an optimisation:
+
+- **checked** in the case body, which is where a tag class the opcode reads belongs;
+- **proven** by `menai_validate` before execution, which is where bounds the instruction
   cannot express belong;
 - **checked and raised** in the opcode body, which is what a shape-dependent read does.
 
-A declaration is a tag class, not a shape. Declaring `struct` licenses the fact that the
+A tag check is a tag class, not a shape. Testing `IS_MENAI_STRUCT` licenses the fact that the
 value is a struct, not that `items[i]` is in range, not that its `struct_type` is the one the
 instruction names, and not that a string is long enough for an index the same instruction
 carries. Pin the shape in the body, or prove it in validation.
 
-The check is the only configuration: there is no build that omits it, so there is no
-`MENAI_CHECKED` or `MENAI_DEBUG_TYPES` switch to keep in step. The remaining `MENAI_DEBUG_*`
-configurations (leaks, magic, GC) are oracles for this project's own bugs and may abort.
-Do not confuse them with the operand check, which raises and never aborts.
+Nothing generates the checks and nothing counts them, so adding an opcode means writing its
+checks too. `python -m tools.opcode_audit` lists every arm that reads an operand and raises
+nothing: the `*_P` predicates it names are safe, and any other row is a missing check.
+
+The check is the only configuration: there is no build that omits it, so there is no switch to
+keep in step. The `MENAI_DEBUG_*` configurations (leaks, magic, GC) are oracles for this
+project's own bugs and may abort. Do not confuse them with the operand check, which raises and
+never aborts.
 
 ## The public interface is `menai_vm.h`
 

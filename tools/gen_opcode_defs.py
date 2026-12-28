@@ -3,17 +3,13 @@ Generate C opcode #define header from the Python Opcode enum.
 
 Reads src/menai/bytecode/menai_bytecode.py, extracts every Opcode member, and
 writes the corresponding C definitions to src/menai/vm/menai_vm_opcodes.h:
-the opcode values, the per-opcode constant-foldability masks, the per-opcode
-operand-type contracts, and the per-opcode operand checks.
+the opcode values, the per-opcode constant-foldability masks, the opcode names
+and the type identifiers a failing operand check reports.
 
-The operand-type contract is what the interpreter checks each operand read
-against, so the emitted table is the whole specification of those checks: one
-table drives every position, and a position the table does not declare has no
-check.  An opcode that takes operands but declares no contract therefore fails
-the build outright rather than being silently unchecked.  The per-opcode check
-macros are that same table, reshaped into one expansion per opcode so the
-interpreter's case bodies test a known position against a known type rather
-than looping over the instruction's positions.
+The operand checks themselves are written in the case bodies of menai_vm_c.c,
+beside the read each one discharges; the header carries only the MENAI_OPT_*
+identifiers naming the type such a check required, numbered in the order
+TYPE_NAMES lists the types.
 
 The result type of an opcode-backed builtin is read from the type-signature
 table, which is its authority, rather than declared a second time beside the
@@ -43,14 +39,6 @@ _MASK_NAMES = {
     "_FOLD_SRC01": 0b011,
     "_FOLD_SRC012": 0b111,
 }
-
-_NONE_TYPE_NAMES = {"", "any", "None"}
-
-# A types token of exactly this string declares that the opcode imposes no
-# requirement on any position.  It is distinct from declaring no types at all,
-# which means the contract has never been audited and no operand read of the
-# opcode is justified by it.
-_NO_REQUIREMENT = "-"
 
 def _module_assignments(path: Path) -> dict[str, ast.expr]:
     """
@@ -220,27 +208,6 @@ def _check_result_types(
         sys.exit(1)
 
 
-def _parse_types(token: str) -> tuple[str, ...]:
-    """
-    Parse the inner text of an operand-type tuple into type names.
-
-    Returns a tuple parallel to the opcode's operands, where an empty string
-    stands for "this position imposes no requirement".
-    """
-    if not token.strip():
-        return ()
-
-    if token.strip().strip("'\"") == _NO_REQUIREMENT:
-        return (_NO_REQUIREMENT,)
-
-    names = []
-    for element in token.split(","):
-        name = element.strip().strip("'\"")
-        names.append("" if name in _NONE_TYPE_NAMES else name)
-
-    return tuple(names)
-
-
 def main() -> None:
     """
     Read the Opcode enum from menai_bytecode.py and write C definitions to
@@ -253,15 +220,13 @@ def main() -> None:
 
     source = bytecode_path.read_text(encoding="utf-8")
 
-    # Match: NAME = _op(<int>[, <arg_count>[, <const_mask>[, (<types>)]])
+    # Match: NAME = _op(<int>[, <arg_count>[, <const_mask>]])
     # The later groups are optional.  const_mask may be a literal integer or a
-    # named constant resolved via _MASK_NAMES; types is a tuple of type-name
-    # literals or None.
+    # named constant resolved via _MASK_NAMES.
     pattern = re.compile(
         r"^\s+([A-Z][A-Z0-9_]*)\s*=\s*_op\(\s*(\d+)"
         r"\s*(?:,\s*(\d+)"
-        r"\s*(?:,\s*([A-Za-z0-9_]+)"
-        r"\s*(?:,\s*\(([^)]*)\)\s*)?)?)?\)",
+        r"\s*(?:,\s*([A-Za-z0-9_]+))?)?\)",
         re.MULTILINE,
     )
     matches = pattern.findall(source)
@@ -310,7 +275,7 @@ def main() -> None:
         "",
     ]
 
-    for name, value, _arg_count, _const_mask, _types in matches:
+    for name, value, _arg_count, _const_mask in matches:
         c_name = f"OP_{name}"
         lines.append(f"#define {c_name} {value}")
 
@@ -328,7 +293,7 @@ def main() -> None:
     lines.append(" */")
     lines.append(f"#define MENAI_OPCODE_COUNT {max_val + 1}")
     lines.append("static const unsigned char MENAI_OPCODE_CONST_MASK[MENAI_OPCODE_COUNT] = {")
-    for name, value, _arg_count, const_mask, _types in matches:
+    for name, value, _arg_count, const_mask in matches:
         mask = resolve_mask(const_mask)
         lines.append(f"    [{value}] = {mask},  /* {name} */")
 
@@ -344,81 +309,22 @@ def main() -> None:
     lines.append(" * CRC-32 over these names, each followed by a single NUL byte.")
     lines.append(" */")
     lines.append("static const char *const MENAI_OPCODE_NAMES[MENAI_OPCODE_COUNT] = {")
-    for name, value, _arg_count, _const_mask, _types in matches:
+    for name, value, _arg_count, _const_mask in matches:
         lines.append(f'    [{value}] = "{name}",')
 
     lines.append("};")
     lines.append("")
 
-    # Operand type constants.  MENAI_OPT_UNRESTRICTED means the opcode imposes
-    # no requirement on that position, so a position left at zero is unchecked.
+    # Operand type identifiers.  A failing check reports these, and
+    # MENAI_OPT_UNRESTRICTED means the raise was not an operand check.
     lines.append("/*")
-    lines.append(" * Operand type identifiers for the per-opcode operand-type contract.")
-    lines.append(" * MENAI_OPT_UNRESTRICTED means the opcode imposes no requirement on the position.")
+    lines.append(" * Operand type identifiers for the type a failing check required.")
+    lines.append(" * MENAI_OPT_UNRESTRICTED means the raise was not an operand check.")
     lines.append(" */")
     lines.append("#define MENAI_OPT_UNRESTRICTED 0")
     for name in type_names:
         lines.append(f"#define MENAI_OPT_{name.upper()} {type_numbers[name]}")
 
-    lines.append("")
-
-    # Per-opcode operand checks.  Each macro expands to one inline tag test per
-    # source position the opcode's contract declares, so an opcode's case body
-    # runs the checks for its own positions only.  MENAI_CHECK_OPERAND is
-    # defined by the interpreter, which owns the operand resolution and the
-    # error a mismatch raises; a position the contract leaves unrestricted
-    # expands to nothing.
-    #
-    # The foldability mask says which positions may hold a constant-pool index.
-    # A position outside it never does, so its operand is resolved as a register
-    # with no test of the tag bit: the validator rejects a tag bit the mask does
-    # not permit, so the bit is zero in every instruction that can execute.
-    # Passing the literal 0 rather than the bit lets the interpreter fold the
-    # choice away.
-    lines.append("/*")
-    lines.append(" * Per-opcode operand checks: one inline tag test per declared source position.")
-    lines.append(" * MENAI_CHECK_OPERAND is defined by the interpreter, and a position the contract")
-    lines.append(" * leaves unrestricted expands to nothing.")
-    lines.append(" */")
-    for name, _value, _arg_count, const_mask, types_token in matches:
-        declared = _parse_types(types_token)
-        foldable = resolve_mask(const_mask)
-        checks = [
-            f"MENAI_CHECK_OPERAND(ci, regs, s{pos}, "
-            f"{f'(tag) & {1 << pos}' if foldable & (1 << pos) else '0'}, "
-            f"IS_MENAI_{type_name.upper()}, MENAI_OPT_{type_name.upper()})"
-            for pos, type_name in enumerate(declared)
-            if type_name not in ("", _NO_REQUIREMENT)
-        ]
-        params = "(ci, regs, s0, s1, s2, tag)"
-        if not checks:
-            lines.append(f"#define MENAI_CHECK_OP_{name}{params} do {{ }} while (0)")
-            continue
-
-        lines.append(f"#define MENAI_CHECK_OP_{name}{params} \\")
-        for index, check in enumerate(checks):
-            separator = ";" if index + 1 < len(checks) else ""
-            lines.append(f"    {check}{separator}" + (" \\" if index + 1 < len(checks) else ""))
-
-    lines.append("")
-
-    # Totality of the contract is a property of the build rather than of a run.
-    # An opcode with operands and no declaration has nothing a check can be
-    # generated from, and every configuration reads the same table, so the build
-    # that generates it refuses to compile rather than emitting an instruction
-    # no check covers.  The set is known here, at generation time, which is why
-    # the failure is a build failure and why it can name the opcodes.
-    undeclared = [
-        name for name, _value, arg_count, _const_mask, types_token in matches
-        if int(arg_count or 0) > 0 and not _parse_types(types_token)
-    ]
-    if undeclared:
-        lines.append(
-            "#error \"opcode takes operands but declares no contract, so no check "
-            "can be generated for it: " + ", ".join(undeclared) + "\""
-        )
-    else:
-        lines.append("/* Every opcode with operands declares its contract. */")
     lines.append("")
 
     lines.append("#endif /* MENAI_VM_OPCODES_H */")

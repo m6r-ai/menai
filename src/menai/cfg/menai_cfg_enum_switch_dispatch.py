@@ -20,8 +20,8 @@ Safety: every test block after the first must have exactly one predecessor
 (the preceding test block), no other block may reference the SSA values the
 transformation deletes (the eq results and variant consts), and no arm target
 may itself be a test block.  The enum guard for the scrutinee is inserted by
-the switch opcode itself: `SWITCH_ENUM`'s operand contract declares its
-scrutinee an enum, so the VM checks it and raises TYPE_MISMATCH, as `enum=?` did.
+the switch opcode itself: `SWITCH_ENUM` tests that its scrutinee is an enum and
+raises TYPE_MISMATCH, as `enum=?` did.
 
 A block the rewrite keeps must not hold a phi entry naming an interior test
 block.  The fused entry keeps the chain entry's block id, so an entry naming the

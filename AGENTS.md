@@ -443,16 +443,16 @@ renamed test file.
 
 ### Bytecode is checked by the VM, not trusted by provenance
 
-The VM checks every operand position its opcode's contract declares, at the point of use, so a
-wrong-typed operand raises rather than being reinterpreted and a code object is memory-safe
-however it was produced ([ADR-0094](docs/adr/0094-the-vm-checks-its-operands.md)). What follows
-holds across packages:
+The VM checks every operand its opcodes read, at the point of use, so a wrong-typed operand
+raises rather than being reinterpreted and a code object is memory-safe however it was
+produced ([ADR-0094](docs/adr/0094-the-vm-checks-its-operands.md)). What follows holds across
+packages:
 
-- A new opcode declares its operand contract in the `_op(...)` types tuple, or the build that
-  generates the checks refuses to compile: an undeclared position is an unchecked position.
-- A declaration is what the check enforces, so a specific type that is wrong raises on a
-  correct program. Declaring `any` is safe and forfeits both the check and the optimisation.
-- A declaration is a tag class, not a shape: bounds, lengths, a `struct_type` identity and a
+- The check is written in the opcode's own case body, beside the read it discharges; nothing
+  generates it and nothing counts it, so a new opcode carries its own. `python -m
+  tools.opcode_audit` reports the arms that read an operand and raise nothing.
+- A check names the type that read requires, and a type that is wrong raises on a correct
+  program. It is a tag class, not a shape: bounds, lengths, a `struct_type` identity and a
   variant index are still proven by `menai_validate` or checked in the opcode body.
 - The version tuple a code object carries — language version, opcode ABI, compiler — is
   checked at load and never assumed, so the instruction set may change incompatibly.

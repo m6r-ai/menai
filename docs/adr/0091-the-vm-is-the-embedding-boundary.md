@@ -1,7 +1,7 @@
 # ADR-0091: The VM is the embedding boundary, and bytecode is trusted by provenance
 
 Date: 2026-12-19
-Status: Accepted; D3, D4 and D8 amended by [ADR-0094](0094-the-vm-checks-its-operands.md)
+Status: Accepted; D3, D4, D5 and D8 amended by [ADR-0094](0094-the-vm-checks-its-operands.md)
 
 ## Context
 

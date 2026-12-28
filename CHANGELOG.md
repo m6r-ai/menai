@@ -125,10 +125,15 @@ Internal structure changes:
   walkers against it, so an instruction type cannot join the union without being
   handled by each of them.
 - Cleaned up the internal handling of inline floats and integers.
-- The VM checks each operand type its contract declares, at the point of use, instead of
-  trusting the compiler's type assertions: the `ASSERT_*` opcodes, guard insertion and
-  `MENAI_CHECKED`/`MENAI_DEBUG_TYPES` are gone.  Costs 12-15% wall clock.  See
+- The VM checks each operand it reads, at the point of use, instead of trusting the
+  compiler's type assertions: the `ASSERT_*` opcodes, guard insertion and the
+  `MENAI_CHECKED`/`MENAI_DEBUG_TYPES` builds are gone.  Costs 12-15% wall clock.  See
   [ADR-0094](docs/adr/0094-the-vm-checks-its-operands.md).
+- Each check is written in the opcode's own case body instead of being generated from an
+  operand-contract table, so a checked operand is resolved once rather than twice and an
+  arm says what it checks.  The contract tuple on `_op`, the generated `MENAI_CHECK_OP_*`
+  macros and the build's totality check on that table are gone; `python -m tools.opcode_audit`
+  lists the arms that read an operand and raise nothing.
 
 ## v0.13.0 (2026-11-30)
 

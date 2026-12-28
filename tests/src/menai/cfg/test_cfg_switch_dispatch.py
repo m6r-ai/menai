@@ -3,9 +3,8 @@ Tests for MenaiCFGSwitchDispatch.
 
 Covers:
   1. Cascading integer=? if-chain becomes a single dense switch terminator
-  2. The switch scrutinee's type is checked by the SWITCH_INTEGER opcode's
-     operand contract, so a non-integer scrutinee raises before any arm is
-     tested
+  2. The SWITCH_INTEGER opcode checks its scrutinee's type, so a non-integer
+     scrutinee raises before any arm is tested
   3. Sparse chains are left as branches (density heuristic)
   4. Chains shorter than two arms are not transformed
   5. A join point after the chain (phi result) still works end-to-end

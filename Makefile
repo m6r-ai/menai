@@ -37,7 +37,7 @@ SO_FILES := \
 #
 # The compiled extension is a product of the sources *and* of the MENAI_DEBUG_*
 # configuration, but distutils tracks only the sources.  Left to itself,
-# `make build` after `make build-types` therefore does nothing: the debug-built
+# `make build` after `make build-leaks` therefore does nothing: the debug-built
 # extension still looks up to date, the release recipe never runs, and the tree
 # stays in a configuration AGENTS.md forbids benchmarking, so a later
 # measurement silently describes the wrong build.
@@ -57,8 +57,6 @@ CONFIG_STAMP_DIR := build
 CONFIG_PREFIX := $(CONFIG_STAMP_DIR)/menai-config-
 CONFIG_STAMP := $(CONFIG_PREFIX)release
 DEBUG_CONFIG_STAMPS := \
-	$(CONFIG_PREFIX)types \
-	$(CONFIG_PREFIX)checked \
 	$(CONFIG_PREFIX)leaks \
 	$(CONFIG_PREFIX)magic \
 	$(CONFIG_PREFIX)debug \

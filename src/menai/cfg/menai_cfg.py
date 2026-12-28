@@ -355,9 +355,9 @@ class MenaiCFGSwitchIntegerTerm:
 
     Lowered to the SWITCH_INTEGER opcode by the VM codegen.  `targets[i]` is the
     id of the block jumped to when the scrutinee equals `min + i`; entries may be
-    None, meaning that value falls through to `default_block`.  The opcode's
-    operand contract declares the scrutinee an integer, so the VM checks it and
-    raises on a mismatch; no runtime type dispatch is needed to pick a target.
+    None, meaning that value falls through to `default_block`.  The opcode tests
+    that the scrutinee is an integer and raises on a mismatch, so no runtime type
+    dispatch is needed to pick a target.
     """
     value: MenaiCFGValue
     min: int
@@ -374,9 +374,8 @@ class MenaiCFGSwitchEnumTerm:
     of the block jumped to when the scrutinee is the variant at index i.  Unlike
     the integer switch there is no `min` and no None holes: enum variant indices
     are dense (0..nvariants-1) by construction, so the table always covers the
-    whole range.  The opcode's operand contract declares the scrutinee an enum, so
-    the VM checks it and raises on a mismatch; no runtime type dispatch is needed
-    to pick a target.
+    whole range.  The opcode tests that the scrutinee is an enum and raises on a
+    mismatch, so no runtime type dispatch is needed to pick a target.
 
     `default_block` is the id of the block jumped to when the variant index falls
     outside the table, or None when the arms cover every variant of the

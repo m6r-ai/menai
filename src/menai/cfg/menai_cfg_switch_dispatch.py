@@ -23,9 +23,9 @@ Safety: every test block after the first must have exactly one predecessor
 (the preceding test block), no other block may reference the SSA values the
 transformation deletes (the eq results and literal consts), and no arm target
 may itself be a test block.  The type error of the original `integer=?` chain
-is preserved by the switch opcode itself: `SWITCH_INTEGER`'s operand contract
-declares its scrutinee an integer, so the VM checks it and raises
-TYPE_MISMATCH before any arm is tested, as `integer=?` did.
+is preserved by the switch opcode itself: `SWITCH_INTEGER` tests that its
+scrutinee is an integer and raises TYPE_MISMATCH before any arm is tested, as
+`integer=?` did.
 
 A block the rewrite keeps must not hold a phi entry naming an interior test
 block.  The fused entry keeps the chain entry's block id, so an entry naming the

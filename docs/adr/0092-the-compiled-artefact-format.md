@@ -210,4 +210,4 @@ it.
 - [ADR-0083](0083-a-type-check-executes-where-its-read-does.md) and
   [ADR-0084](0084-the-signature-table-describes-what-the-vm-checks.md) explain why the
   artefact carries no type information: guard placement is an implementation detail, and
-  the operand contract lives in the opcode table rather than in the file.
+  the operand contract lives in the VM's opcode bodies rather than in the file.
