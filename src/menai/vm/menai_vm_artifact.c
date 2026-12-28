@@ -394,7 +394,7 @@ art_read_value(MenaiVMState *vs, ArtifactReader *r, MenaiCodeObject **units,
             return NULL;
         }
 
-        return flag ? menai_boolean_true() : menai_boolean_false();
+        return menai_boolean(flag);
     }
 
     case 2:

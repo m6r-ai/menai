@@ -1742,6 +1742,17 @@ menai_boolean_false(void)
 }
 
 /*
+ * The boolean a C condition denotes: any non-zero flag is #true and zero is
+ * #false.  Callers that already hold one boolean value use menai_boolean_true or
+ * menai_boolean_false directly; this is for a condition they have computed.
+ */
+static inline MenaiValue *
+menai_boolean(int flag)
+{
+    return flag ? MENAI_IMM_TRUE : MENAI_IMM_FALSE;
+}
+
+/*
  * Both operands must be booleans.  Each boolean has exactly one immediate
  * encoding, so comparing the words compares the values.
  */

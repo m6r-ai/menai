@@ -442,7 +442,7 @@ MenaiValue *
 menai_vm_value_boolean_new(MenaiVMState *vs, int flag)
 {
     (void)vs;
-    return flag ? menai_boolean_true() : menai_boolean_false();
+    return menai_boolean(flag);
 }
 
 MenaiValue *
