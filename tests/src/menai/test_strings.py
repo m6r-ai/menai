@@ -422,6 +422,12 @@ class TestStrings:
         ('(string-index-any "x\u03b1\u03b2" (vector 945 969))', '1'),
         ('(string-index-any "hello" (vector 945 969))', '#none'),
 
+        # A set spanning ASCII and non-ASCII finds the earliest character of
+        # either part, and the whole codepoint range is one such set
+        ('(string-index-any "ab\u03b1" (vector 98 98 945 969))', '1'),
+        ('(string-index-any "ab\u03b1" (vector 97 97 945 969))', '0'),
+        ('(string-index-any "abc" (vector 0 1114111))', '0'),
+
         # Indices are codepoints, not bytes: an astral character is one position
         ('(string-index-any (string-concat "a" (integer-codepoint->string 128512) "b") (vector 98 98))', '2'),
         ('(string-index-any (string-concat "a" (integer-codepoint->string 128512) "b") (vector 128512 128512))', '1'),

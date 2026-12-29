@@ -5403,9 +5403,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
                 /*
                  * Validate every range and, in the same pass, build the ASCII
-                 * membership mask the scan uses when the whole set lies in ASCII.
-                 * Only the part of a range below 0x80 sets a bit, so a later
-                 * non-ASCII range leaves the mask unused rather than wrong.
+                 * membership mask.  Only the part of a range below 0x80 sets a
+                 * bit, so a range reaching past ASCII leaves the mask covering
+                 * just its ASCII part rather than being unused.
                  */
                 uint64_t ascii_mask[2] = {0, 0};
                 bool ascii_only = true;
@@ -5447,31 +5447,33 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                     }
                 } else {
                     /*
-                     * A non-ASCII set is rare, so this path compares against the
-                     * ranges directly rather than building a mask over the whole
-                     * codepoint space.  Scanning each range only up to the best
-                     * index found so far keeps the total work near one pass: every
-                     * later scan is bounded by the answer the earlier ones found.
+                     * A set that reaches past ASCII is scanned in one pass: the
+                     * mask answers for every ASCII character, and a character
+                     * above it is tested against the ranges, which are read as
+                     * integers only for that character.  Walking the string once
+                     * per range instead costs a whole pass each time, which is
+                     * what makes a non-ASCII set several times an ASCII one:
+                     * the scan would otherwise be linear in the range count.
                      */
-                    ssize_t best = slen;
-                    for (ssize_t i = 0; i < nranges && best > 0; i += 2) {
-                        int64_t lo = 0;
-                        int64_t hi = 0;
-                        if (MENAI_UNLIKELY(menai_integer_to_int64(ranges->data[i], &lo) < 0 ||
-                                menai_integer_to_int64(ranges->data[i + 1], &hi) < 0)) {
-                            goto error_invalid_ranges;
+                    for (ssize_t i = 0; i < slen; i++) {
+                        uint32_t c = s->data[i];
+                        bool hit = c < 0x80 && (ascii_mask[c >> 6] & ((uint64_t)1 << (c & 63))) != 0;
+                        for (ssize_t k = 0; !hit && c >= 0x80 && k < nranges; k += 2) {
+                            int64_t lo = 0;
+                            int64_t hi = 0;
+                            if (MENAI_UNLIKELY(menai_integer_to_int64(ranges->data[k], &lo) < 0 ||
+                                    menai_integer_to_int64(ranges->data[k + 1], &hi) < 0)) {
+                                goto error_invalid_ranges;
+                            }
+
+                            hit = (int64_t)c >= lo && (int64_t)c <= hi;
                         }
 
-                        for (ssize_t j = 0; j < best; j++) {
-                            int64_t c = (int64_t)s->data[j];
-                            if (c >= lo && c <= hi) {
-                                best = j;
-                                break;
-                            }
+                        if (hit) {
+                            found = i;
+                            break;
                         }
                     }
-
-                    found = (best == slen) ? -1 : best;
                 }
 
                 if (found < 0) {
