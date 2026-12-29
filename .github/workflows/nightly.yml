@@ -1,0 +1,57 @@
+name: Nightly
+
+on:
+  schedule:
+    # 03:17 UTC: a time no release tag is likely to be pushed at, so a nightly
+    # failure is not confused with a release one.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: "Mutations per seed artefact"
+        required: false
+        default: "20000"
+
+permissions:
+  contents: read
+
+jobs:
+  artefact-fuzz:
+    name: Artefact decoder fuzz (large count)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      # The tools import `menai` from the source tree; `make build` builds the
+      # extension in place, but nothing installs the package.
+      PYTHONPATH: src
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Install build dependencies
+        run: python -m pip install "setuptools>=77.0.0"
+
+      - name: Build C extension
+        run: make build
+
+      #
+      # CI runs the fuzzer at FUZZ_ITERATIONS=50 beside the artefact conformance
+      # checks, so a pull request pays seconds rather than minutes.  That run
+      # starts from the fuzzer's fixed RNG state and walks the first 50
+      # mutations of each seed; the fuzzer has found a real defect on a first
+      # run twice, but a defect needing a few hundred mutations of a seed is
+      # invisible at 50 and would otherwise never be looked for.
+      #
+      # Here the count is large and FUZZ_SEED is the run id, so each night
+      # walks a sequence no earlier night has seen: raising the count alone
+      # would only continue the fixed sequence, which by now has been walked.
+      #
+      # One platform is enough for the reason ci.yml gives: the fuzzer is a
+      # property of the decoder's handling of its input and reads no ABI.
+      #
+      - name: Fuzz the artefact decoder at a large count
+        run: make artifact-fuzz FUZZ_ITERATIONS=${{ inputs.iterations || 20000 }} FUZZ_SEED=${{ github.run_id }}

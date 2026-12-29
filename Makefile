@@ -193,6 +193,9 @@ realclean: clean
 #
 ARTIFACT_CORE_SOURCES := $(filter-out src/menai/vm/menai_vm_bridge.c,$(wildcard src/menai/vm/menai_vm_*.c))
 FUZZ_ITERATIONS ?= 50
+# Empty means the fuzzer's fixed starting state, so a run is reproducible;
+# a number selects another mutation sequence (see tools/artifact_fuzz.c).
+FUZZ_SEED ?=
 
 .PHONY: artifact-check
 
@@ -210,7 +213,7 @@ artifact-fuzz: $(GEN_OPCODE_HEADER)
 	@mkdir -p build/artifacts
 	$(PYTHON) -m tools.corpus_walk --artefacts build/artifacts > /dev/null
 	$(CC) -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -ffp-contract=off -I src/menai/vm -o build/artifact_fuzz $(ARTIFACT_CORE_SOURCES) tools/artifact_fuzz.c
-	ASAN_OPTIONS=detect_leaks=0 build/artifact_fuzz $(FUZZ_ITERATIONS) build/artifacts/*.mnar
+	ASAN_OPTIONS=detect_leaks=0 FUZZ_SEED=$(FUZZ_SEED) build/artifact_fuzz $(FUZZ_ITERATIONS) build/artifacts/*.mnar
 
 #
 # libmenai — the VM core as a static library, with no CPython in it — and

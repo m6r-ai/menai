@@ -8,6 +8,12 @@
  *
  * Build with -fsanitize=address,undefined so a memory error stops the run.
  * Usage: artifact_fuzz <iterations> <seed file>...
+ *
+ * The mutation sequence is deterministic: it always starts from the same RNG
+ * state, so a run at a higher iteration count continues the sequence a shorter
+ * run walked.  FUZZ_SEED, when set and non-empty, replaces that starting state
+ * with the given number, which is what lets a scheduled run walk a sequence no
+ * earlier run has seen.
  */
 
 #include <stdint.h>
@@ -127,6 +133,11 @@ main(int argc, char *argv[])
     if (argc < 3) {
         fprintf(stderr, "usage: %s <iterations> <seed file>...\n", argv[0]);
         return 2;
+    }
+
+    const char *rng_seed = getenv("FUZZ_SEED");
+    if (rng_seed != NULL && rng_seed[0] != '\0') {
+        rng_state = (uint64_t)strtoull(rng_seed, NULL, 0) | 1ULL;
     }
 
     unsigned long iterations = strtoul(argv[1], NULL, 10);
