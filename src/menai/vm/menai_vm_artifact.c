@@ -678,6 +678,17 @@ art_read_value(MenaiVMState *vs, ArtifactReader *r, MenaiCodeObject **units,
             return NULL;
         }
 
+        /*
+         * A variant index is stored in the 12-bit field of an enum value, so
+         * an enum type with more variants than that could not be encoded.
+         */
+        if (kind == 12 && count > (size_t)MENAI_ENUM_VARIANT_LIMIT) {
+            art_fail(r->error, "enum type has %llu variants, more than the %d a value can encode",
+                     (unsigned long long)count, MENAI_ENUM_VARIANT_LIMIT);
+            menai_value_release(vs, (MenaiValue *)name);
+            return NULL;
+        }
+
         MenaiString **names = NULL;
         if (count > 0) {
             names = (MenaiString **)art_calloc(vs, count, sizeof(MenaiString *));

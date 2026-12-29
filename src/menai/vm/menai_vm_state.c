@@ -146,6 +146,7 @@ menai_vm_state_free(MenaiVMState *vs)
      */
     menai_closure_gc_collect(vs, NULL);
     menai_closure_registry_free(vs);
+    menai_enumtype_registry_free(vs);
 
     vs->allocator.release(vs->allocator.context, vs->_trace.instr_counts);
     vs->allocator.release(vs->allocator.context, vs->_trace.call_counts);

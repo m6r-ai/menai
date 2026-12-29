@@ -1027,8 +1027,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                     goto error_type_mismatch_enum;
                 }
 
-                MenaiEnum *e = (MenaiEnum *)e_value;
-                long long target = (long long)e->variant_index - t->min;
+                long long target = (long long)menai_inline_enum_variant(e_value) - t->min;
 
                 if (target >= 0 && target < (long long)t->count) {
                     ip = t->targets[target];
@@ -1237,7 +1236,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                     /*
                      * Enum constructor call: the single argument is a quoted variant
                      * name (a MenaiSymbol).  Resolve it to the variant's dense index
-                     * via the enumtype's name-to-index table and allocate the value.
+                     * via the enumtype's name-to-index table and build the value.
                      */
                     MenaiEnumType *eraw = (MenaiEnumType *)raw;
                     if (MENAI_UNLIKELY(arity != 1)) {
@@ -1258,13 +1257,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                         goto error_enum_variant_not_found;
                     }
 
-                    MenaiEnum *instance = alloc_menai_enum(vs, eraw, (int)variant_index);
-                    if (MENAI_UNLIKELY(!instance)) {
-                        goto error_nomem;
-                    }
-
                     menai_value_release(vs, frame_regs[dest]);
-                    frame_regs[dest] = (MenaiValue *)instance;
+                    frame_regs[dest] = menai_make_inline_enum(eraw->tag, (int)variant_index);
                     break;
                 }
 
@@ -1415,21 +1409,18 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                         goto error_enum_variant_not_found;
                     }
 
-                    MenaiEnum *retval = alloc_menai_enum(vs, eraw, (int)variant_index);
-                    if (MENAI_UNLIKELY(!retval)) {
-                        goto error_nomem;
-                    }
+                    MenaiValue *retval = menai_make_inline_enum(eraw->tag, (int)variant_index);
 
                     int saved_return_dest = frame->return_dest;
                     menai_code_object_release(vs, frame->code_obj);
                     frame->code_obj = NULL;
                     if (--frame_depth == 0) {
-                        return (MenaiValue *)retval;
+                        return retval;
                     }
 
                     Frame *caller = &frames[frame_depth];
                     menai_value_release(vs, regs[caller->base + saved_return_dest]);
-                    regs[caller->base + saved_return_dest] = (MenaiValue *)retval;
+                    regs[caller->base + saved_return_dest] = retval;
                     frame = caller;
                     ip = frame->ip;
                     frame_regs = frame->frame_regs;
@@ -1600,15 +1591,9 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                         goto error_enum_variant_not_found;
                     }
 
-                    MenaiEnum *instance = alloc_menai_enum(vs, eraw_func, (int)variant_index);
-                    if (MENAI_UNLIKELY(!instance)) {
-                        menai_pool_free(vs, apply_elems);
-                        goto error_nomem;
-                    }
-
                     menai_pool_free(vs, apply_elems);
                     menai_value_release(vs, frame_regs[dest]);
-                    frame_regs[dest] = (MenaiValue *)instance;
+                    frame_regs[dest] = menai_make_inline_enum(eraw_func->tag, (int)variant_index);
                     break;
                 }
 
@@ -1794,23 +1779,18 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                         goto error_enum_variant_not_found;
                     }
 
-                    MenaiEnum *retval = alloc_menai_enum(vs, eraw_func, (int)variant_index);
-                    if (MENAI_UNLIKELY(!retval)) {
-                        menai_pool_free(vs, apply_elems);
-                        goto error_nomem;
-                    }
-
                     menai_pool_free(vs, apply_elems);
+                    MenaiValue *retval = menai_make_inline_enum(eraw_func->tag, (int)variant_index);
                     int saved_return_dest = frame->return_dest;
                     menai_code_object_release(vs, frame->code_obj);
                     frame->code_obj = NULL;
                     if (--frame_depth == 0) {
-                        return (MenaiValue *)retval;
+                        return retval;
                     }
 
                     Frame *caller = &frames[frame_depth];
                     menai_value_release(vs, regs[caller->base + saved_return_dest]);
-                    regs[caller->base + saved_return_dest] = (MenaiValue *)retval;
+                    regs[caller->base + saved_return_dest] = retval;
                     frame = caller;
                     ip = frame->ip;
                     frame_regs = frame->frame_regs;
@@ -10071,6 +10051,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                  *
                  * Nothing is marshalled into the outgoing zone: the type descriptor
                  * is the only operand and the variant index is an immediate.
+                 * The result is an immediate too, so nothing is allocated.
                  */
                 MenaiValue *enum_type_value = operand(constants_items, frame_regs, src0, tag & 1);
                 if (MENAI_UNLIKELY(!IS_MENAI_ENUMTYPE(enum_type_value))) {
@@ -10079,13 +10060,8 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
                 MenaiEnumType *enum_type = (MenaiEnumType *)enum_type_value;
                 int variant_index = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
-                MenaiEnum *instance = alloc_menai_enum(vs, enum_type, variant_index);
-                if (MENAI_UNLIKELY(!instance)) {
-                    goto error_nomem;
-                }
-
                 menai_value_release(vs, frame_regs[dest]);
-                frame_regs[dest] = (MenaiValue *)instance;
+                frame_regs[dest] = menai_make_inline_enum(enum_type->tag, variant_index);
             }
             break;
 
@@ -10437,9 +10413,12 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                     goto error_type_mismatch_enum;
                 }
 
-                MenaiEnum *a = (MenaiEnum *)a_value;
-                MenaiEnum *b = (MenaiEnum *)b_value;
-                MenaiValue *bool_val = menai_boolean(menai_enum_equal(a, b));
+                /*
+                 * An enum value has one encoding per (type tag, variant index)
+                 * pair, so two enum values are equal exactly when their words
+                 * are.
+                 */
+                MenaiValue *bool_val = menai_boolean(a_value == b_value);
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = bool_val;
             }
@@ -10454,9 +10433,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                     goto error_type_mismatch_enum;
                 }
 
-                MenaiEnum *a = (MenaiEnum *)a_value;
-                MenaiEnum *b = (MenaiEnum *)b_value;
-                MenaiValue *bool_val = menai_boolean(!menai_enum_equal(a, b));
+                MenaiValue *bool_val = menai_boolean(a_value != b_value);
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = bool_val;
             }
@@ -10469,9 +10446,17 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                     goto error_type_mismatch_enum;
                 }
 
-                MenaiEnum *e = (MenaiEnum *)e_value;
-                MenaiEnumType *et = e->enum_type;
-                MenaiSymbol *sym = alloc_menai_symbol(vs, et->variants[e->variant_index].name);
+                MenaiEnumType *et = menai_enumtype_lookup(vs, menai_inline_enum_type_tag(e_value));
+                if (MENAI_UNLIKELY(et == NULL)) {
+                    goto error_value;
+                }
+
+                int variant_index = menai_inline_enum_variant(e_value);
+                if (MENAI_UNLIKELY(variant_index >= et->nvariants)) {
+                    goto error_enum_variant_not_found;
+                }
+
+                MenaiSymbol *sym = alloc_menai_symbol(vs, et->variants[variant_index].name);
                 if (MENAI_UNLIKELY(!sym)) {
                     goto error_nomem;
                 }
@@ -10488,8 +10473,12 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                     goto error_type_mismatch_enum;
                 }
 
-                MenaiEnum *e = (MenaiEnum *)e_value;
-                MenaiValue *val = (MenaiValue *)e->enum_type;
+                MenaiEnumType *et = menai_enumtype_lookup(vs, menai_inline_enum_type_tag(e_value));
+                if (MENAI_UNLIKELY(et == NULL)) {
+                    goto error_value;
+                }
+
+                MenaiValue *val = (MenaiValue *)et;
                 menai_value_retain(val);
                 menai_value_release(vs, frame_regs[dest]);
                 frame_regs[dest] = val;
@@ -10507,7 +10496,6 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                     goto error_type_mismatch_enum;
                 }
 
-                MenaiEnum *e = (MenaiEnum *)e_value;
                 int src1 = (int)((word >> SRC1_SHIFT) & FIELD_MASK);
                 MenaiValue *etype_value = operand(constants_items, frame_regs, src1, tag & 2);
                 if (MENAI_UNLIKELY(!IS_MENAI_ENUMTYPE(etype_value))) {
@@ -10515,7 +10503,7 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
                 }
 
                 MenaiEnumType *etype = (MenaiEnumType *)etype_value;
-                int tag_a = ((MenaiEnumType *)e->enum_type)->tag;
+                int tag_a = menai_inline_enum_type_tag(e_value);
                 int tag_b = etype->tag;
                 MenaiValue *bool_val = menai_boolean(tag_a == tag_b);
                 menai_value_release(vs, frame_regs[dest]);
@@ -10856,6 +10844,10 @@ execute_loop(MenaiVMState *vs, MenaiCodeObject *code, const MenaiValue *const *e
 
     error_user_error:
         vm_err = MENAI_ERR_USER_ERROR;
+        goto error;
+
+    error_value:
+        vm_err = MENAI_ERR_VALUE;
         goto error;
 
     error_value_out_of_range:

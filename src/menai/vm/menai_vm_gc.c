@@ -118,12 +118,6 @@ gc_mark_value(MenaiValue *val)
         break;
     }
 
-    case MENAITYPE_ENUM: {
-        MenaiEnum *e = (MenaiEnum *)val;
-        gc_mark_value((MenaiValue *)e->enum_type);
-        break;
-    }
-
     case MENAITYPE_ENUMTYPE: {
         MenaiEnumType *et = (MenaiEnumType *)val;
         gc_mark_value((MenaiValue *)et->name);

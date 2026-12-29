@@ -6,10 +6,97 @@
  * time provides O(1) name-to-index lookup; its slots hold borrowed references
  * into variants[].  All string fields are native MenaiString * values
  * managed with menai_value_retain/menai_value_release.
+ *
+ * This file also holds the state's enum type registry: an enum value is an
+ * immediate carrying its type's tag, so this is where the tag is resolved back
+ * to the descriptor the tag names.
  */
 #include <stdlib.h>
 
 #include "menai_vm_c.h"
+
+/*
+ * menai_enumtype_register — record a descriptor in the state's type registry.
+ *
+ * The registry owns a reference to every descriptor it holds, so a type stays
+ * resolvable while any value of it exists, whatever the constant pool that
+ * built it does.  A descriptor whose tag is already registered replaces the
+ * older one: every execute converts the program's constant pool afresh, which
+ * builds a new descriptor for each tag the program declares.
+ *
+ * Returns 0 on success, or -1 when the registry cannot grow.
+ */
+int
+menai_enumtype_register(MenaiVMState *vs, MenaiEnumType *enum_type)
+{
+    for (ssize_t i = 0; i < vs->_enumtype_registry_count; i++) {
+        if (vs->_enumtype_registry[i]->tag == enum_type->tag) {
+            menai_value_retain((MenaiValue *)enum_type);
+            menai_value_release(vs, (MenaiValue *)vs->_enumtype_registry[i]);
+            vs->_enumtype_registry[i] = enum_type;
+            return 0;
+        }
+    }
+
+    if (vs->_enumtype_registry_count >= vs->_enumtype_registry_capacity) {
+        ssize_t capacity = vs->_enumtype_registry_capacity * 2;
+        if (capacity == 0) {
+            capacity = 8;
+        }
+
+        MenaiEnumType **grown = (MenaiEnumType **)menai_vm_mem_resize(
+            vs, vs->_enumtype_registry, (size_t)capacity * sizeof(MenaiEnumType *));
+        if (grown == NULL) {
+            return -1;
+        }
+
+        vs->_enumtype_registry = grown;
+        vs->_enumtype_registry_capacity = capacity;
+    }
+
+    menai_value_retain((MenaiValue *)enum_type);
+    vs->_enumtype_registry[vs->_enumtype_registry_count++] = enum_type;
+    return 0;
+}
+
+/*
+ * menai_enumtype_lookup — the descriptor registered under `tag`, or NULL.
+ *
+ * NULL means no descriptor of the state has that tag, which for a value the
+ * VM built cannot happen; a NULL result from an opcode body is a malformed
+ * code object's forged immediate.
+ */
+MenaiEnumType *
+menai_enumtype_lookup(MenaiVMState *vs, int tag)
+{
+    for (ssize_t i = 0; i < vs->_enumtype_registry_count; i++) {
+        MenaiEnumType *enum_type = vs->_enumtype_registry[i];
+        if (enum_type->tag == tag) {
+            return enum_type;
+        }
+    }
+
+    return NULL;
+}
+
+/*
+ * menai_enumtype_registry_free — release every descriptor and the array.
+ *
+ * Called at state teardown before the leak report, so the descriptors the
+ * registry kept alive are freed and accounted for rather than reported.
+ */
+void
+menai_enumtype_registry_free(MenaiVMState *vs)
+{
+    for (ssize_t i = 0; i < vs->_enumtype_registry_count; i++) {
+        menai_value_release(vs, (MenaiValue *)vs->_enumtype_registry[i]);
+    }
+
+    menai_vm_mem_free(vs, vs->_enumtype_registry);
+    vs->_enumtype_registry = NULL;
+    vs->_enumtype_registry_count = 0;
+    vs->_enumtype_registry_capacity = 0;
+}
 
 /*
  * alloc_menai_enumtype — native constructor for MenaiEnumType.
@@ -20,6 +107,14 @@
 MenaiEnumType *
 alloc_menai_enumtype(MenaiVMState *vs, MenaiString *name, int tag, MenaiString **variant_names, ssize_t nvariants)
 {
+    /*
+     * A variant index is stored in the 12-bit field of an enum value, so a
+     * type with more variants than that would have values it cannot encode.
+     */
+    if (nvariants < 0 || nvariants > MENAI_ENUM_VARIANT_LIMIT) {
+        return NULL;
+    }
+
     size_t sz = sizeof(MenaiEnumType) + (size_t)nvariants * sizeof(MenaiFieldEntry);
     MenaiEnumType *self = (MenaiEnumType *)menai_value_alloc(vs, MENAITYPE_ENUMTYPE, sz);
     if (!self) {
@@ -52,6 +147,11 @@ alloc_menai_enumtype(MenaiVMState *vs, MenaiString *name, int tag, MenaiString *
     for (ssize_t i = 0; i < nvariants; i++) {
         hash_t h = menai_string_hash(self->variants[i].name);
         menai_ht_insert(&self->variant_ht, (MenaiValue *)self->variants[i].name, h, i);
+    }
+
+    if (menai_enumtype_register(vs, self) < 0) {
+        menai_value_free(vs, (MenaiValue *)self);
+        return NULL;
     }
 
     return self;

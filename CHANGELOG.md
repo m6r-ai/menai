@@ -91,6 +91,7 @@ New features:
   from 41.5 ms to 36.6 ms.
 - The dispatch loop reads the profiling flag from a local.  Below the noise floor; kept
   because it removes a load from every instruction.
+- Enums are now unboxed within the VM.
 
 Bug fixes:
 

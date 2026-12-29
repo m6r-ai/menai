@@ -63,7 +63,6 @@ extensions = [
             f"{_MENAI_VM_SRC}/menai_vm_code.c",
             f"{_MENAI_VM_SRC}/menai_vm_decimal.c",
             f"{_MENAI_VM_SRC}/menai_vm_dict.c",
-            f"{_MENAI_VM_SRC}/menai_vm_enum.c",
             f"{_MENAI_VM_SRC}/menai_vm_enumtype.c",
             f"{_MENAI_VM_SRC}/menai_vm_float.c",
             f"{_MENAI_VM_SRC}/menai_vm_format.c",

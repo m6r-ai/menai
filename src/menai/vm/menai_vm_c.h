@@ -512,7 +512,6 @@ typedef struct {
 #define MENAITYPE_DICT_ELEMENT 0x000f
 #define MENAITYPE_SET_ELEMENT 0x0010
 #define MENAITYPE_VECTOR 0x0011
-#define MENAITYPE_ENUM 0x0012
 #define MENAITYPE_ENUMTYPE 0x0013
 
 /*
@@ -532,8 +531,8 @@ typedef struct {
  * encoding, which makes word identity value equality for the immediate types.
  *
  * The tag describes the representation, so it is not a MENAITYPE_* type id.
- * MENAITYPE_NONE and MENAITYPE_BOOLEAN name language types that have no heap
- * representation at all: no object of either type is ever allocated.
+ * MENAITYPE_NONE, MENAITYPE_BOOLEAN and the enum value have no heap
+ * representation at all: no object of any of those types is ever allocated.
  */
 #define MENAI_TAG_MASK ((uintptr_t)0x0007)
 
@@ -542,6 +541,7 @@ typedef struct {
 #define MENAI_TAG_BOOLEAN ((uintptr_t)0x0002)
 #define MENAI_TAG_INLINE_INTEGER ((uintptr_t)0x0004)
 #define MENAI_TAG_INLINE_FLOAT ((uintptr_t)0x0005)
+#define MENAI_TAG_INLINE_ENUM ((uintptr_t)0x0006)
 
 /*
  * A boolean's value is the single payload bit above its tag: clear for #false,
@@ -591,7 +591,6 @@ struct MenaiJumpTable {
 };
 typedef struct MenaiDict MenaiDict;
 typedef struct MenaiDictElement MenaiDictElement;
-typedef struct MenaiEnum MenaiEnum;
 typedef struct MenaiEnumType MenaiEnumType;
 typedef struct MenaiFloat MenaiFloat;
 typedef struct MenaiFunction MenaiFunction;
@@ -931,12 +930,6 @@ struct MenaiStructType {
     MenaiFieldEntry fields[];           /* inline field-index table, nfields entries */
 };
 
-struct MenaiEnum {
-    MENAI_MAGIC_FIELD
-    int variant_index;                  /* 0-based index of the variant, dense by construction */
-    MenaiEnumType *enum_type;           /* owned reference to MenaiEnumType */
-};
-
 struct MenaiEnumType {
     MENAI_MAGIC_FIELD
     MenaiString *name;                  /* owned MenaiString * — enum type name */
@@ -1130,10 +1123,11 @@ int menai_validate(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *
 /*
  * Fast type-check macros.
  *
- * None and the booleans are immediates, so testing them is a tag comparison and
- * never touches memory.  Every other type is a heap object, and the tag test
- * has to come first: an immediate must not be passed to menai_get_pool_header,
- * because the eight bytes below it are not a pool header.
+ * None, the booleans, an enum value and the inline integer and float forms are
+ * immediates, so testing them is a tag comparison and never touches memory.
+ * Every other type is a heap object, and the tag test has to come first: an
+ * immediate must not be passed to menai_get_pool_header, because the eight
+ * bytes below it are not a pool header.
  */
 #define IS_MENAI_NONE(o) (menai_tag(o) == MENAI_TAG_NONE)
 #define IS_MENAI_BOOLEAN(o) (menai_tag(o) == MENAI_TAG_BOOLEAN)
@@ -1149,7 +1143,7 @@ int menai_validate(MenaiVMState *vs, MenaiCodeObject *co, MenaiValidationError *
 #define IS_MENAI_STRUCT(o) (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_STRUCT)
 #define IS_MENAI_BYTES(o) (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_BYTES)
 #define IS_MENAI_VECTOR(o) (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_VECTOR)
-#define IS_MENAI_ENUM(o) (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_ENUM)
+#define IS_MENAI_ENUM(o) (menai_tag(o) == MENAI_TAG_INLINE_ENUM)
 #define IS_MENAI_ENUMTYPE(o) (!menai_is_immediate(o) && (menai_get_pool_header(o))->ob_type == MENAITYPE_ENUMTYPE)
 
 /*
@@ -1293,6 +1287,14 @@ typedef struct MenaiVMState {
     ssize_t _closure_registry_capacity;
     int _gc_in_progress;
     ssize_t _gc_threshold;
+
+    /*
+     * Enum type registry — every MenaiEnumType descriptor the state has built,
+     * by tag.  See menai_enumtype_register.
+     */
+    MenaiEnumType **_enumtype_registry;
+    ssize_t _enumtype_registry_count;
+    ssize_t _enumtype_registry_capacity;
 
     /*
      * VM instruction profiler data.
@@ -1981,6 +1983,44 @@ menai_float_equal(MenaiValue *a, MenaiValue *b)
     return menai_float_value(a) == menai_float_value(b);
 }
 
+/*
+ * Inline enum accessors.
+ *
+ * A bare-tag enum value is a pair of integers, the enum type's tag and the
+ * variant's dense index, so it is an immediate: there is no boxed form.  The
+ * type tag sits above the variant index and the tag bits sit below both.  The
+ * variant index is 12 bits, the width of the MAKE_ENUM instruction field that
+ * carries it, and an enum type with more variants than that is refused at
+ * construction so a value cannot be truncated here.  The type tag is stored
+ * and read back through uint32_t so that any int the descriptor holds encodes
+ * and decodes unchanged.
+ */
+#define MENAI_ENUM_VARIANT_BITS 12
+#define MENAI_ENUM_VARIANT_LIMIT (((int)1) << MENAI_ENUM_VARIANT_BITS)
+#define MENAI_ENUM_VARIANT_MASK ((((uint64_t)1) << MENAI_ENUM_VARIANT_BITS) - 1)
+#define MENAI_ENUM_TYPE_TAG_SHIFT (MENAI_TAG_BITS + MENAI_ENUM_VARIANT_BITS)
+
+static inline MenaiValue *
+menai_make_inline_enum(int enum_type_tag, int variant_index)
+{
+    uint64_t payload = ((uint64_t)(uint32_t)enum_type_tag << MENAI_ENUM_VARIANT_BITS)
+        | ((uint64_t)(uint32_t)variant_index & MENAI_ENUM_VARIANT_MASK);
+
+    return (MenaiValue *)((payload << MENAI_TAG_BITS) | MENAI_TAG_INLINE_ENUM);
+}
+
+static inline int
+menai_inline_enum_variant(MenaiValue *val)
+{
+    return (int)(((uint64_t)(uintptr_t)val >> MENAI_TAG_BITS) & MENAI_ENUM_VARIANT_MASK);
+}
+
+static inline int
+menai_inline_enum_type_tag(MenaiValue *val)
+{
+    return (int)(uint32_t)((uint64_t)(uintptr_t)val >> MENAI_ENUM_TYPE_TAG_SHIFT);
+}
+
 MenaiFunction *alloc_menai_function(MenaiVMState *vs, MenaiCodeObject *co);
 
 static inline void
@@ -2389,34 +2429,33 @@ menai_structtype_hash(MenaiStructType *st)
     return (hash_t)st->tag;
 }
 
-MenaiEnum *alloc_menai_enum(MenaiVMState *vs, MenaiEnumType *enum_type, int variant_index);
-
-static inline void
-menai_enum_final(MenaiVMState *vs, MenaiEnum *self)
-{
-    menai_value_release(vs, (MenaiValue *)self->enum_type);
-}
-
-static inline int
-menai_enum_equal(MenaiEnum *a, MenaiEnum *b)
-{
-    if (((MenaiEnumType *)a->enum_type)->tag != ((MenaiEnumType *)b->enum_type)->tag) {
-        return 0;
-    }
-
-    return a->variant_index == b->variant_index;
-}
-
+/*
+ * An enum value is an immediate, so equality is word identity and is decided
+ * by menai_value_equal's immediate path.  The hash mixes the same two integers
+ * the boxed value exposed, so a dict or set keyed on a variant behaves as it
+ * did before.
+ */
 static inline hash_t
-menai_enum_hash(MenaiEnum *e)
+menai_enum_hash(MenaiValue *val)
 {
-    int tag = ((MenaiEnumType *)e->enum_type)->tag;
-    uhash_t acc = 0x345678UL ^ (uhash_t)tag;
-    acc = acc * 1000003UL ^ (uhash_t)e->variant_index;
+    uhash_t acc = 0x345678UL ^ (uhash_t)menai_inline_enum_type_tag(val);
+    acc = acc * 1000003UL ^ (uhash_t)menai_inline_enum_variant(val);
     return (hash_t)(acc == (uhash_t)-1 ? (uhash_t)-2 : acc);
 }
 
 MenaiEnumType *alloc_menai_enumtype(MenaiVMState *vs, MenaiString *name, int tag, MenaiString **variant_names, ssize_t nvariants);
+
+/*
+ * The enum type registry.  An enum value carries its type's tag rather than a
+ * pointer, so a descriptor is resolved from the tag through this table, which
+ * owns a reference to every descriptor the state has built.  That is what lets
+ * enum-type and enum-variant work after the code object that carried the type
+ * in its constant pool has been released.  A tag already present is replaced,
+ * because every execute rebuilds the constant pool's descriptors.
+ */
+int menai_enumtype_register(MenaiVMState *vs, MenaiEnumType *enum_type);
+MenaiEnumType *menai_enumtype_lookup(MenaiVMState *vs, int tag);
+void menai_enumtype_registry_free(MenaiVMState *vs);
 
 static inline void
 menai_enumtype_final(MenaiVMState *vs, MenaiEnumType *self)

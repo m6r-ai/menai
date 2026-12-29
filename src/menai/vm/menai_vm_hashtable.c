@@ -32,6 +32,9 @@ menai_value_hash(MenaiValue *val)
     case MENAI_TAG_INLINE_FLOAT:
         return menai_float_hash(val);
 
+    case MENAI_TAG_INLINE_ENUM:
+        return menai_enum_hash(val);
+
     case MENAI_TAG_NONE:
         return menai_none_hash();
 
@@ -48,9 +51,6 @@ menai_value_hash(MenaiValue *val)
     switch (t) {
     case MENAITYPE_BYTES:
         return menai_bytes_hash((MenaiBytes *)val);
-
-    case MENAITYPE_ENUM:
-        return menai_enum_hash((MenaiEnum *)val);
 
     case MENAITYPE_ENUMTYPE:
         return menai_enumtype_hash((MenaiEnumType *)val);
@@ -134,9 +134,6 @@ menai_value_equal(MenaiValue *a, MenaiValue *b)
 
     case MENAITYPE_STRUCTTYPE:
         return menai_structtype_equal((MenaiStructType *)a, (MenaiStructType *)b);
-
-    case MENAITYPE_ENUM:
-        return menai_enum_equal((MenaiEnum *)a, (MenaiEnum *)b);
 
     case MENAITYPE_ENUMTYPE:
         return menai_enumtype_equal((MenaiEnumType *)a, (MenaiEnumType *)b);

@@ -739,6 +739,15 @@ MenaiValue *
 menai_vm_value_enumtype_new(MenaiVMState *vs, const char *name, int tag,
                             const char *const *variant_names, size_t count)
 {
+    /*
+     * A variant index is stored in the 12-bit field of an enum value, so a
+     * type with more variants than that would have values it cannot encode.
+     */
+    if (count > (size_t)MENAI_ENUM_VARIANT_LIMIT) {
+        vs->error.code = MENAI_ERR_VALUE;
+        return NULL;
+    }
+
     return value_type_new(vs, name, tag, variant_names, count, 1);
 }
 
@@ -765,12 +774,7 @@ menai_vm_value_enum_new(MenaiVMState *vs, MenaiValue *type, const char *variant,
         return NULL;
     }
 
-    MenaiEnum *instance = alloc_menai_enum(vs, enum_type, (int)index);
-    if (instance == NULL) {
-        vs->error.code = MENAI_ERR_NOMEM;
-    }
-
-    return (MenaiValue *)instance;
+    return menai_make_inline_enum(enum_type->tag, (int)index);
 }
 
 MenaiValue *
@@ -878,14 +882,17 @@ menai_vm_value_struct_type(MenaiVMState *vs, MenaiValue *value)
 MenaiValue *
 menai_vm_value_enum_type(MenaiVMState *vs, MenaiValue *value)
 {
-    (void)vs;
-    return IS_MENAI_ENUM(value) ? (MenaiValue *)((MenaiEnum *)value)->enum_type : NULL;
+    if (!IS_MENAI_ENUM(value)) {
+        return NULL;
+    }
+
+    return (MenaiValue *)menai_enumtype_lookup(vs, menai_inline_enum_type_tag(value));
 }
 
 int
 menai_vm_value_enum_variant(MenaiValue *value)
 {
-    return IS_MENAI_ENUM(value) ? ((MenaiEnum *)value)->variant_index : -1;
+    return IS_MENAI_ENUM(value) ? menai_inline_enum_variant(value) : -1;
 }
 
 char *

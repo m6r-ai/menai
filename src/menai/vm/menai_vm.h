@@ -351,6 +351,11 @@ MenaiValue *menai_vm_value_integer_from_text(MenaiVMState *vs, const char *digit
  * captures, the link a list's cells are joined by, and the digits of an integer
  * too large for the int64 accessor.  Each borrows what it returns; NULL (or -1,
  * for the tag and the variant index) when the value is not of that kind.
+ *
+ * A struct's type belongs to the struct and is valid while it is.  An enum
+ * value is an immediate that owns nothing, so its type belongs to the state
+ * and is valid while the state is; a tag no descriptor of the state has
+ * answers NULL.
  */
 
 /* A struct's type, or an enum's type. */
