@@ -147,6 +147,7 @@ from menai.cfg.menai_cfg import (
     MenaiCFGPhiInstr,
     MenaiCFGReturnTerm,
     MenaiCFGSelfLoopTerm,
+    MenaiCFGStructGetIndexedInstr,
     MenaiCFGStructWithIndexedInstr,
     MenaiCFGSwitchIntegerTerm,
     MenaiCFGSwitchEnumTerm,
@@ -756,10 +757,23 @@ class MenaiCFGLICM(MenaiCFGPerFunctionPass):
         other path carries.
 
         The remaining hoistable instructions (constants, and the container and
-        closure constructors) are total.
+        closure constructors) are total.  The indexed struct instructions are
+        not: the opcode checks that its receiver is a struct and that the index
+        names one of its fields, so one is total only where the analysis fact
+        proves the receiver is a struct of a type that has the field.  That fact
+        is the analysis's, not the branch refinement at the read: the index is
+        resolved where a test may have proved the receiver's type, and that
+        proof does not hold at a hoist target outside the branch.
         """
         if isinstance(instr, (MenaiCFGCallInstr, MenaiCFGApplyInstr)):
             return True
+
+        if isinstance(instr, (MenaiCFGStructGetIndexedInstr, MenaiCFGStructWithIndexedInstr)):
+            fact = types.get(instr.struct.id, BOTTOM)
+            if fact.kind != 'struct' or fact.struct_type is None:
+                return True
+
+            return not 0 <= instr.index < len(fact.struct_type.field_names)
 
         if isinstance(instr, MenaiCFGBuiltinInstr):
             sig = BUILTIN_TYPE_SIGNATURES.get(instr.op)

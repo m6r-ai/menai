@@ -580,6 +580,55 @@ class TestRaisingInstructionHoisting:
         """)
         assert result == 300
 
+    def test_struct_field_read_in_non_dominating_block_not_hoisted(self):
+        """
+        An indexed struct field read raises when its receiver is not a struct.
+        It sits behind a struct type test here, so its operands are
+        loop-invariant but its block does not execute on every iteration.  It
+        must stay in the loop body.
+        """
+        code = _compile(STRUCT_FIELD_LOOP_SRC)
+        loop_fn = _loop_function(code, "loop")
+        target = _self_loop_target(loop_fn)
+        assert target is not None
+        read_indices = [
+            i for i, instr in enumerate(loop_fn.instructions)
+            if unpack_instruction(instr).opcode in (
+                int(Opcode.STRUCT_GET_INDEXED), int(Opcode.STRUCT_WITH_INDEXED))
+        ]
+        assert read_indices, "the indexed struct read must be present"
+        hoisted = [ri for ri in read_indices if ri < target]
+        assert not hoisted, (
+            "a raising struct field read in a block that does not dominate the "
+            "hoist target must not be hoisted into the preamble"
+        )
+
+    def test_struct_field_read_on_non_struct_correct_results(self):
+        """
+        End-to-end: for the #none receiver the struct arm never matches and the
+        accumulator's initial value is returned; for the Point it adds the x
+        field.
+        """
+        from menai import Menai
+
+        assert Menai().evaluate(STRUCT_FIELD_LOOP_SRC) == [0, 1]
+
+
+STRUCT_FIELD_LOOP_SRC = """
+(let ((Point (struct (x y)))
+      (items (list #none (Point 1 2)))
+      (loop (lambda (n p acc)
+              (if (integer=? n 0)
+                  acc
+                  (loop (integer- n 1)
+                        p
+                        (match p
+                          ((: Point x y) (integer+ acc x))
+                          (_ acc)))))))
+  (list (loop 1 (list-nth items 0) 0)
+        (loop 1 (list-nth items 1) 0)))
+"""
+
 
 class TestGuardPlacementDecidesWhetherAValueIsRead:
     """
