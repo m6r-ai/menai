@@ -1226,6 +1226,14 @@ typedef struct {
 } BucketEntry;
 
 /*
+ * The largest enumtype tag the dense part of the state's enum type registry
+ * indexes.  The compiler assigns tags densely from zero, so every tag a
+ * compiled program has is below it; a sparse tag is held in the registry's
+ * list instead.
+ */
+#define MENAI_ENUMTYPE_BY_TAG_LIMIT 1024
+
+/*
  * MenaiVMState — per-instance VM state.
  *
  * Owns all mutable state that must not be shared across VM instances:
@@ -1289,12 +1297,14 @@ typedef struct MenaiVMState {
     ssize_t _gc_threshold;
 
     /*
-     * Enum type registry — every MenaiEnumType descriptor the state has built,
-     * by tag.  See menai_enumtype_register.
+     * Enum type registry — every MenaiEnumType descriptor the state has built.
+     * A tag below MENAI_ENUMTYPE_BY_TAG_LIMIT indexes _enumtype_by_tag; the
+     * rest are in the sparse list.  See menai_enumtype_register.
      */
-    MenaiEnumType **_enumtype_registry;
-    ssize_t _enumtype_registry_count;
-    ssize_t _enumtype_registry_capacity;
+    MenaiEnumType *_enumtype_by_tag[MENAI_ENUMTYPE_BY_TAG_LIMIT];
+    MenaiEnumType **_enumtype_sparse;
+    ssize_t _enumtype_sparse_count;
+    ssize_t _enumtype_sparse_capacity;
 
     /*
      * VM instruction profiler data.
@@ -2452,6 +2462,10 @@ MenaiEnumType *alloc_menai_enumtype(MenaiVMState *vs, MenaiString *name, int tag
  * enum-type and enum-variant work after the code object that carried the type
  * in its constant pool has been released.  A tag already present is replaced,
  * because every execute rebuilds the constant pool's descriptors.
+ *
+ * The compiler assigns tags densely from zero, so a tag below
+ * MENAI_ENUMTYPE_BY_TAG_LIMIT indexes a dense array directly and anything else
+ * is found by scanning the small list of sparse tags.
  */
 int menai_enumtype_register(MenaiVMState *vs, MenaiEnumType *enum_type);
 MenaiEnumType *menai_enumtype_lookup(MenaiVMState *vs, int tag);

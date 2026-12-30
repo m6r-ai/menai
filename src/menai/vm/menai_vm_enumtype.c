@@ -24,38 +24,54 @@
  * older one: every execute converts the program's constant pool afresh, which
  * builds a new descriptor for each tag the program declares.
  *
- * Returns 0 on success, or -1 when the registry cannot grow.
+ * A tag below MENAI_ENUMTYPE_BY_TAG_LIMIT is stored in the dense array the
+ * lookup indexes directly, which is where every compiler-assigned tag lands.
+ * Any other tag is appended to the sparse list.
+ *
+ * Returns 0 on success, or -1 when the sparse list cannot grow.
  */
 int
 menai_enumtype_register(MenaiVMState *vs, MenaiEnumType *enum_type)
 {
-    for (ssize_t i = 0; i < vs->_enumtype_registry_count; i++) {
-        if (vs->_enumtype_registry[i]->tag == enum_type->tag) {
+    int tag = enum_type->tag;
+    if (tag >= 0 && tag < MENAI_ENUMTYPE_BY_TAG_LIMIT) {
+        MenaiEnumType *previous = vs->_enumtype_by_tag[tag];
+        menai_value_retain((MenaiValue *)enum_type);
+        if (previous != NULL) {
+            menai_value_release(vs, (MenaiValue *)previous);
+        }
+
+        vs->_enumtype_by_tag[tag] = enum_type;
+        return 0;
+    }
+
+    for (ssize_t i = 0; i < vs->_enumtype_sparse_count; i++) {
+        if (vs->_enumtype_sparse[i]->tag == tag) {
             menai_value_retain((MenaiValue *)enum_type);
-            menai_value_release(vs, (MenaiValue *)vs->_enumtype_registry[i]);
-            vs->_enumtype_registry[i] = enum_type;
+            menai_value_release(vs, (MenaiValue *)vs->_enumtype_sparse[i]);
+            vs->_enumtype_sparse[i] = enum_type;
             return 0;
         }
     }
 
-    if (vs->_enumtype_registry_count >= vs->_enumtype_registry_capacity) {
-        ssize_t capacity = vs->_enumtype_registry_capacity * 2;
+    if (vs->_enumtype_sparse_count >= vs->_enumtype_sparse_capacity) {
+        ssize_t capacity = vs->_enumtype_sparse_capacity * 2;
         if (capacity == 0) {
-            capacity = 8;
+            capacity = 4;
         }
 
         MenaiEnumType **grown = (MenaiEnumType **)menai_vm_mem_resize(
-            vs, vs->_enumtype_registry, (size_t)capacity * sizeof(MenaiEnumType *));
+            vs, vs->_enumtype_sparse, (size_t)capacity * sizeof(MenaiEnumType *));
         if (grown == NULL) {
             return -1;
         }
 
-        vs->_enumtype_registry = grown;
-        vs->_enumtype_registry_capacity = capacity;
+        vs->_enumtype_sparse = grown;
+        vs->_enumtype_sparse_capacity = capacity;
     }
 
     menai_value_retain((MenaiValue *)enum_type);
-    vs->_enumtype_registry[vs->_enumtype_registry_count++] = enum_type;
+    vs->_enumtype_sparse[vs->_enumtype_sparse_count++] = enum_type;
     return 0;
 }
 
@@ -69,8 +85,12 @@ menai_enumtype_register(MenaiVMState *vs, MenaiEnumType *enum_type)
 MenaiEnumType *
 menai_enumtype_lookup(MenaiVMState *vs, int tag)
 {
-    for (ssize_t i = 0; i < vs->_enumtype_registry_count; i++) {
-        MenaiEnumType *enum_type = vs->_enumtype_registry[i];
+    if (tag >= 0 && tag < MENAI_ENUMTYPE_BY_TAG_LIMIT) {
+        return vs->_enumtype_by_tag[tag];
+    }
+
+    for (ssize_t i = 0; i < vs->_enumtype_sparse_count; i++) {
+        MenaiEnumType *enum_type = vs->_enumtype_sparse[i];
         if (enum_type->tag == tag) {
             return enum_type;
         }
@@ -80,7 +100,7 @@ menai_enumtype_lookup(MenaiVMState *vs, int tag)
 }
 
 /*
- * menai_enumtype_registry_free — release every descriptor and the array.
+ * menai_enumtype_registry_free — release every descriptor and the sparse list.
  *
  * Called at state teardown before the leak report, so the descriptors the
  * registry kept alive are freed and accounted for rather than reported.
@@ -88,14 +108,22 @@ menai_enumtype_lookup(MenaiVMState *vs, int tag)
 void
 menai_enumtype_registry_free(MenaiVMState *vs)
 {
-    for (ssize_t i = 0; i < vs->_enumtype_registry_count; i++) {
-        menai_value_release(vs, (MenaiValue *)vs->_enumtype_registry[i]);
+    for (int tag = 0; tag < MENAI_ENUMTYPE_BY_TAG_LIMIT; tag++) {
+        MenaiEnumType *enum_type = vs->_enumtype_by_tag[tag];
+        if (enum_type != NULL) {
+            menai_value_release(vs, (MenaiValue *)enum_type);
+            vs->_enumtype_by_tag[tag] = NULL;
+        }
     }
 
-    menai_vm_mem_free(vs, vs->_enumtype_registry);
-    vs->_enumtype_registry = NULL;
-    vs->_enumtype_registry_count = 0;
-    vs->_enumtype_registry_capacity = 0;
+    for (ssize_t i = 0; i < vs->_enumtype_sparse_count; i++) {
+        menai_value_release(vs, (MenaiValue *)vs->_enumtype_sparse[i]);
+    }
+
+    menai_vm_mem_free(vs, vs->_enumtype_sparse);
+    vs->_enumtype_sparse = NULL;
+    vs->_enumtype_sparse_count = 0;
+    vs->_enumtype_sparse_capacity = 0;
 }
 
 /*
