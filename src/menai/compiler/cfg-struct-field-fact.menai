@@ -1,0 +1,31 @@
+; cfg-struct-field-fact — per-field constant facts for struct values.
+;
+; A StructFieldFacts is a dict from field index to the constant a struct is
+; proven to hold in that field.  The empty dict is the top of this lattice (no
+; field proven), and joining is intersection: a field survives only when both
+; sides prove it holds the same constant.
+
+(let ((any-fields (dict))
+
+      (join-fields
+       (lambda (a b)
+         (if (integer=? (dict-length a) 0)
+             a
+             (if (integer=? (dict-length b) 0)
+                 b
+                 (let ((shared
+                        (fold-list
+                          (lambda (d k)
+                            (if (and (dict-has? b k)
+                                     (struct=? (dict-get a k) (dict-get b k)))
+                                (dict-with d k (dict-get a k))
+                                d))
+                          (dict)
+                          (dict-keys a))))
+                   (if (integer=? (dict-length shared) (dict-length a))
+                       a
+                       (if (integer=? (dict-length shared) (dict-length b))
+                           b
+                           shared))))))))
+
+  (export any-fields join-fields))

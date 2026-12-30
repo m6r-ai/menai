@@ -29,14 +29,13 @@
 
       (cleanup (import "cfg-cleanup"))
       (successors (:: cleanup successors))
+      (predecessors-by-block (:: cleanup predecessors-by-block))
+      (remap-term (:: cleanup remap-term))
 
       (cn (import "cfg-node"))
       (cfg-value (:: cn cfg-value))
       (phi-payload (:: cn phi-payload))
       (jump-payload (:: cn jump-payload))
-      (branch-payload (:: cn branch-payload))
-      (switch-integer-payload (:: cn switch-integer-payload))
-      (switch-enum-payload (:: cn switch-enum-payload))
       (self-loop-payload (:: cn self-loop-payload))
       (incoming (:: cn incoming))
       (instr (:: cn instr))
@@ -144,27 +143,6 @@
                           d))))))
            (dict)
            blocks)))
-
-      (pred-map
-       (lambda (blocks entry-id)
-         (let ((seed
-                (fold-list
-                  (lambda (d blk)
-                    (dict-with d (block-id blk) (list)))
-                  (dict)
-                  blocks)))
-           (fold-list
-             (lambda (preds blk)
-               (let ((pred-id (block-id blk)))
-                 (fold-list
-                   (lambda (inner succ-id)
-                     (if (dict-has? inner succ-id)
-                         (dict-with inner succ-id (list-append (dict-get inner succ-id (list)) pred-id))
-                         inner))
-                   preds
-                   (successors (block-terminator blk) entry-id))))
-             seed
-             blocks))))
 
       (chain-has-branch-predecessor?
        (lambda (start by-id preds entry-id)
@@ -311,70 +289,6 @@
                         (list-nth r 0))))))
            (loop bypass))))
 
-      (remap-id
-       (lambda (bypass bid)
-         (dict-get bypass bid bid)))
-
-      (remap-term
-       (lambda (tm bypass)
-         (if (none? tm)
-             #none
-             (match tm
-               ((: term kind payload)
-                (match kind
-                  ((: term-kind 'jump)
-                   (match payload
-                     ((: jump-payload target) (term kind (jump-payload (remap-id bypass target))))))
-                  ((: term-kind 'branch)
-                   (match payload
-                     ((: branch-payload cond true false)
-                      (term kind (branch-payload cond (remap-id bypass true) (remap-id bypass false))))))
-                  ((: term-kind 'switch-integer)
-                   (match payload
-                     ((: switch-integer-payload value min targets default)
-                      (term
-                        kind
-                        (switch-integer-payload
-                          value
-                          min
-                          (map-list
-                            (lambda (t)
-                              (if (none? t)
-                                  #none
-                                  (remap-id bypass t)))
-                            targets)
-                          (remap-id bypass default))))))
-                  ((: term-kind 'switch-enum)
-                   (match payload
-                     ((: switch-enum-payload value targets default)
-                      (term
-                        kind
-                        (switch-enum-payload
-                          value
-                          (map-list
-                            (lambda (t)
-                              (remap-id bypass t))
-                            targets)
-                          (if (none? default)
-                              #none
-                              (remap-id bypass default)))))))
-                  ((: term-kind 'self-loop)
-                   (match payload
-                     ((: self-loop-payload args param-vals target rotated)
-                      (term
-                        kind
-                        (self-loop-payload
-                          args
-                          param-vals
-                          (if (none? target)
-                              #none
-                              (remap-id bypass target))
-                          rotated)))))
-                  ((: term-kind 'return) tm)
-                  ((: term-kind 'tail-call) tm)
-                  ((: term-kind 'tail-apply) tm)
-                  ((: term-kind 'raise) tm)))))))
-
       (expand-block-instr
        (lambda (ins bypass preds)
          (match ins
@@ -416,7 +330,7 @@
          (let ((blocks (function-blocks fn))
                (entry-id (block-id (list-first (function-blocks fn)))))
            (let ((by-id (blocks-by-id blocks))
-                 (preds (pred-map blocks entry-id))
+                 (preds (predecessors-by-block blocks entry-id))
                  (loop-entries (loop-entry-ids blocks)))
              (let ((bypass (collect-bypass blocks by-id preds loop-entries entry-id)))
                (if (integer=? (dict-length bypass) 0)

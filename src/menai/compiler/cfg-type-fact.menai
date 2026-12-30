@@ -1,0 +1,791 @@
+; cfg-type-fact — the type-fact lattice for CFG interprocedural analysis.
+;
+; A type-fact records what is statically known about an SSA value: BOTTOM (no
+; information), a known Menai type with an optional struct/enum identity and
+; container component, a UNION of known facts, or ANY (conflicting facts).
+;
+; The module exports the fact constructors and accessors, the join and union
+; operations, container entry lookup, the constant-value fact walk, the depth
+; limit, and a canonical string key for cache maps.
+
+(let ((vk (import "value-kind"))
+      (value-kind (:: vk value-kind))
+
+      (vn (import "value-node"))
+      (const-value (:: vn const-value))
+      (struct-type (:: vn struct-type))
+      (enum-type (:: vn enum-type))
+      (enum-instance (:: vn enum-instance))
+      (symbol-const (:: vn symbol-const))
+      (items-const (:: vn items-const))
+      (dict-const (:: vn dict-const))
+      (value-entry (:: vn entry))
+
+      (max-union-arms 4)
+      (max-fact-depth 6)
+      (constant-depth 4)
+      (constant-element-budget 100000)
+      (max-dict-entries 32)
+
+      (container-kinds (dict "list" #t "vector" #t "dict" #t "set" #t "bytes" #t "string" #t))
+
+      (type-fact (struct (kind struct-type enum-type members container)))
+      (container-fact (struct (element entries complete)))
+      (fact-entry (struct (key value)))
+
+      (bottom-fact (type-fact "bottom" #none #none (list) #none))
+      (any-fact (type-fact "any" #none #none (list) #none))
+
+      (fact-kind
+       (lambda (fact)
+         (match fact
+           ((: type-fact kind struct-type enum-type members container) kind))))
+
+      (fact-struct-type
+       (lambda (fact)
+         (match fact
+           ((: type-fact kind struct-type enum-type members container) struct-type))))
+
+      (fact-enum-type
+       (lambda (fact)
+         (match fact
+           ((: type-fact kind struct-type enum-type members container) enum-type))))
+
+      (fact-members
+       (lambda (fact)
+         (match fact
+           ((: type-fact kind struct-type enum-type members container) members))))
+
+      (fact-container
+       (lambda (fact)
+         (match fact
+           ((: type-fact kind struct-type enum-type members container) container))))
+
+      (container-element
+       (lambda (container)
+         (match container
+           ((: container-fact element entries complete) element))))
+
+      (container-entries
+       (lambda (container)
+         (match container
+           ((: container-fact element entries complete) entries))))
+
+      (container-complete?
+       (lambda (container)
+         (match container
+           ((: container-fact element entries complete) complete))))
+
+      (entry-key
+       (lambda (entry)
+         (match entry
+           ((: fact-entry key value) key))))
+
+      (entry-value
+       (lambda (entry)
+         (match entry
+           ((: fact-entry key value) value))))
+
+      (fact-bottom?
+       (lambda (fact)
+         (string=? (fact-kind fact) "bottom")))
+
+      (fact-any?
+       (lambda (fact)
+         (string=? (fact-kind fact) "any")))
+
+      (fact-union?
+       (lambda (fact)
+         (string=? (fact-kind fact) "union")))
+
+      (fact-known?
+       (lambda (fact)
+         (let ((kind (fact-kind fact)))
+           (and (string!=? kind "bottom")
+                (string!=? kind "any")
+                (string!=? kind "union")))))
+
+      (struct-type-same?
+       (lambda (a b)
+         (if (none? a)
+             (none? b)
+             (if (none? b)
+                 #f
+                 (integer=?
+                   (match a
+                     ((: struct-type name tag fields) tag))
+                   (match b
+                     ((: struct-type name tag fields) tag)))))))
+
+      (enum-type-same?
+       (lambda (a b)
+         (if (none? a)
+             (none? b)
+             (if (none? b)
+                 #f
+                 (integer=?
+                   (match a
+                     ((: enum-type name tag variants) tag))
+                   (match b
+                     ((: enum-type name tag variants) tag)))))))
+
+      (fact-struct-of?
+       (lambda (fact st)
+         (and (string=? (fact-kind fact) "struct")
+              (struct-type-same? (fact-struct-type fact) st))))
+
+      (fact-enum-of?
+       (lambda (fact et)
+         (and (string=? (fact-kind fact) "enum")
+              (enum-type-same? (fact-enum-type fact) et))))
+
+      (fact-equal?
+       (lambda (a b)
+         (struct=? a b)))
+
+      (container-equal?
+       (lambda (a b)
+         (struct=? a b)))
+
+      (container-kind?
+       (lambda (kind)
+         (boolean-not (none? (dict-get container-kinds kind #none)))))
+
+      (element-fact
+       (lambda (fact)
+         (if (fact-union? fact)
+             (let ((members (fact-members fact)))
+               (let ((walk
+                      (fold-list
+                        (lambda (st member)
+                          (if (container-kind? (fact-kind member))
+                              (list #t (join (list-nth st 1) (element-fact member)))
+                              st))
+                        (list #f bottom-fact)
+                        members)))
+                 (if (list-nth walk 0)
+                     (list-nth walk 1)
+                     any-fact)))
+             (if (boolean-not (container-kind? (fact-kind fact)))
+                 any-fact
+                 (let ((container (fact-container fact)))
+                   (if (none? container)
+                       any-fact
+                       (container-element container)))))))
+
+      (entry-fact
+       (lambda (fact key)
+         (let ((key-key (const-value-key key)))
+           (if (fact-union? fact)
+               (let ((members (fact-members fact)))
+                 (let ((walk
+                        (fold-list
+                          (lambda (st member)
+                            (if (string=? (fact-kind member) "dict")
+                                (list #t (join (list-nth st 1) (entry-fact member key)))
+                                st))
+                          (list #f bottom-fact)
+                          members)))
+                   (if (list-nth walk 0)
+                       (list-nth walk 1)
+                       any-fact)))
+               (if (string!=? (fact-kind fact) "dict")
+                   any-fact
+                   (let ((container (fact-container fact)))
+                     (if (none? container)
+                         any-fact
+                         (let ((found
+                                (find-list
+                                  (lambda (e)
+                                    (string=? (const-value-key (entry-key e)) key-key))
+                                  (container-entries container))))
+                           (if (none? found)
+                               (if (container-complete? container)
+                                   bottom-fact
+                                   (container-element container))
+                               (entry-value found))))))))))
+
+      (exact-entry-fact
+       (lambda (fact key default)
+         (let ((key-key (const-value-key key)))
+           (if (fact-union? fact)
+               (let ((walk
+                      (fold-list
+                        (lambda (st member)
+                          (if (list-nth st 0)
+                              (if (string=? (fact-kind member) "dict")
+                                  (let ((exact (exact-entry-fact member key default)))
+                                    (if (none? exact)
+                                        (list #f (list-nth st 1) (list-nth st 2))
+                                        (list #t (join (list-nth st 1) exact) #t)))
+                                  st)
+                              st))
+                        (list #t bottom-fact #f)
+                        (fact-members fact))))
+                 (if (and (list-nth walk 0)
+                          (list-nth walk 2))
+                     (list-nth walk 1)
+                     #none))
+               (if (or (string!=? (fact-kind fact) "dict")
+                       (none? (fact-container fact))
+                       (boolean-not (container-complete? (fact-container fact))))
+                   #none
+                   (let ((found
+                          (find-list
+                            (lambda (e)
+                              (string=? (const-value-key (entry-key e)) key-key))
+                            (container-entries (fact-container fact)))))
+                     (if (none? found)
+                         default
+                         (entry-value found))))))))
+
+      (with-kind
+       (lambda (fact kind)
+         (if (fact-bottom? fact)
+             bottom-fact
+             (if (fact-any? fact)
+                 (type-fact kind #none #none (list) #none)
+                 (if (fact-union? fact)
+                     (make-union
+                       (filter-list
+                         (lambda (m)
+                           (string=? (fact-kind m) kind))
+                         (fact-members fact)))
+                     (if (string=? (fact-kind fact) kind)
+                         fact
+                         bottom-fact))))))
+
+      (without-kind
+       (lambda (fact kind)
+         (if (or (fact-bottom? fact)
+                 (fact-any? fact))
+             fact
+             (if (fact-union? fact)
+                 (make-union
+                   (filter-list
+                     (lambda (m)
+                       (string!=? (fact-kind m) kind))
+                     (fact-members fact)))
+                 (if (string=? (fact-kind fact) kind)
+                     bottom-fact
+                     fact)))))
+
+      (struct-type-key
+       (lambda (st)
+         (if (none? st)
+             "#none"
+             (match st
+               ((: struct-type name tag fields)
+                (string-concat
+                  "S"
+                  (integer->string (string-length name))
+                  ":"
+                  name
+                  ":"
+                  (integer->string tag)
+                  ":"
+                  (integer->string (list-length fields))))))))
+
+      (enum-type-key
+       (lambda (et)
+         (if (none? et)
+             "#none"
+             (match et
+               ((: enum-type name tag variants)
+                (string-concat
+                  "E"
+                  (integer->string (string-length name))
+                  ":"
+                  name
+                  ":"
+                  (integer->string tag)
+                  ":"
+                  (integer->string (list-length variants))))))))
+
+      (fact-sort-key
+       (lambda (fact)
+         (string-concat
+           (fact-kind fact)
+           "|"
+           (struct-type-key (fact-struct-type fact))
+           "|"
+           (enum-type-key (fact-enum-type fact)))))
+
+      (merge-known
+       (lambda (a b depth)
+         (if (integer>=? depth max-fact-depth)
+             any-fact
+             (let ((kind (fact-kind a)))
+               (if (string=? kind "struct")
+                   (if (boolean-not (struct-type-same? (fact-struct-type a) (fact-struct-type b)))
+                       (type-fact "struct" #none #none (list) #none)
+                       (type-fact
+                         "struct"
+                         (fact-struct-type a)
+                         #none
+                         (list)
+                         (join-container (fact-container a) (fact-container b) (integer+ depth 1))))
+                   (if (string=? kind "enum")
+                       (if (boolean-not (enum-type-same? (fact-enum-type a) (fact-enum-type b)))
+                           (type-fact "enum" #none #none (list) #none)
+                           (type-fact
+                             "enum"
+                             #none
+                             (fact-enum-type a)
+                             (list)
+                             (join-container (fact-container a) (fact-container b) (integer+ depth 1))))
+                       (type-fact
+                         kind
+                         #none
+                         #none
+                         (list)
+                         (join-container (fact-container a) (fact-container b) (integer+ depth 1)))))))))
+
+      (find-member-index
+       (lambda (members kind)
+         (find-list
+           (lambda (i)
+             (string=? (fact-kind (list-nth members i)) kind))
+           (range 0 (list-length members)))))
+
+      (add-member
+       (lambda (members fact depth)
+         (if (fact-any? fact)
+             #none
+             (if (fact-union? fact)
+                 (let ((walk
+                        (fold-list
+                          (lambda (st member)
+                            (if (none? st)
+                                #none
+                                (add-member st member depth)))
+                          members
+                          (fact-members fact))))
+                   walk)
+                 (let ((idx (find-member-index members (fact-kind fact))))
+                   (if (none? idx)
+                       (if (integer>=? (list-length members) max-union-arms)
+                           #none
+                           (list-append members fact))
+                       (let ((merged (merge-known (list-nth members idx) fact (integer+ depth 1))))
+                         (if (fact-any? merged)
+                             #none
+                             (list-with members idx merged)))))))))
+
+      (make-union
+       (lambda (facts depth)
+         (if (integer>=? depth max-fact-depth)
+             any-fact
+             (let ((walk
+                    (fold-list
+                      (lambda (st fact)
+                        (if (none? st)
+                            #none
+                            (if (fact-bottom? fact)
+                                st
+                                (if (fact-any? fact)
+                                    #none
+                                    (if (fact-union? fact)
+                                        (fold-list
+                                          (lambda (inner member)
+                                            (if (none? inner)
+                                                #none
+                                                (add-member inner member depth)))
+                                          st
+                                          (fact-members fact))
+                                        (add-member st fact depth))))))
+                      (list)
+                      facts)))
+               (if (none? walk)
+                   any-fact
+                   (if (integer=? (list-length walk) 1)
+                       (list-first walk)
+                       (let ((sorted
+                              (sort-list
+                                (lambda (a b)
+                                  (string<? (fact-sort-key a) (fact-sort-key b)))
+                                walk)))
+                         (type-fact "union" #none #none sorted #none))))))))
+
+      (same-key-set?
+       (lambda (entries-a entries-b)
+         (let ((map-a
+                (fold-list
+                  (lambda (d e)
+                    (dict-with d (const-value-key (entry-key e)) #t))
+                  (dict)
+                  entries-a))
+
+               (map-b
+                (fold-list
+                  (lambda (d e)
+                    (dict-with d (const-value-key (entry-key e)) #t))
+                  (dict)
+                  entries-b)))
+           (if (integer!=? (dict-length map-a) (dict-length map-b))
+               #f
+               (all-list?
+                 (lambda (e)
+                   (dict-has? map-b (const-value-key (entry-key e))))
+                 entries-a)))))
+
+      (join-container
+       (lambda (a b depth)
+         (if (or (none? a)
+                 (none? b))
+             #none
+             (if (container-equal? a b)
+                 a
+                 (if (integer>=? depth max-fact-depth)
+                     (container-fact any-fact (list) #f)
+                     (let ((entries-a (container-entries a))
+                           (entries-b (container-entries b)))
+                       (let ((merged
+                              (fold-list
+                                (lambda (d e)
+                                  (dict-with d (const-value-key (entry-key e)) e))
+                                (dict)
+                                entries-a)))
+                         (let ((merged2
+                                (fold-list
+                                  (lambda (d e)
+                                    (let ((k (const-value-key (entry-key e))))
+                                      (if (dict-has? d k)
+                                          (let ((old (dict-get d k)))
+                                            (dict-with
+                                              d
+                                              k
+                                              (fact-entry
+                                                (entry-key old)
+                                                (join (entry-value old) (entry-value e) (integer+ depth 1)))))
+                                          (dict-with d k e))))
+                                  merged
+                                  entries-b)))
+                           (let ((entries
+                                  (sort-list
+                                    (lambda (x y)
+                                      (string<? (const-value-key (entry-key x)) (const-value-key (entry-key y))))
+                                    (dict-values merged2))))
+                             (container-fact
+                               (join (container-element a) (container-element b) (integer+ depth 1))
+                               entries
+                               (and (container-complete? a)
+                                    (container-complete? b)
+                                    (same-key-set? entries-a entries-b))))))))))))
+
+      (join
+       (lambda (a b depth)
+         (if (fact-equal? a b)
+             a
+             (if (integer>=? depth max-fact-depth)
+                 any-fact
+                 (if (fact-bottom? a)
+                     b
+                     (if (fact-bottom? b)
+                         a
+                         (if (or (fact-any? a)
+                                 (fact-any? b))
+                             any-fact
+                             (if (or (fact-union? a)
+                                     (fact-union? b))
+                                 (make-union (list a b) (integer+ depth 1))
+                                 (if (string!=? (fact-kind a) (fact-kind b))
+                                     (make-union (list a b) (integer+ depth 1))
+                                     (merge-known a b depth))))))))))
+
+      (const-value-key
+       (lambda (cv)
+         (match cv
+           ((: const-value kind payload)
+            (match kind
+              ((: value-kind 'none) "none")
+              ((: value-kind 'boolean) (string-concat "bool:" (if payload "1" "0")))
+              ((: value-kind 'integer) (string-concat "int:" (integer->string payload)))
+              ((: value-kind 'float) (string-concat "float:" (float->string payload)))
+              ((: value-kind 'string) (string-concat "str:" (integer->string (string-length payload)) ":" payload))
+              ((: value-kind 'bytes) (string-concat "bytes:" (bytes->string-hex payload)))
+              ((: value-kind 'symbol)
+               (match payload
+                 ((: symbol-const name) (string-concat "sym:" (integer->string (string-length name)) ":" name))))
+              ((: value-kind 'list)
+               (match payload
+                 ((: items-const items)
+                  (string-concat
+                    "list:"
+                    (integer->string (list-length items))
+                    ":"
+                    (fold-list
+                      (lambda (acc item)
+                        (string-concat acc (const-value-key item) ","))
+                      ""
+                      items)))))
+              ((: value-kind 'vector)
+               (match payload
+                 ((: items-const items)
+                  (string-concat
+                    "vec:"
+                    (integer->string (list-length items))
+                    ":"
+                    (fold-list
+                      (lambda (acc item)
+                        (string-concat acc (const-value-key item) ","))
+                      ""
+                      items)))))
+              ((: value-kind 'set)
+               (match payload
+                 ((: items-const items)
+                  (string-concat
+                    "set:"
+                    (integer->string (list-length items))
+                    ":"
+                    (fold-list
+                      (lambda (acc item)
+                        (string-concat acc (const-value-key item) ","))
+                      ""
+                      items)))))
+              ((: value-kind 'dict)
+               (match payload
+                 ((: dict-const entries)
+                  (string-concat
+                    "dict:"
+                    (integer->string (list-length entries))
+                    ":"
+                    (fold-list
+                      (lambda (acc e)
+                        (match e
+                          ((: value-entry k v) (string-concat acc (const-value-key k) "=" (const-value-key v) ";"))))
+                      ""
+                      entries)))))
+              ((: value-kind 'struct-type) (string-concat "structtype:" (struct-type-key payload)))
+              ((: value-kind 'enum-type) (string-concat "enumtype:" (enum-type-key payload)))
+              ((: value-kind 'enum-instance)
+               (match payload
+                 ((: enum-instance et variant-index)
+                  (string-concat "enum:" (enum-type-key et) ":" (integer->string variant-index))))))))))
+
+      (fact-key
+       (lambda (fact)
+         (string-concat
+           "F("
+           (integer->string (string-length (fact-kind fact)))
+           ":"
+           (fact-kind fact)
+           "|"
+           (struct-type-key (fact-struct-type fact))
+           "|"
+           (enum-type-key (fact-enum-type fact))
+           "|"
+           (integer->string (list-length (fact-members fact)))
+           ":"
+           (fold-list
+             (lambda (acc member)
+               (string-concat acc (fact-key member) ","))
+             ""
+             (fact-members fact))
+           "|"
+           (let ((container (fact-container fact)))
+             (if (none? container)
+                 "#none"
+                 (string-concat
+                   "C("
+                   (fact-key (container-element container))
+                   "|"
+                   (if (container-complete? container)
+                       "1"
+                       "0")
+                   "|"
+                   (fold-list
+                     (lambda (acc e)
+                       (string-concat acc (const-value-key (entry-key e)) "=" (fact-key (entry-value e)) ";"))
+                     ""
+                     (container-entries container))
+                   ")")))
+           ")")))
+
+      (empty-container
+       (lambda ()
+         (container-fact any-fact (list) #f)))
+
+      (elements-fact
+       (lambda (items depth budget)
+         (if (integer>=? depth constant-depth)
+             (list (empty-container) budget)
+             (let ((walk
+                    (fold-list
+                      (lambda (st item)
+                        (if (list-nth st 2)
+                            st
+                            (if (integer<=? (list-nth st 1) 0)
+                                (list any-fact 0 #t)
+                                (let ((r (fact-for-const-worker item (integer+ depth 1) (integer- (list-nth st 1) 1))))
+                                  (list (join (list-nth st 0) (list-nth r 0) 0) (list-nth r 1) #f)))))
+                      (list bottom-fact budget #f)
+                      items)))
+               (if (list-nth walk 2)
+                   (list (empty-container) (list-nth walk 1))
+                   (list (container-fact (list-nth walk 0) (list) #f) (list-nth walk 1)))))))
+
+      (dict-fact
+       (lambda (entries depth budget)
+         (if (or (integer>=? depth constant-depth)
+                 (integer>? (list-length entries) max-dict-entries))
+             (list (empty-container) budget)
+             (let ((walk
+                    (fold-list
+                      (lambda (st e)
+                        (if (list-nth st 3)
+                            st
+                            (if (integer<=? (list-nth st 2) 0)
+                                (list any-fact (list) 0 #t)
+                                (match e
+                                  ((: value-entry key value)
+                                   (let ((r
+                                          (fact-for-const-worker
+                                            value
+                                            (integer+ depth 1)
+                                            (integer- (list-nth st 2) 1))))
+                                     (list
+                                       (join (list-nth st 0) (list-nth r 0) 0)
+                                       (list-append (list-nth st 1) (fact-entry key (list-nth r 0)))
+                                       (list-nth r 1)
+                                       #f)))))))
+                      (list bottom-fact (list) budget #f)
+                      entries)))
+
+               (if (list-nth walk 3)
+                   (list (empty-container) (list-nth walk 2))
+                   (list (container-fact (list-nth walk 0) (list-nth walk 1) #t) (list-nth walk 2)))))))
+
+      (fact-for-const-worker
+       (lambda (cv depth budget)
+         (match cv
+           ((: const-value kind payload)
+            (match kind
+              ((: value-kind 'none) (list (type-fact "none" #none #none (list) #none) budget))
+              ((: value-kind 'boolean) (list (type-fact "boolean" #none #none (list) #none) budget))
+              ((: value-kind 'integer) (list (type-fact "integer" #none #none (list) #none) budget))
+              ((: value-kind 'float) (list (type-fact "float" #none #none (list) #none) budget))
+              ((: value-kind 'symbol) (list (type-fact "symbol" #none #none (list) #none) budget))
+              ((: value-kind 'string)
+               (let ((element
+                      (if (integer=? (string-length payload) 0)
+                          bottom-fact
+                          (type-fact "string" #none #none (list) #none))))
+                 (list (type-fact "string" #none #none (list) (container-fact element (list) #f)) budget)))
+              ((: value-kind 'bytes)
+               (let ((element
+                      (if (integer=? (bytes-length payload) 0)
+                          bottom-fact
+                          (type-fact "integer" #none #none (list) #none))))
+                 (list (type-fact "bytes" #none #none (list) (container-fact element (list) #f)) budget)))
+              ((: value-kind 'list)
+               (match payload
+                 ((: items-const items)
+                  (let ((r (elements-fact items depth budget)))
+                    (list (type-fact "list" #none #none (list) (list-nth r 0)) (list-nth r 1))))))
+              ((: value-kind 'vector)
+               (match payload
+                 ((: items-const items)
+                  (let ((r (elements-fact items depth budget)))
+                    (list (type-fact "vector" #none #none (list) (list-nth r 0)) (list-nth r 1))))))
+              ((: value-kind 'set)
+               (match payload
+                 ((: items-const items)
+                  (let ((r (elements-fact items depth budget)))
+                    (list (type-fact "set" #none #none (list) (list-nth r 0)) (list-nth r 1))))))
+              ((: value-kind 'dict)
+               (match payload
+                 ((: dict-const entries)
+                  (let ((r (dict-fact entries depth budget)))
+                    (list (type-fact "dict" #none #none (list) (list-nth r 0)) (list-nth r 1))))))
+              ((: value-kind 'struct-type) (list (type-fact "structtype" #none #none (list) #none) budget))
+              ((: value-kind 'enum-type) (list (type-fact "enumtype" #none #none (list) #none) budget))
+              ((: value-kind 'enum-instance)
+               (match payload
+                 ((: enum-instance et variant-index) (list (type-fact "enum" #none et (list) #none) budget)))))))))
+
+      (fact-for-const
+       (lambda (cv)
+         (list-first (fact-for-const-worker cv 0 constant-element-budget))))
+
+      (limit-fact-depth
+       (lambda (fact depth)
+         (if (integer>=? depth max-fact-depth)
+             any-fact
+             (if (fact-union? fact)
+                 (let ((old-members (fact-members fact)))
+                   (let ((new-members
+                          (map-list
+                            (lambda (m)
+                              (limit-fact-depth m (integer+ depth 1)))
+                            old-members)))
+                     (if (all-list?
+                           (lambda (i)
+                             (fact-equal? (list-nth new-members i) (list-nth old-members i)))
+                           (range 0 (list-length old-members)))
+                         fact
+                         (make-union new-members depth))))
+                 (let ((container (fact-container fact)))
+                   (if (none? container)
+                       fact
+                       (let ((new-element (limit-fact-depth (container-element container) (integer+ depth 1))))
+                         (let ((old-entries (container-entries container)))
+                           (let ((new-entries
+                                  (map-list
+                                    (lambda (e)
+                                      (fact-entry (entry-key e) (limit-fact-depth (entry-value e) (integer+ depth 1))))
+                                    old-entries)))
+                             (let ((same
+                                    (and (fact-equal? new-element (container-element container))
+                                         (all-list?
+                                           (lambda (i)
+                                             (fact-equal?
+                                               (entry-value (list-nth new-entries i))
+                                               (entry-value (list-nth old-entries i))))
+                                           (range 0 (list-length old-entries))))))
+                               (if same
+                                   fact
+                                   (type-fact
+                                     (fact-kind fact)
+                                     (fact-struct-type fact)
+                                     (fact-enum-type fact)
+                                     (list)
+                                     (container-fact
+                                       new-element
+                                       new-entries
+                                       (container-complete? container)))))))))))))))
+  (export type-fact
+          container-fact
+          fact-entry
+          bottom-fact
+          any-fact
+          fact-kind
+          fact-struct-type
+          fact-enum-type
+          fact-members
+          fact-container
+          container-element
+          container-entries
+          container-complete?
+          entry-key
+          entry-value
+          fact-bottom?
+          fact-any?
+          fact-union?
+          fact-known?
+          fact-struct-of?
+          fact-enum-of?
+          fact-equal?
+          container-equal?
+          element-fact
+          entry-fact
+          exact-entry-fact
+          with-kind
+          without-kind
+          make-union
+          join-container
+          join
+          fact-for-const
+          limit-fact-depth
+          fact-key
+          const-value-key))

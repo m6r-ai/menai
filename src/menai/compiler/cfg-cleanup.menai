@@ -4,8 +4,10 @@
 ; value-reference-counts : function -> dict      value id -> reference count
 ; successors             : term -> integer -> list of block id
 ; blocks-by-id           : list of block -> dict  block id -> block
+; predecessors-by-block  : list of block -> integer -> dict  block id -> list of predecessor block id
 ; value-ids-in-instr     : instr -> list of value id
 ; value-ids-in-term      : term -> list of value id
+; remap-term             : term -> dict (block id -> block id) -> term
 ; loop-carried-value-ids : list of block -> dict of value id -> #t
 ; remove-unreachable     : function -> (list changed function)
 ; prune-dead             : function -> (list changed function)
@@ -17,6 +19,13 @@
 ;
 ; `successors` takes the entry block's id because a self-loop terminator with
 ; no target transfers control to it.  The entry block is blocks[0].
+;
+; `predecessors-by-block` is the transpose of `successors` over a block list: a
+; dict of block id -> the ids of the blocks that have an edge to it, in
+; block-list order, seeded with every block id so a block with no predecessor
+; maps to the empty list.  `remap-term` rewrites the block ids a terminator
+; names through a redirect dict; an id absent from the dict maps to itself and
+; a terminator that names no block id is returned unchanged.
 ;
 ; A value-reference count covers instruction operands and terminator operands,
 ; and a value's defining instruction is not a reference to it.  Counts are per
@@ -318,6 +327,91 @@
            (dict)
            blocks)))
 
+      (predecessors-by-block
+       (lambda (blocks entry-id)
+         (let ((seed
+                (fold-list
+                  (lambda (d blk)
+                    (dict-with d (block-id blk) (list)))
+                  (dict)
+                  blocks)))
+           (fold-list
+             (lambda (preds blk)
+               (let ((pred-id (block-id blk)))
+                 (fold-list
+                   (lambda (inner succ-id)
+                     (if (dict-has? inner succ-id)
+                         (dict-with inner succ-id (list-append (dict-get inner succ-id (list)) pred-id))
+                         inner))
+                   preds
+                   (successors (block-terminator blk) entry-id))))
+             seed
+             blocks))))
+
+      (remap-id
+       (lambda (redirect bid)
+         (dict-get redirect bid bid)))
+
+      (remap-term
+       (lambda (tm redirect)
+         (if (none? tm)
+             #none
+             (match tm
+               ((: term kind payload)
+                (match kind
+                  ((: term-kind 'jump)
+                   (match payload
+                     ((: jump-payload target) (term kind (jump-payload (remap-id redirect target))))))
+                  ((: term-kind 'branch)
+                   (match payload
+                     ((: branch-payload cond true false)
+                      (term kind (branch-payload cond (remap-id redirect true) (remap-id redirect false))))))
+                  ((: term-kind 'switch-integer)
+                   (match payload
+                     ((: switch-integer-payload value min targets default)
+                      (term
+                        kind
+                        (switch-integer-payload
+                          value
+                          min
+                          (map-list
+                            (lambda (t)
+                              (if (none? t)
+                                  #none
+                                  (remap-id redirect t)))
+                            targets)
+                          (remap-id redirect default))))))
+                  ((: term-kind 'switch-enum)
+                   (match payload
+                     ((: switch-enum-payload value targets default)
+                      (term
+                        kind
+                        (switch-enum-payload
+                          value
+                          (map-list
+                            (lambda (t)
+                              (remap-id redirect t))
+                            targets)
+                          (if (none? default)
+                              #none
+                              (remap-id redirect default)))))))
+                  ((: term-kind 'self-loop)
+                   (match payload
+                     ((: self-loop-payload args param-vals target rotated)
+                      (term
+                        kind
+                        (self-loop-payload
+                          args
+                          param-vals
+                          (if (none? target)
+                              #none
+                              (remap-id redirect target))
+                          rotated)))))
+                  ((: term-kind 'return) tm)
+                  ((: term-kind 'tail-call) tm)
+                  ((: term-kind 'tail-apply) tm)
+                  ((: term-kind 'raise) tm)))))))
+
       (push-successors
        (lambda (worklist reached by-id entry-id block-id)
          (fold-list
@@ -441,8 +535,10 @@
   (export value-reference-counts
           successors
           blocks-by-id
+          predecessors-by-block
           value-ids-in-instr
           value-ids-in-term
+          remap-term
           loop-carried-value-ids
           remove-unreachable
           prune-dead))

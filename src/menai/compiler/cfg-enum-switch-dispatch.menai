@@ -1,0 +1,559 @@
+; cfg-enum-switch-dispatch — rewrite enum-equality branch chains into switch
+; terminators.
+;
+; enum-switch-dispatch : function -> (list changed function)
+;
+; The production translation of MenaiCFGEnumSwitchDispatch._optimize_function.
+; A chain of blocks that test the same enum scrutinee against distinct variants
+; of one enum type with enum=? and branch on the equality result is replaced by
+; one switch-enum terminator.  The first block keeps its id and its scrutinee
+; const, if the scrutinee is defined in the block itself; the interior test
+; blocks are removed and the switch's default edge keeps the last test block's
+; false edge.
+;
+; Unlike the integer switch there is no density check: enum variant indices are
+; dense by construction.  When the arms cover every variant the switch is built
+; with no default edge, but only when the scrutinee's enum type is established
+; by a per-block enum constant or by the entry being reached on the true edge
+; of an enum-is-instance? test on the same SSA value.  The rewrite is also
+; declined when a deleted value is referenced outside the test blocks or when
+; a surviving phi names an interior test block.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (vk (import "value-kind"))
+      (value-kind (:: vk value-kind))
+
+      (vn (import "value-node"))
+      (const-value (:: vn const-value))
+      (enum-type (:: vn enum-type))
+      (enum-instance (:: vn enum-instance))
+
+      (cleanup (import "cfg-cleanup"))
+      (blocks-by-id (:: cleanup blocks-by-id))
+      (predecessors-by-block (:: cleanup predecessors-by-block))
+      (value-ids-in-instr (:: cleanup value-ids-in-instr))
+      (value-ids-in-term (:: cleanup value-ids-in-term))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (const-payload (:: cn const-payload))
+      (builtin-payload (:: cn builtin-payload))
+      (phi-payload (:: cn phi-payload))
+      (branch-payload (:: cn branch-payload))
+      (switch-enum-payload (:: cn switch-enum-payload))
+      (incoming (:: cn incoming))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-const (instr-kind 'const))
+      (k-builtin (instr-kind 'builtin))
+      (k-phi (instr-kind 'phi))
+      (t-branch (term-kind 'branch))
+      (t-switch-enum (term-kind 'switch-enum))
+      (vk-enum-instance (value-kind 'enum-instance))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (instr-result-id
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (none? result)
+                #none
+                (val-id result))))))
+
+      (is-const?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (enum=? kind k-const)))))
+
+      (is-builtin?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (enum=? kind k-builtin)))))
+
+      (is-phi?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (enum=? kind k-phi)))))
+
+      (builtin-op
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op args) op))))))
+
+      (builtin-args
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op args) args))))))
+
+      (const-enum
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-const)
+                (match payload
+                  ((: const-payload cv)
+                   (match cv
+                     ((: const-value value-k payload)
+                      (if (enum=? value-k vk-enum-instance)
+                          payload
+                          #none)))))
+                #none)))))
+
+      (enum-instance-type
+       (lambda (ei)
+         (match ei
+           ((: enum-instance et variant-index) et))))
+
+      (enum-instance-index
+       (lambda (ei)
+         (match ei
+           ((: enum-instance et variant-index) variant-index))))
+
+      (enum-type-tag
+       (lambda (et)
+         (match et
+           ((: enum-type name tag variants) tag))))
+
+      (enum-type-variants
+       (lambda (et)
+         (match et
+           ((: enum-type name tag variants) variants))))
+
+      (enum-instance-same?
+       (lambda (a b)
+         (and (integer=? (enum-type-tag (enum-instance-type a)) (enum-type-tag (enum-instance-type b)))
+              (integer=? (enum-instance-index a) (enum-instance-index b)))))
+
+      (phi-incomings
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: phi-payload incomings) incomings))))))
+
+      (is-branch-term?
+       (lambda (tm)
+         (if (none? tm)
+             #f
+             (match tm
+               ((: term kind payload) (enum=? kind t-branch))))))
+
+      (branch-cond-id
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: branch-payload cond true false) (val-id cond)))))))
+
+      (branch-true-id
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: branch-payload cond true false) true))))))
+
+      (branch-false-id
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: branch-payload cond true false) false))))))
+
+      (expected-ok?
+       (lambda (expected-scrutinee expected-const-value scrut-const-value scrut)
+         (if (none? expected-scrutinee)
+             #t
+             (if (none? scrut-const-value)
+                 (integer=? (val-id scrut) (val-id expected-scrutinee))
+                 (if (none? expected-const-value)
+                     #f
+                     (enum-instance-same? scrut-const-value expected-const-value))))))
+
+      (match-test-block
+       (lambda (blk expected-scrutinee expected-const-value)
+         (let ((tm (block-terminator blk))
+               (instrs (block-instrs blk)))
+           (if (or (none? tm)
+                   (boolean-not (is-branch-term? tm))
+                   (list-null? instrs)
+                   (integer<? (list-length instrs) 2))
+               #none
+               (let ((eq (list-last instrs))
+                     (lit-instr (list-nth instrs (integer- (list-length instrs) 2))))
+                 (if (or (boolean-not (is-builtin? eq))
+                         (string!=? (builtin-op eq) "enum=?")
+                         (integer!=? (list-length (builtin-args eq)) 2)
+                         (integer!=? (branch-cond-id tm) (instr-result-id eq)))
+                     #none
+                     (let ((variant (const-enum lit-instr)))
+                       (if (none? variant)
+                           #none
+                           (let ((args (builtin-args eq))
+                                 (lit-id (instr-result-id lit-instr)))
+                             (let ((a0 (list-nth args 0))
+                                   (a1 (list-nth args 1)))
+                               (let ((scrut
+                                      (if (integer=? (val-id a0) lit-id)
+                                          a1
+                                          (if (integer=? (val-id a1) lit-id)
+                                              a0
+                                              #none))))
+                                 (if (none? scrut)
+                                     #none
+                                     (let ((n (list-length instrs)))
+                                       (if (integer=? n 2)
+                                           (if (expected-ok? expected-scrutinee expected-const-value #none scrut)
+                                               (list variant (branch-true-id tm) scrut #none #none)
+                                               #none)
+                                           (if (integer=? n 3)
+                                               (let ((sc (list-nth instrs 0)))
+                                                 (if (and (is-const? sc)
+                                                          (integer=? (instr-result-id sc) (val-id scrut)))
+                                                     (let ((sc-val (const-enum sc)))
+                                                       (if (none? sc-val)
+                                                           #none
+                                                           (if (expected-ok? expected-scrutinee
+                                                                             expected-const-value
+                                                                             sc-val
+                                                                             scrut)
+                                                               (list variant (branch-true-id tm) scrut sc-val sc)
+                                                               #none)))
+                                                     #none))
+                                               #none)))))))))))))))
+
+      (finish-chain
+       (lambda (scrutinee scrut-const-instr et arms test-blocks)
+         (if (or (none? scrutinee)
+                 (none? et)
+                 (list-null? test-blocks))
+             #none
+             (let ((default-id (branch-false-id (block-terminator (list-last test-blocks)))))
+               (if (any-list?
+                     (lambda (t)
+                       (integer=? default-id (block-id t)))
+                     test-blocks)
+                   #none
+                   (list scrutinee scrut-const-instr et arms default-id test-blocks))))))
+
+      (interior-predecessor-ok?
+       (lambda (blk entry-id test-blocks preds)
+         (if (integer=? (block-id blk) entry-id)
+             #t
+             (let ((ps (dict-get preds (block-id blk) (list))))
+               (and (integer=? (list-length ps) 1)
+                    (boolean-not (list-null? test-blocks))
+                    (integer=? (list-nth ps 0) (block-id (list-last test-blocks))))))))
+
+      (match-chain
+       (lambda (entry by-id preds)
+         (let ((entry-id (block-id entry)))
+           (let ((loop
+                  (lambda (blk scrutinee scrut-const-value scrut-const-instr et arms seen test-blocks visited)
+                    (if (dict-has? visited (block-id blk))
+                        (finish-chain scrutinee scrut-const-instr et arms test-blocks)
+                        (let ((visited2 (dict-with visited (block-id blk) #t))
+                              (arm (match-test-block blk scrutinee scrut-const-value)))
+                          (if (none? arm)
+                              (finish-chain scrutinee scrut-const-instr et arms test-blocks)
+                              (let ((variant (list-nth arm 0))
+                                    (then-id (list-nth arm 1))
+                                    (scrut (list-nth arm 2))
+                                    (const-value (list-nth arm 3))
+                                    (const-instr (list-nth arm 4)))
+                                (let ((vindex (enum-instance-index variant))
+                                      (vtype (enum-instance-type variant)))
+                                  (if (boolean-not (interior-predecessor-ok? blk entry-id test-blocks preds))
+                                      (finish-chain scrutinee scrut-const-instr et arms test-blocks)
+                                      (if (or (any-list?
+                                                (lambda (t)
+                                                  (integer=? then-id (block-id t)))
+                                                test-blocks)
+                                              (integer=? then-id (block-id blk))
+                                              (dict-has? seen vindex))
+                                          (finish-chain scrutinee scrut-const-instr et arms test-blocks)
+                                          (if (and (boolean-not (none? et))
+                                                   (integer!=? (enum-type-tag et) (enum-type-tag vtype)))
+                                              (finish-chain scrutinee scrut-const-instr et arms test-blocks)
+                                              (loop
+                                                (dict-get by-id (branch-false-id (block-terminator blk)))
+                                                (if (none? et)
+                                                    scrut
+                                                    scrutinee)
+                                                (if (none? et)
+                                                    const-value
+                                                    scrut-const-value)
+                                                (if (none? et)
+                                                    const-instr
+                                                    scrut-const-instr)
+                                                (if (none? et)
+                                                    vtype
+                                                    et)
+                                                (list-append arms (list vindex then-id))
+                                                (dict-with seen vindex #t)
+                                                (list-append test-blocks blk)
+                                                visited2))))))))))))
+             (loop entry #none #none #none #none (list) (dict) (list) (dict))))))
+
+      (arms-cover-every-variant
+       (lambda (arms et)
+         (let ((n (list-length (enum-type-variants et))))
+           (let ((indices
+                  (map-list
+                    (lambda (a)
+                      (list-nth a 0))
+                    arms)))
+             (and (integer=? (list-length arms) n)
+                  (all-list?
+                    (lambda (k)
+                      (and (integer>=? k 0)
+                           (integer<? k n)))
+                    indices))))))
+
+      (reached-through-enum-identity-test
+       (lambda (entry scrutinee preds by-id)
+         (let ((ps (dict-get preds (block-id entry) (list))))
+           (if (integer!=? (list-length ps) 1)
+               #f
+               (let ((pred (dict-get by-id (list-nth ps 0) #none)))
+                 (if (none? pred)
+                     #f
+                     (let ((tm (block-terminator pred)))
+                       (if (or (none? tm)
+                               (boolean-not (is-branch-term? tm))
+                               (integer!=? (branch-true-id tm) (block-id entry)))
+                           #f
+                           (any-list?
+                             (lambda (ins)
+                               (and (is-builtin? ins)
+                                    (string=? (builtin-op ins) "enum-is-instance?")
+                                    (integer=? (list-length (builtin-args ins)) 2)
+                                    (integer=? (instr-result-id ins) (branch-cond-id tm))
+                                    (integer=? (val-id (list-first (builtin-args ins))) (val-id scrutinee))))
+                             (block-instrs pred))))))))))
+
+      (deleted-value-ids
+       (lambda (test-blocks)
+         (fold-list
+           (lambda (d blk)
+             (let ((instrs (block-instrs blk)))
+               (let ((n (list-length instrs)))
+                 (let ((last (list-nth instrs (integer- n 1)))
+                       (second (list-nth instrs (integer- n 2))))
+                   (let ((d2 (dict-with (dict-with d (instr-result-id last) #t) (instr-result-id second) #t)))
+                     (if (integer>=? n 3)
+                         (let ((third (list-nth instrs (integer- n 3))))
+                           (if (is-const? third)
+                               (dict-with d2 (instr-result-id third) #t)
+                               d2))
+                         d2))))))
+           (dict)
+           test-blocks)))
+
+      (values-unreferenced-elsewhere
+       (lambda (blocks test-blocks)
+         (let ((deleted (deleted-value-ids test-blocks))
+
+               (test-ids
+                (fold-list
+                  (lambda (d blk)
+                    (dict-with d (block-id blk) #t))
+                  (dict)
+                  test-blocks)))
+           (all-list?
+             (lambda (blk)
+               (if (dict-has? test-ids (block-id blk))
+                   #t
+                   (and (all-list?
+                          (lambda (ins)
+                            (boolean-not
+                              (any-list?
+                                (lambda (vid)
+                                  (dict-has? deleted vid))
+                                (value-ids-in-instr ins))))
+                          (block-instrs blk))
+                        (boolean-not
+                          (any-list?
+                            (lambda (vid)
+                              (dict-has? deleted vid))
+                            (value-ids-in-term (block-terminator blk)))))))
+             blocks))))
+
+      (no-phi-names-interior
+       (lambda (blocks entry test-blocks)
+         (let ((interior
+                (fold-list
+                  (lambda (d t)
+                    (if (integer=? (block-id t) (block-id entry))
+                        d
+                        (dict-with d (block-id t) #t)))
+                  (dict)
+                  test-blocks)))
+           (if (integer=? (dict-length interior) 0)
+               #t
+               (all-list?
+                 (lambda (blk)
+                   (if (dict-has? interior (block-id blk))
+                       #t
+                       (all-list?
+                         (lambda (ins)
+                           (if (is-phi? ins)
+                               (boolean-not
+                                 (any-list?
+                                   (lambda (inc)
+                                     (match inc
+                                       ((: incoming v pred) (dict-has? interior pred))))
+                                   (phi-incomings ins)))
+                               #t))
+                         (block-instrs blk))))
+                 blocks)))))
+
+      (rewrite-block
+       (lambda (entry scrut-const-instr scrutinee arms default-id exhaustive)
+         (let ((n-variants
+                (integer+
+                  (fold-list
+                    (lambda (acc a)
+                      (integer-max acc (list-nth a 0)))
+                    0
+                    arms)
+                  1)))
+           (let ((targets
+                  (fold-list
+                    (lambda (ts a)
+                      (list-with ts (list-nth a 0) (list-nth a 1)))
+                    (map-list (lambda (_) default-id) (range 0 n-variants))
+                    arms)))
+             (let ((new-instrs
+                    (if (none? scrut-const-instr)
+                        (list)
+                        (list scrut-const-instr))))
+               (match entry
+                 ((: block id label instrs terminator)
+                  (block
+                    id
+                    label
+                    new-instrs
+                    (term
+                      t-switch-enum
+                      (switch-enum-payload scrutinee targets (if exhaustive #none default-id)))))))))))
+
+      (block-index
+       (lambda (blocks bid)
+         (let ((found
+                (find-list
+                  (lambda (i)
+                    (integer=? (block-id (list-nth blocks i)) bid))
+                  (range 0 (list-length blocks)))))
+           (if (none? found)
+               0
+               found))))
+
+      (insert-at
+       (lambda (lst idx item)
+         (list-concat (list-slice lst 0 idx) (list-prepend (list-slice lst idx) item))))
+
+      (test-block-ids
+       (lambda (test-blocks)
+         (fold-list
+           (lambda (d blk)
+             (dict-with d (block-id blk) #t))
+           (dict)
+           test-blocks)))
+
+      (enum-switch-dispatch
+       (lambda (fn)
+         (let ((entries (function-blocks fn)))
+           (let ((loop
+                  (lambda (remaining current changed)
+                    (if (list-null? remaining)
+                        (list changed current)
+                        (let ((entry (list-first remaining)))
+                          (let ((blocks (function-blocks current)))
+                            (let ((by-id (blocks-by-id blocks)))
+                              (if (boolean-not (dict-has? by-id (block-id entry)))
+                                  (loop (list-rest remaining) current changed)
+                                  (let ((entry-id (block-id (list-first blocks))))
+                                    (let ((preds (predecessors-by-block blocks entry-id)))
+                                      (let ((chain (match-chain entry by-id preds)))
+                                        (if (none? chain)
+                                            (loop (list-rest remaining) current changed)
+                                            (let ((scrutinee (list-nth chain 0))
+                                                  (scrut-const-instr (list-nth chain 1))
+                                                  (et (list-nth chain 2))
+                                                  (arms (list-nth chain 3))
+                                                  (default-id (list-nth chain 4))
+                                                  (test-blocks (list-nth chain 5)))
+                                              (if (or (integer<? (list-length arms) 2)
+                                                      (boolean-not (values-unreferenced-elsewhere blocks test-blocks))
+                                                      (boolean-not (no-phi-names-interior blocks entry test-blocks)))
+                                                  (loop (list-rest remaining) current changed)
+                                                  (let ((exhaustive
+                                                         (and (arms-cover-every-variant arms et)
+                                                              (or (boolean-not (none? scrut-const-instr))
+                                                                  (reached-through-enum-identity-test entry
+                                                                                                      scrutinee
+                                                                                                      preds
+                                                                                                      by-id)))))
+                                                    (let ((new-entry
+                                                           (rewrite-block entry
+                                                                          scrut-const-instr
+                                                                          scrutinee
+                                                                          arms
+                                                                          default-id
+                                                                          exhaustive)))
+                                                      (let ((test-ids (test-block-ids test-blocks)))
+                                                        (let ((entry-pos (block-index blocks (block-id entry))))
+                                                          (let ((filtered
+                                                                 (filter-list
+                                                                   (lambda (b)
+                                                                     (boolean-not (dict-has? test-ids (block-id b))))
+                                                                   blocks)))
+                                                            (let ((pos (integer-min entry-pos (list-length filtered))))
+                                                              (let ((new-blocks (insert-at filtered pos new-entry)))
+                                                                (loop
+                                                                  (list-rest remaining)
+                                                                  (function-with-blocks current new-blocks)
+                                                                  #t))))))))))))))))))))))
+             (loop entries fn #f))))))
+
+  (export enum-switch-dispatch))

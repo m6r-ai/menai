@@ -1,0 +1,520 @@
+; cfg-accessor-fold — fold element accessors whose receiver's shape the CFG can
+; see.
+;
+; accessor-fold : function -> (list changed function)
+;
+; The production translation of MenaiCFGAccessorFold._optimize_function.  An
+; accessor that selects an element — list-first, list-last, list-nth at a
+; concrete non-negative index, or vector-nth at one — folds to the element
+; itself when the receiver is a container literal the CFG can see.  A literal
+; built in the accessor's own block qualifies, and so does one built in the
+; single predecessor of a non-entry block.  A phi over container literals folds
+; to a new phi per selected element, carrying the container phi's predecessors.
+; A literal case keeps the accessor instruction for the cleanup to sweep when
+; its result is replaced; a phi case removes the accessor immediately.
+;
+; One round is followed by the branch-rewrite cleanup (remove-unreachable,
+; prune-dead, bypass-empty), and the pass runs to a fixed point within the
+; function.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+
+      (vk (import "value-kind"))
+      (value-kind (:: vk value-kind))
+
+      (vn (import "value-node"))
+      (const-value (:: vn const-value))
+
+      (cleanup (import "cfg-cleanup"))
+      (predecessors-by-block (:: cleanup predecessors-by-block))
+      (value-ids-in-instr (:: cleanup value-ids-in-instr))
+      (value-ids-in-term (:: cleanup value-ids-in-term))
+      (remove-unreachable (:: cleanup remove-unreachable))
+      (prune-dead (:: cleanup prune-dead))
+
+      (bypass (import "cfg-bypass"))
+      (bypass-empty (:: bypass bypass-empty))
+
+      (subst (import "cfg-substitute"))
+      (substitute-value-in-block (:: subst substitute-value-in-block))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (const-payload (:: cn const-payload))
+      (builtin-payload (:: cn builtin-payload))
+      (args-payload (:: cn args-payload))
+      (phi-payload (:: cn phi-payload))
+      (incoming (:: cn incoming))
+      (instr (:: cn instr))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-const (instr-kind 'const))
+      (k-builtin (instr-kind 'builtin))
+      (k-phi (instr-kind 'phi))
+      (k-make-list (instr-kind 'make-list))
+      (k-make-vector (instr-kind 'make-vector))
+      (vk-integer (value-kind 'integer))
+
+      (accessor-container (dict "list-first" "list" "list-last" "list" "list-nth" "list" "vector-nth" "vector"))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (val-hint
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) hint))))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (instr-result
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) result))))
+
+      (instr-result-id
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (none? result)
+                #none
+                (val-id result))))))
+
+      (is-const?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (enum=? kind k-const)))))
+
+      (is-builtin?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (enum=? kind k-builtin)))))
+
+      (is-phi?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (enum=? kind k-phi)))))
+
+      (is-literal?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (or (enum=? kind k-make-list)
+                (enum=? kind k-make-vector))))))
+
+      (builtin-op
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op args) op))))))
+
+      (builtin-args
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op args) args))))))
+
+      (literal-args
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: args-payload args) args))))))
+
+      (phi-incomings
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: phi-payload incomings) incomings))))))
+
+      (const-integer
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-const)
+                (match payload
+                  ((: const-payload cv)
+                   (match cv
+                     ((: const-value value-k payload)
+                      (if (enum=? value-k vk-integer)
+                          payload
+                          #none)))))
+                #none)))))
+
+      (container-kind
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-make-list)
+                "list"
+                (if (enum=? kind k-make-vector)
+                    "vector"
+                    #none))))))
+
+      (selected-index
+       (lambda (op args definitions)
+         (if (string=? op "list-first")
+             (if (integer=? (list-length args) 1)
+                 0
+                 #none)
+             (if (string=? op "list-last")
+                 (if (integer=? (list-length args) 1)
+                     -1
+                     #none)
+                 (if (integer=? (list-length args) 2)
+                     (let ((index-id (val-id (list-nth args 1))))
+                       (let ((index-instr (dict-get definitions index-id #none)))
+                         (if (none? index-instr)
+                             #none
+                             (let ((index (const-integer index-instr)))
+                               (if (none? index)
+                                   #none
+                                   (if (integer<? index 0)
+                                       #none
+                                       index))))))
+                     #none)))))
+
+      (selected-element
+       (lambda (literal index)
+         (let ((args (literal-args literal)))
+           (let ((count (list-length args)))
+             (let ((position
+                    (if (integer<? index 0)
+                        (integer+ count index)
+                        index)))
+               (if (and (integer>=? position 0)
+                        (integer<? position count))
+                   (list-nth args position)
+                   #none))))))
+
+      (accessor-selection
+       (lambda (ins literals definitions)
+         (let ((op
+                (if (is-builtin? ins)
+                    (builtin-op ins)
+                    #none)))
+           (if (none? op)
+               #none
+               (let ((kind (dict-get accessor-container op #none)))
+                 (if (none? kind)
+                     #none
+                     (let ((args (builtin-args ins)))
+                       (if (list-null? args)
+                           #none
+                           (let ((index (selected-index op args definitions)))
+                             (if (none? index)
+                                 #none
+                                 (let ((receiver-id (val-id (list-first args))))
+                                   (let ((literal (dict-get literals receiver-id #none)))
+                                     (if (or (none? literal)
+                                             (boolean-not (is-literal? literal)))
+                                         #none
+                                         (let ((literal-kind (container-kind literal)))
+                                           (if (or (none? literal-kind)
+                                                   (string!=? literal-kind kind))
+                                               #none
+                                               (let ((element (selected-element literal index)))
+                                                 (if (none? element)
+                                                     #none
+                                                     (list receiver-id element))))))))))))))))))
+
+      (fold-element
+       (lambda (ins block-literals definitions)
+         (let ((selection (accessor-selection ins block-literals definitions)))
+           (if (none? selection)
+               #none
+               (list ins (list-nth selection 1))))))
+
+      (phi-incoming-element
+       (lambda (inc definitions kind index)
+         (match inc
+           ((: incoming value pred)
+            (let ((literal (dict-get definitions (val-id value) #none)))
+              (if (or (none? literal)
+                      (boolean-not (is-literal? literal)))
+                  #none
+                  (let ((literal-kind (container-kind literal)))
+                    (if (or (none? literal-kind)
+                            (string!=? literal-kind kind))
+                        #none
+                        (let ((element (selected-element literal index)))
+                          (if (none? element)
+                              #none
+                              (incoming element pred)))))))))))
+
+      (fold-phi-accessor
+       (lambda (ins block-phis definitions)
+         (let ((op
+                (if (is-builtin? ins)
+                    (builtin-op ins)
+                    #none)))
+           (if (none? op)
+               #none
+               (let ((kind (dict-get accessor-container op #none)))
+                 (if (none? kind)
+                     #none
+                     (let ((args (builtin-args ins)))
+                       (if (list-null? args)
+                           #none
+                           (let ((index (selected-index op args definitions)))
+                             (if (none? index)
+                                 #none
+                                 (let ((receiver (dict-get block-phis (val-id (list-first args)) #none)))
+                                   (if (none? receiver)
+                                       #none
+                                       (let ((walked
+                                              (fold-list
+                                                (lambda (st inc)
+                                                  (if (list-nth st 0)
+                                                      (let ((new-incoming
+                                                             (phi-incoming-element inc definitions kind index)))
+                                                        (if (none? new-incoming)
+                                                            (list #f (list-nth st 1))
+                                                            (list #t (list-append (list-nth st 1) new-incoming))))
+                                                      st))
+                                                (list #t (list))
+                                                (phi-incomings receiver))))
+                                         (if (and (list-nth walked 0)
+                                                  (boolean-not (list-null? (list-nth walked 1))))
+                                             (list ins (list-nth walked 1))
+                                             #none))))))))))))))
+
+      (leading-phi-count
+       (lambda (instrs n)
+         (if (list-null? instrs)
+             n
+             (if (is-phi? (list-first instrs))
+                 (leading-phi-count (list-rest instrs) (integer+ n 1))
+                 n))))
+
+      (with-leading-phis
+       (lambda (instrs added)
+         (let ((prefix (leading-phi-count instrs 0)))
+           (list-concat (list-slice instrs 0 prefix) (list-concat added (list-slice instrs prefix))))))
+
+      (literal-definitions
+       (lambda (blk)
+         (fold-list
+           (lambda (d ins)
+             (if (is-literal? ins)
+                 (dict-with d (instr-result-id ins) ins)
+                 d))
+           (dict)
+           (block-instrs blk))))
+
+      (literals-by-block
+       (lambda (blocks)
+         (fold-list
+           (lambda (acc blk)
+             (let ((literals (literal-definitions blk)))
+               (if (integer=? (dict-length literals) 0)
+                   acc
+                   (dict-with acc (block-id blk) literals))))
+           (dict)
+           blocks)))
+
+      (reachable-literals
+       (lambda (blk literals-by-block predecessors entry-id)
+         (let ((bid (block-id blk)))
+           (let ((own (dict-get literals-by-block bid (dict))))
+             (let ((ps (dict-get predecessors bid (list))))
+               (if (or (integer=? bid entry-id)
+                       (integer!=? (list-length ps) 1))
+                   own
+                   (let ((pred-id (list-first ps)))
+                     (dict-merge own (dict-get literals-by-block pred-id (dict))))))))))
+
+      (value-definitions
+       (lambda (fn)
+         (fold-list
+           (lambda (acc blk)
+             (fold-list
+               (lambda (inner ins)
+                 (let ((rid (instr-result-id ins)))
+                   (if (none? rid)
+                       inner
+                       (dict-with inner rid ins))))
+               acc
+               (block-instrs blk)))
+           (dict)
+           (function-blocks fn))))
+
+      (max-in-ids
+       (lambda (acc ids)
+         (fold-list integer-max acc ids)))
+
+      (max-in-instr
+       (lambda (acc ins)
+         (let ((rid (instr-result-id ins)))
+           (let ((with-result
+                  (if (none? rid)
+                      acc
+                      (integer-max acc rid))))
+             (max-in-ids with-result (value-ids-in-instr ins))))))
+
+      (max-in-block
+       (lambda (acc blk)
+         (max-in-ids (fold-list max-in-instr acc (block-instrs blk)) (value-ids-in-term (block-terminator blk)))))
+
+      (next-value-id
+       (lambda (fn)
+         (integer+ (fold-list max-in-block -1 (function-blocks fn)) 1)))
+
+      (block-phis-of
+       (lambda (blk)
+         (fold-list
+           (lambda (d ins)
+             (if (is-phi? ins)
+                 (dict-with d (val-id (instr-result ins)) ins)
+                 d))
+           (dict)
+           (block-instrs blk))))
+
+      (resolve-replacement
+       (lambda (replacements id)
+         (let ((follow
+                (lambda (value seen)
+                  (let ((vid (val-id value)))
+                    (if (and (dict-has? replacements vid)
+                             (boolean-not (dict-has? seen vid)))
+                        (follow (dict-get replacements vid) (dict-with seen vid #t))
+                        value)))))
+           (follow (dict-get replacements id) (dict-with (dict) id #t)))))
+
+      (resolved-replacements
+       (lambda (replacements)
+         (fold-list
+           (lambda (acc id)
+             (dict-with acc id (resolve-replacement replacements id)))
+           (dict)
+           (dict-keys replacements))))
+
+      (substitute-function
+       (lambda (fn replacements)
+         (function-with-blocks
+           fn
+           (map-list
+             (lambda (blk)
+               (substitute-value-in-block blk replacements))
+             (function-blocks fn)))))
+
+      (clean-up
+       (lambda (fn)
+         (let ((unreached (remove-unreachable fn)))
+           (let ((pruned (prune-dead (list-nth unreached 1))))
+             (let ((bypassed (bypass-empty (list-nth pruned 1))))
+               (list-nth bypassed 1))))))
+
+      (fold-block-instr
+       (lambda (st ins block-literals block-phis definitions)
+         (let ((kept (list-nth st 0))
+               (added (list-nth st 1))
+               (replacements (list-nth st 2))
+               (next-id (list-nth st 3)))
+           (let ((folded-element (fold-element ins block-literals definitions)))
+             (if (boolean-not (none? folded-element))
+                 (let ((accessor (list-nth folded-element 0))
+                       (element (list-nth folded-element 1)))
+                   (list
+                     (list-append kept ins)
+                     added
+                     (dict-with replacements (val-id (instr-result accessor)) element)
+                     next-id))
+                 (let ((folded-phi (fold-phi-accessor ins block-phis definitions)))
+                   (if (none? folded-phi)
+                       (list (list-append kept ins) added replacements next-id)
+                       (let ((accessor (list-nth folded-phi 0))
+                             (new-incomings (list-nth folded-phi 1)))
+                         (let ((new-phi
+                                (instr
+                                  k-phi
+                                  (cfg-value next-id (val-hint (instr-result accessor)))
+                                  (phi-payload new-incomings))))
+                           (list
+                             kept
+                             (list-append added new-phi)
+                             (dict-with replacements (val-id (instr-result accessor)) (instr-result new-phi))
+                             (integer+ next-id 1)))))))))))
+
+      (fold-once
+       (lambda (fn)
+         (let ((blocks (function-blocks fn)))
+           (let ((definitions (value-definitions fn))
+                 (literals (literals-by-block blocks))
+                 (entry-id (block-id (list-first blocks)))
+                 (start-next-id (next-value-id fn)))
+             (let ((predecessors (predecessors-by-block blocks entry-id)))
+               (let ((walked
+                      (fold-list
+                        (lambda (acc blk)
+                          (let ((block-literals (reachable-literals blk literals predecessors entry-id))
+                                (block-phis (block-phis-of blk)))
+                            (let ((walked-block
+                                   (fold-list
+                                     (lambda (st ins)
+                                       (fold-block-instr st ins block-literals block-phis definitions))
+                                     (list (list) (list) (list-nth acc 1) (list-nth acc 2))
+                                     (block-instrs blk))))
+                              (let ((kept (list-nth walked-block 0))
+                                    (added (list-nth walked-block 1))
+                                    (replacements (list-nth walked-block 2))
+                                    (next-id (list-nth walked-block 3)))
+                                (let ((new-block
+                                       (if (list-null? added)
+                                           blk
+                                           (match blk
+                                             ((: block id label instrs terminator)
+                                              (block id label (with-leading-phis kept added) terminator))))))
+                                  (list (list-append (list-nth acc 0) new-block) replacements next-id))))))
+                        (list (list) (dict) start-next-id)
+                        blocks)))
+                 (let ((new-blocks (list-nth walked 0))
+                       (replacements (list-nth walked 1)))
+                   (if (integer=? (dict-length replacements) 0)
+                       (list #f fn)
+                       (let ((replaced (function-with-blocks fn new-blocks)))
+                         (let ((substituted (substitute-function replaced (resolved-replacements replacements))))
+                           (list #t (clean-up substituted))))))))))))
+
+      (accessor-fold
+       (lambda (fn)
+         (let ((loop
+                (lambda (current changed)
+                  (let ((r (fold-once current)))
+                    (if (list-nth r 0)
+                        (loop (list-nth r 1) #t)
+                        (list changed current))))))
+           (loop fn #f)))))
+
+  (export accessor-fold))

@@ -1,0 +1,391 @@
+; cfg-simplify-blocks — bypass empty blocks, inline trivial returns and merge
+; equivalent raises.
+;
+; simplify-blocks : function -> (list changed function)
+;
+; The production translation of MenaiCFGSimplifyBlocks._optimize_function.  The
+; three sub-passes run in order, each on the previous one's result, and the
+; changed flag is the disjunction of the three:
+;
+;   1. bypass-empty (cfg-bypass) — the empty-block bypass the Python calls at
+;      the start of the round.
+;   2. trivial return inlining — a block whose terminator is a return and whose
+;      instructions are none, one const instruction, or one phi whose result is
+;      the returned value is inlined into every predecessor that reaches it by
+;      an unconditional jump.  A const copy gets a fresh SSA value (the
+;      allocator starts above the highest id anywhere in the function) so
+;      single definition is preserved; a phi's contributing value becomes the
+;      return directly.  The block is removed when every edge into it was a jump
+;      edge, and every such edge was inlined.  A predecessor reaching the block
+;      by a branch is not inlined — a branch cannot be replaced by a return in
+;      place — so the block stays.
+;   3. equivalent raise merging — non-entry blocks whose terminator is a raise
+;      and whose instructions are none or one const instruction defining the
+;      raised message are grouped by the message they raise: two blocks raise
+;      the same message when both name the same SSA value, or both materialise
+;      equal constants (a const-value compared structurally).  The first block
+;      of a group in block-list order is canonical; every edge that named
+;      another block of the group is redirected at it and the others are
+;      removed.  The entry block is never merged.
+;
+; The round is the Python's single `_optimize_function` call: the fixed point
+; and the descent into nested functions belong to the pass manager.  A pass
+; round over a function is a pure function of its blocks, so the probe compares
+; one call against the Python's one call over the functions the pipeline hands
+; this pass.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (cleanup (import "cfg-cleanup"))
+      (predecessors-by-block (:: cleanup predecessors-by-block))
+      (blocks-by-id (:: cleanup blocks-by-id))
+      (remap-term (:: cleanup remap-term))
+      (value-ids-in-instr (:: cleanup value-ids-in-instr))
+      (value-ids-in-term (:: cleanup value-ids-in-term))
+
+      (bypass (import "cfg-bypass"))
+      (bypass-empty (:: bypass bypass-empty))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (const-payload (:: cn const-payload))
+      (return-payload (:: cn return-payload))
+      (phi-payload (:: cn phi-payload))
+      (raise-payload (:: cn raise-payload))
+      (jump-payload (:: cn jump-payload))
+      (incoming (:: cn incoming))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-const (instr-kind 'const))
+      (k-phi (instr-kind 'phi))
+      (t-jump (term-kind 'jump))
+      (t-return (term-kind 'return))
+      (t-raise (term-kind 'raise))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (val-hint
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) hint))))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (max-in-ids
+       (lambda (acc ids)
+         (fold-list integer-max acc ids)))
+
+      (max-in-instr
+       (lambda (acc ins)
+         (match ins
+           ((: instr kind result payload)
+            (let ((with-result
+                   (if (none? result)
+                       acc
+                       (integer-max acc (val-id result)))))
+              (max-in-ids with-result (value-ids-in-instr ins)))))))
+
+      (max-in-block
+       (lambda (acc blk)
+         (match blk
+           ((: block id label instrs terminator)
+            (max-in-ids (fold-list max-in-instr acc instrs) (value-ids-in-term terminator))))))
+
+      (max-value-id
+       (lambda (fn)
+         (fold-list max-in-block -1 (function-blocks fn))))
+
+      (trivial-return-content
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator)
+            (if (none? terminator)
+                #none
+                (match terminator
+                  ((: term tkind tpayload)
+                   (if (enum=? tkind t-return)
+                       (match tpayload
+                         ((: return-payload ret-val)
+                          (if (list-null? instrs)
+                              (list #none ret-val)
+                              (if (integer=? (list-length instrs) 1)
+                                  (let ((only (list-first instrs)))
+                                    (match only
+                                      ((: instr ik ires _)
+                                       (if (enum=? ik k-const)
+                                           (list only ret-val)
+                                           (if (enum=? ik k-phi)
+                                               (if (integer=? (val-id ires) (val-id ret-val))
+                                                   (list only ret-val)
+                                                   #none)
+                                               #none)))))
+                                  #none))))
+                       #none))))))))
+
+      (phi-contributing
+       (lambda (phi-instr pid)
+         (match phi-instr
+           ((: instr ik ires ipayload)
+            (match ipayload
+              ((: phi-payload incomings)
+               (let ((found
+                      (find-list
+                        (lambda (inc)
+                          (match inc
+                            ((: incoming v blkid) (integer=? blkid pid))))
+                        incomings)))
+                 (if (none? found)
+                     #none
+                     (match found
+                       ((: incoming v blkid) v))))))))))
+
+      (inline-pred
+       (lambda (pred content ret-val next-id)
+         (match pred
+           ((: block pid plabel pinstrs pterm)
+            (if (none? content)
+                (list #t (block pid plabel pinstrs (term t-return (return-payload ret-val))) next-id)
+                (match content
+                  ((: instr ik ires ipayload)
+                   (if (enum=? ik k-const)
+                       (let ((new-val (cfg-value next-id (val-hint ires))))
+                         (list
+                           #t
+                           (block
+                             pid
+                             plabel
+                             (list-append pinstrs (instr k-const new-val ipayload))
+                             (term t-return (return-payload new-val)))
+                           (integer+ next-id 1)))
+                       (let ((contributing (phi-contributing content pid)))
+                         (if (none? contributing)
+                             (list #f pred next-id)
+                             (list
+                               #t
+                               (block pid plabel pinstrs (term t-return (return-payload contributing)))
+                               next-id)))))))))))
+
+      (inline-preds
+       (lambda (ids content ret-val rebuilt inlined-now next-id changed by-id)
+         (if (list-null? ids)
+             (list rebuilt inlined-now next-id changed)
+             (let ((pid (list-first ids)))
+               (let ((pred (dict-get rebuilt pid (dict-get by-id pid))))
+                 (let ((r (inline-pred pred content ret-val next-id)))
+                   (if (list-nth r 0)
+                       (inline-preds
+                         (list-rest ids)
+                         content
+                         ret-val
+                         (dict-with rebuilt pid (list-nth r 1))
+                         (dict-with inlined-now pid #t)
+                         (list-nth r 2)
+                         #t
+                         by-id)
+                       (inline-preds (list-rest ids) content ret-val rebuilt inlined-now next-id changed by-id))))))))
+
+      (jump-pred-ids
+       (lambda (target-id preds by-id)
+         (filter-list
+           (lambda (pid)
+             (let ((pb (dict-get by-id pid)))
+               (if (none? pb)
+                   #f
+                   (let ((tm (block-terminator pb)))
+                     (if (none? tm)
+                         #f
+                         (match tm
+                           ((: term tkind tpayload)
+                            (if (enum=? tkind t-jump)
+                                (match tpayload
+                                  ((: jump-payload target) (integer=? target target-id)))
+                                #f))))))))
+           (dict-get preds target-id (list)))))
+
+      (inline-target
+       (lambda (target rebuilt inlined next-id changed preds by-id)
+         (let ((content (trivial-return-content target)))
+           (if (none? content)
+               (list rebuilt inlined next-id changed)
+               (let ((inner (list-nth content 0))
+                     (ret-val (list-nth content 1))
+                     (target-id (block-id target)))
+                 (let ((jump-preds (jump-pred-ids target-id preds by-id))
+                       (all-preds (dict-get preds target-id (list))))
+                   (if (list-null? jump-preds)
+                       (list rebuilt inlined next-id changed)
+                       (let ((r (inline-preds jump-preds inner ret-val rebuilt (dict) next-id #f by-id)))
+                         (let ((rebuilt2 (list-nth r 0))
+                               (inlined-now (list-nth r 1))
+                               (next-id2 (list-nth r 2))
+
+                               (changed2
+                                (or changed
+                                    (list-nth r 3))))
+                           (if (and (integer=? (dict-length inlined-now) (list-length jump-preds))
+                                    (integer=? (list-length jump-preds) (list-length all-preds)))
+                               (list rebuilt2 (dict-with inlined target-id #t) next-id2 changed2)
+                               (list rebuilt2 inlined next-id2 changed2)))))))))))
+
+      (target-loop
+       (lambda (remaining rebuilt inlined next-id changed preds by-id)
+         (if (list-null? remaining)
+             (list rebuilt inlined next-id changed)
+             (let ((r (inline-target (list-first remaining) rebuilt inlined next-id changed preds by-id)))
+               (target-loop
+                 (list-rest remaining)
+                 (list-nth r 0)
+                 (list-nth r 1)
+                 (list-nth r 2)
+                 (list-nth r 3)
+                 preds
+                 by-id)))))
+
+      (inline-trivial-returns
+       (lambda (fn)
+         (let ((blocks (function-blocks fn)))
+           (let ((entry-id (block-id (list-first blocks))))
+             (let ((preds (predecessors-by-block blocks entry-id))
+                   (by-id (blocks-by-id blocks))
+                   (next-id (integer+ (max-value-id fn) 1)))
+               (let ((r (target-loop blocks (dict) (dict) next-id #f preds by-id)))
+                 (if (boolean-not (list-nth r 3))
+                     (list #f fn)
+                     (list
+                       #t
+                       (function-with-blocks
+                         fn
+                         (map-list
+                           (lambda (blk)
+                             (dict-get (list-nth r 0) (block-id blk) blk))
+                           (filter-list
+                             (lambda (blk)
+                               (boolean-not (dict-has? (list-nth r 1) (block-id blk))))
+                             blocks)))))))))))
+
+      (raise-key
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator)
+            (if (none? terminator)
+                #none
+                (match terminator
+                  ((: term tkind tpayload)
+                   (if (enum=? tkind t-raise)
+                       (match tpayload
+                         ((: raise-payload message)
+                          (if (list-null? instrs)
+                              (list 1 (val-id message))
+                              (if (integer=? (list-length instrs) 1)
+                                  (let ((only (list-first instrs)))
+                                    (match only
+                                      ((: instr ik ires ipayload)
+                                       (if (enum=? ik k-const)
+                                           (if (integer=? (val-id ires) (val-id message))
+                                               (match ipayload
+                                                 ((: const-payload cvalue) (list 0 cvalue)))
+                                               #none)
+                                           #none))))
+                                  #none))))
+                       #none))))))))
+
+      (raise-key=?
+       (lambda (a b)
+         (let ((tag-a (list-nth a 0))
+               (tag-b (list-nth b 0)))
+           (if (integer=? tag-a tag-b)
+               (if (integer=? tag-a 0)
+                   (struct=? (list-nth a 1) (list-nth b 1))
+                   (integer=? (list-nth a 1) (list-nth b 1)))
+               #f))))
+
+      (collect-raise-redirect
+       (lambda (blocks entry-id)
+         (let ((r
+                (fold-list
+                  (lambda (acc blk)
+                    (let ((bid (block-id blk)))
+                      (if (integer=? bid entry-id)
+                          acc
+                          (let ((key (raise-key blk)))
+                            (if (none? key)
+                                acc
+                                (let ((groups (list-nth acc 0))
+                                      (redirect (list-nth acc 1)))
+                                  (let ((found
+                                         (find-list
+                                           (lambda (g)
+                                             (raise-key=? (list-nth g 0) key))
+                                           groups)))
+                                    (if (none? found)
+                                        (list (list-append groups (list key bid)) redirect)
+                                        (list groups (dict-with redirect bid (list-nth found 1)))))))))))
+                  (list (list) (dict))
+                  blocks)))
+           (list-nth r 1))))
+
+      (remap-block-term
+       (lambda (blk redirect)
+         (match blk
+           ((: block id label instrs terminator) (block id label instrs (remap-term terminator redirect))))))
+
+      (merge-equivalent-raises
+       (lambda (fn)
+         (let ((blocks (function-blocks fn)))
+           (let ((entry-id (block-id (list-first blocks))))
+             (let ((redirect (collect-raise-redirect blocks entry-id)))
+               (if (integer=? (dict-length redirect) 0)
+                   (list #f fn)
+                   (list
+                     #t
+                     (function-with-blocks
+                       fn
+                       (map-list
+                         (lambda (blk)
+                           (if (dict-has? redirect (block-id blk))
+                               blk
+                               (remap-block-term blk redirect)))
+                         (filter-list
+                           (lambda (blk)
+                             (boolean-not (dict-has? redirect (block-id blk))))
+                           blocks))))))))))
+
+      (simplify-blocks
+       (lambda (fn)
+         (let ((bypassed (bypass-empty fn)))
+           (let ((inlined (inline-trivial-returns (list-nth bypassed 1))))
+             (let ((merged (merge-equivalent-raises (list-nth inlined 1))))
+               (list
+                 (or (list-nth bypassed 0)
+                     (list-nth inlined 0)
+                     (list-nth merged 0))
+                 (list-nth merged 1))))))))
+
+  (export simplify-blocks))
