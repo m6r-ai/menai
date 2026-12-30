@@ -1,0 +1,482 @@
+; cfg-collapse-phi — collapse phi chains and eliminate trivial phis.
+;
+; collapse-phi-chains : function -> (list changed function)
+;
+; The production translation of MenaiCFGCollapsePhiChains.  Two transformations
+; run to a joint fixed point: trivial-phi elimination first, then one round of
+; chain collapsing, then prune-dead and bypass-empty; the round repeats while
+; either transformation changed anything.
+;
+; A candidate is a phi whose every use is a phi incoming (or none at all) and
+; which is not a loop-carried value.  A consuming phi absorbs a candidate's
+; incoming entries — replacing the candidate entry with them — only when the
+; candidate's block is a pass-through that loses every phi this round (so it is
+; bypassed and the candidate's predecessors really do become the consuming
+; block's predecessors), and only when no entry would be duplicated.
+;
+; A trivial phi — every incoming value the same SSA value — is replaced by that
+; value wherever it is used, unless it is loop-carried or self-referential.
+;
+; Faithfully translating the Python, two of its recounts read the function as it
+; was on entry rather than the blocks the round has rebuilt: the phase-2
+; dead-phi scan over the phi instructions of the original blocks, and the
+; rebuild it does when that scan finds one.  Both are observable only as an
+; extra round — the fixed point is the same — and the port keeps them so the
+; two implementations agree round by round, not just at the end.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (cleanup (import "cfg-cleanup"))
+      (value-ids-in-instr (:: cleanup value-ids-in-instr))
+      (value-ids-in-term (:: cleanup value-ids-in-term))
+      (loop-carried-value-ids (:: cleanup loop-carried-value-ids))
+      (prune-dead (:: cleanup prune-dead))
+
+      (bypass (import "cfg-bypass"))
+      (bypass-empty (:: bypass bypass-empty))
+
+      (subst (import "cfg-substitute"))
+      (substitute-value-in-block (:: subst substitute-value-in-block))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (phi-payload (:: cn phi-payload))
+      (incoming (:: cn incoming))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-phi (instr-kind 'phi))
+      (t-jump (term-kind 'jump))
+
+      (bump
+       (lambda (d k)
+         (dict-with d k (integer+ (dict-get d k 0) 1))))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (phi-instr?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (enum=? kind k-phi)))))
+
+      (phi-result-id
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (none? result)
+                #none
+                (val-id result))))))
+
+      (phi-incomings-of
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: phi-payload incomings) incomings))))))
+
+      (incoming-value-by-id
+       (lambda (incomings vid)
+         (let ((found
+                (find-list
+                  (lambda (inc)
+                    (match inc
+                      ((: incoming v pred) (integer=? (val-id v) vid))))
+                  incomings)))
+           (match found
+             ((: incoming v pred) v)))))
+
+      (pass-through?
+       (lambda (blk)
+         (let ((tm (block-terminator blk)))
+           (and (boolean-not (none? tm))
+                (match tm
+                  ((: term kind payload) (enum=? kind t-jump)))
+                (all-list? phi-instr? (block-instrs blk))))))
+
+      (can-bypass?
+       (lambda (blk candidates)
+         (and (pass-through? blk)
+              (all-list?
+                (lambda (ins)
+                  (match ins
+                    ((: instr kind result payload)
+                     (and (enum=? kind k-phi)
+                          (if (none? result)
+                              #f
+                              (dict-has? candidates (val-id result)))))))
+                (block-instrs blk)))))
+
+      (replaced-phi?
+       (lambda (ins replacements)
+         (match ins
+           ((: instr kind result payload)
+            (and (enum=? kind k-phi)
+                 (if (none? result)
+                     #f
+                     (dict-has? replacements (val-id result))))))))
+
+      (drop-phis
+       (lambda (blk dropped)
+         (match blk
+           ((: block id label instrs terminator)
+            (block
+              id
+              label
+              (filter-list
+                (lambda (ins)
+                  (boolean-not (replaced-phi? ins dropped)))
+                instrs)
+              terminator)))))
+
+      (trivial-replacement
+       (lambda (ins carried repl)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-phi)
+                (match payload
+                  ((: phi-payload incomings)
+                   (let ((rid
+                          (if (none? result)
+                              -1
+                              (val-id result))))
+                     (if (or (integer=? rid -1)
+                             (dict-has? carried rid))
+                         repl
+                         (let ((ids
+                                (fold-list
+                                  (lambda (d inc)
+                                    (match inc
+                                      ((: incoming v pred) (dict-with d (val-id v) #t))))
+                                  (dict)
+                                  incomings)))
+                           (if (integer=? (dict-length ids) 1)
+                               (let ((only-id (list-first (dict-keys ids))))
+                                 (if (integer=? only-id rid)
+                                     repl
+                                     (dict-with repl rid (incoming-value-by-id incomings only-id))))
+                               repl)))))
+                  (_ repl))
+                repl)))))
+
+      (substitute-block
+       (lambda (blk replacements)
+         (match blk
+           ((: block id label instrs terminator)
+            (substitute-value-in-block
+              (block
+                id
+                label
+                (filter-list
+                  (lambda (ins)
+                    (boolean-not (replaced-phi? ins replacements)))
+                  instrs)
+                terminator)
+              replacements)))))
+
+      (eliminate-trivial-phis
+       (lambda (fn)
+         (let ((blocks (function-blocks fn))
+               (carried (loop-carried-value-ids blocks)))
+           (let ((replacements
+                  (fold-list
+                    (lambda (repl blk)
+                      (fold-list
+                        (lambda (inner ins)
+                          (trivial-replacement ins carried inner))
+                        repl
+                        (block-instrs blk)))
+                    (dict)
+                    blocks)))
+             (if (integer=? (dict-length replacements) 0)
+                 (list #f fn)
+                 (list
+                   #t
+                   (function-with-blocks
+                     fn
+                     (map-list
+                       (lambda (blk)
+                         (substitute-block blk replacements))
+                       blocks))))))))
+
+      (count-uses
+       (lambda (blocks phi-defs)
+         (fold-list
+           (lambda (acc blk)
+             (let ((after-instrs
+                    (fold-list
+                      (lambda (acc ins)
+                        (match ins
+                          ((: instr kind result payload)
+                           (if (enum=? kind k-phi)
+                               (match payload
+                                 ((: phi-payload incomings)
+                                  (fold-list
+                                    (lambda (a inc)
+                                      (match inc
+                                        ((: incoming v pred)
+                                         (let ((vid (val-id v)))
+                                           (if (dict-has? phi-defs vid)
+                                               (list (bump (list-nth a 0) vid) (bump (list-nth a 1) vid))
+                                               a)))))
+                                    acc
+                                    incomings)))
+                               (fold-list
+                                 (lambda (a vid)
+                                   (if (dict-has? phi-defs vid)
+                                       (list (bump (list-nth a 0) vid) (list-nth a 1))
+                                       a))
+                                 acc
+                                 (value-ids-in-instr ins))))))
+                      acc
+                      (block-instrs blk))))
+               (fold-list
+                 (lambda (a vid)
+                   (if (dict-has? phi-defs vid)
+                       (list (bump (list-nth a 0) vid) (list-nth a 1))
+                       a))
+                 after-instrs
+                 (value-ids-in-term (block-terminator blk)))))
+           (list (dict) (dict))
+           blocks)))
+
+      (expand-phi-instr
+       (lambda (ins incomings phi-defs phi-blocks candidates)
+         (let ((non-candidate-preds
+                (fold-list
+                  (lambda (d inc)
+                    (match inc
+                      ((: incoming v pred)
+                       (if (dict-has? candidates (val-id v))
+                           d
+                           (dict-with d pred #t)))))
+                  (dict)
+                  incomings)))
+           (let ((walked
+                  (fold-list
+                    (lambda (acc inc)
+                      (match inc
+                        ((: incoming v pred)
+                         (let ((vid (val-id v)))
+                           (if (boolean-not (dict-has? candidates vid))
+                               (list (list-nth acc 0) (list-append (list-nth acc 1) inc))
+                               (let ((src-block (dict-get phi-blocks vid)))
+                                 (if (boolean-not (can-bypass? src-block candidates))
+                                     (list (list-nth acc 0) (list-append (list-nth acc 1) inc))
+                                     (let ((src-incomings (phi-incomings-of (dict-get phi-defs vid))))
+                                       (let ((already
+                                              (fold-list
+                                                (lambda (d e)
+                                                  (match e
+                                                    ((: incoming a-val a-pred) (dict-with d a-pred #t))))
+                                                (dict)
+                                                (list-nth acc 1)))
+
+                                             (src-preds
+                                              (fold-list
+                                                (lambda (d e)
+                                                  (match e
+                                                    ((: incoming b-val b-pred) (dict-with d b-pred #t))))
+                                                (dict)
+                                                src-incomings)))
+                                         (if (or (any-list?
+                                                   (lambda (k)
+                                                     (dict-has? src-preds k))
+                                                   (dict-keys already))
+                                                 (any-list?
+                                                   (lambda (k)
+                                                     (dict-has? src-preds k))
+                                                   (dict-keys non-candidate-preds)))
+                                             (list (list-nth acc 0) (list-append (list-nth acc 1) inc))
+                                             (list #t (list-concat (list-nth acc 1) src-incomings))))))))))))
+                    (list #f (list))
+                    incomings)))
+             (if (list-nth walked 0)
+                 (match ins
+                   ((: instr kind result payload) (list #t (instr kind result (phi-payload (list-nth walked 1))))))
+                 (list #f ins))))))
+
+      (expand-block
+       (lambda (blk phi-defs phi-blocks candidates)
+         (let ((walked
+                (fold-list
+                  (lambda (acc ins)
+                    (match ins
+                      ((: instr kind result payload)
+                       (if (enum=? kind k-phi)
+                           (match payload
+                             ((: phi-payload incomings)
+                              (let ((r (expand-phi-instr ins incomings phi-defs phi-blocks candidates)))
+                                (list
+                                  (or (list-nth acc 0)
+                                      (list-nth r 0))
+                                  (list-append (list-nth acc 1) (list-nth r 1))))))
+                           (list (list-nth acc 0) (list-append (list-nth acc 1) ins))))))
+                  (list #f (list))
+                  (block-instrs blk))))
+           (list
+             (list-nth walked 0)
+             (match blk
+               ((: block id label instrs terminator) (block id label (list-nth walked 1) terminator)))))))
+
+      (run-one-round
+       (lambda (fn)
+         (let ((blocks (function-blocks fn)))
+           (let ((defs
+                  (fold-list
+                    (lambda (acc blk)
+                      (fold-list
+                        (lambda (acc ins)
+                          (match ins
+                            ((: instr kind result payload)
+                             (if (enum=? kind k-phi)
+                                 (if (none? result)
+                                     acc
+                                     (let ((vid (val-id result)))
+                                       (list
+                                         (dict-with (list-nth acc 0) vid ins)
+                                         (dict-with (list-nth acc 1) vid blk))))
+                                 acc))))
+                        acc
+                        (block-instrs blk)))
+                    (list (dict) (dict))
+                    blocks)))
+             (let ((phi-defs (list-nth defs 0))
+                   (phi-blocks (list-nth defs 1)))
+               (if (integer=? (dict-length phi-defs) 0)
+                   (list #f fn)
+                   (let ((counted (count-uses blocks phi-defs)))
+                     (let ((total (list-nth counted 0))
+                           (phi-uses (list-nth counted 1))
+                           (carried (loop-carried-value-ids blocks)))
+                       (let ((candidates
+                              (fold-list
+                                (lambda (c vid)
+                                  (if (and (integer=? (dict-get total vid 0) (dict-get phi-uses vid 0))
+                                           (boolean-not (dict-has? carried vid)))
+                                      (dict-with c vid #t)
+                                      c))
+                                (dict)
+                                (dict-keys phi-defs))))
+                         (if (integer=? (dict-length candidates) 0)
+                             (list #f fn)
+                             (let ((phase1
+                                    (fold-list
+                                      (lambda (acc blk)
+                                        (let ((r (expand-block blk phi-defs phi-blocks candidates)))
+                                          (list
+                                            (or (list-nth acc 0)
+                                                (list-nth r 0))
+                                            (list-append (list-nth acc 1) (list-nth r 1)))))
+                                      (list #f (list))
+                                      blocks)))
+                               (if (boolean-not (list-nth phase1 0))
+                                   (let ((dead
+                                          (fold-list
+                                            (lambda (d vid)
+                                              (if (integer=? (dict-get total vid 0) 0)
+                                                  (dict-with d vid #t)
+                                                  d))
+                                            (dict)
+                                            (dict-keys candidates))))
+                                     (if (integer=? (dict-length dead) 0)
+                                         (list #f fn)
+                                         (list
+                                           #t
+                                           (function-with-blocks
+                                             fn
+                                             (map-list
+                                               (lambda (blk)
+                                                 (drop-phis blk dead))
+                                               blocks)))))
+                                   (let ((new-phi-uses
+                                          (fold-list
+                                            (lambda (acc blk)
+                                              (fold-list
+                                                (lambda (acc ins)
+                                                  (match ins
+                                                    ((: instr kind result payload)
+                                                     (if (enum=? kind k-phi)
+                                                         (match payload
+                                                           ((: phi-payload incomings)
+                                                            (fold-list
+                                                              (lambda (a inc)
+                                                                (match inc
+                                                                  ((: incoming v pred)
+                                                                   (let ((vid (val-id v)))
+                                                                     (if (dict-has? phi-defs vid)
+                                                                         (bump a vid)
+                                                                         a)))))
+                                                              acc
+                                                              incomings)))
+                                                         acc))))
+                                                acc
+                                                (block-instrs blk)))
+                                            (dict)
+                                            blocks)))
+                                     (let ((dead-phis
+                                            (fold-list
+                                              (lambda (d vid)
+                                                (if (integer=? (dict-get new-phi-uses vid 0) 0)
+                                                    (dict-with d vid #t)
+                                                    d))
+                                              (dict)
+                                              (dict-keys candidates))))
+                                       (if (integer=? (dict-length dead-phis) 0)
+                                           (list #t (function-with-blocks fn (list-nth phase1 1)))
+                                           (list
+                                             #t
+                                             (function-with-blocks
+                                               fn
+                                               (map-list
+                                                 (lambda (blk)
+                                                   (drop-phis blk dead-phis))
+                                                 blocks))))))))))))))))))
+
+      (collapse-phi-chains
+       (lambda (fn)
+         (let ((loop
+                (lambda (current changed)
+                  (let ((t (eliminate-trivial-phis current)))
+                    (let ((c (run-one-round (list-nth t 1))))
+                      (if (or (list-nth t 0)
+                              (list-nth c 0))
+                          (let ((pruned (prune-dead (list-nth c 1))))
+                            (let ((bypassed (bypass-empty (list-nth pruned 1))))
+                              (loop (list-nth bypassed 1) #t)))
+                          (list changed current)))))))
+           (loop fn #f)))))
+
+  (export collapse-phi-chains))

@@ -1,0 +1,133 @@
+; cfg-node — the CFG layer's node types.
+;
+; A node is a struct per node family carrying (kind result payload):
+;
+;   (instr kind result payload)   an instruction.  `kind` is an instr-kind
+;                                 (cfg-kind) dispatched by match; `result` is a
+;                                 cfg-value, or #none for patch-closure, which
+;                                 is the one instruction that defines no value;
+;                                 `payload` is the instruction's payload struct.
+;   (term kind payload)           a terminator.  `kind` is a term-kind.
+;
+; The payload struct is destructured by a type pattern in the match arm, so an
+; arm reads its fields through the type it named:
+;
+;   instr-kind            payload                  fields
+;   const                 const-payload            (value)
+;   param                 param-payload            (index name)
+;   freevar               freevar-payload          (index name)
+;   builtin               builtin-payload          (op args)
+;   call                  call-payload             (func args)
+;   apply                 apply-payload            (func arg-list)
+;   make-closure          closure-payload          (function captures needs-patching)
+;   make-struct           struct-payload           (struct-type args)
+;   make-enum             enum-payload             (enum-type variant)
+;   make-list             args-payload             (args)
+;   make-vector           args-payload             (args)
+;   make-set              args-payload             (args)
+;   make-dict             dict-payload             (entries)
+;   struct-get-indexed    struct-get-payload       (struct-value index)
+;   struct-with-indexed   struct-with-payload      (struct-value index value)
+;   patch-closure         patch-closure-payload    (closure capture-index value)
+;   phi                   phi-payload              (incoming)
+;
+;   term-kind             payload                  fields
+;   jump                  jump-payload             (target)
+;   branch                branch-payload           (cond true false)
+;   switch-integer        switch-integer-payload   (value min targets default)
+;   switch-enum           switch-enum-payload      (value targets default)
+;   return                return-payload           (value)
+;   tail-call             tail-call-payload        (func args)
+;   tail-apply            tail-apply-payload       (func arg-list)
+;   self-loop             self-loop-payload        (args param-vals target rotated)
+;   raise                 raise-payload            (message)
+;
+; A cfg-value is (id hint): the SSA value's id, unique within the function, and
+; a human-readable hint that carries no semantic weight.  Two cfg-values are the
+; same value when their ids are equal — compare ids, not values, because a hint
+; is not part of a value's identity and two values with one id may not carry the
+; same hint.
+;
+; A payload's `value` field that is a constant is a const-value (value-node); a
+; `struct-type` or `enum-type` field is the type descriptor record from
+; value-node.  `incoming` is a list of incoming (value block); a make-dict's
+; `entries` is a list of entry (key value); `args`, `captures` and `param-vals`
+; are lists of cfg-value; `targets` is a list of block ids, with #none for a
+; hole in a switch-integer.
+;
+; A block is (id label instrs terminator): `instrs` is a list of instr and
+; `terminator` is a term or #none.
+;
+; A function is (blocks params free-vars is-variadic binding-name source-line
+; source-file).  The entry block is the first of `blocks`; there is no separate
+; entry field.  `params` and `free-vars` are lists of names: free-vars carries
+; the sibling free vars first and the outer ones after, in the capture order a
+; make-closure's `captures` is in.
+
+(let ((cfg-value (struct (id hint)))
+
+      (const-payload (struct (value)))
+      (param-payload (struct (index name)))
+      (freevar-payload (struct (index name)))
+      (builtin-payload (struct (op args)))
+      (call-payload (struct (func args)))
+      (apply-payload (struct (func arg-list)))
+      (closure-payload (struct (function captures needs-patching)))
+      (struct-payload (struct (struct-type args)))
+      (enum-payload (struct (enum-type variant)))
+      (args-payload (struct (args)))
+      (dict-payload (struct (entries)))
+      (struct-get-payload (struct (struct-value index)))
+      (struct-with-payload (struct (struct-value index value)))
+      (patch-closure-payload (struct (closure capture-index value)))
+      (phi-payload (struct (incoming)))
+
+      (jump-payload (struct (target)))
+      (branch-payload (struct (cond true false)))
+      (switch-integer-payload (struct (value min targets default)))
+      (switch-enum-payload (struct (value targets default)))
+      (return-payload (struct (value)))
+      (tail-call-payload (struct (func args)))
+      (tail-apply-payload (struct (func arg-list)))
+      (self-loop-payload (struct (args param-vals target rotated)))
+      (raise-payload (struct (message)))
+
+      (incoming (struct (value block)))
+      (entry (struct (key value)))
+
+      (instr (struct (kind result payload)))
+      (term (struct (kind payload)))
+      (block (struct (id label instrs terminator)))
+      (function (struct (blocks params free-vars is-variadic binding-name source-line source-file))))
+
+  (export cfg-value
+          const-payload
+          param-payload
+          freevar-payload
+          builtin-payload
+          call-payload
+          apply-payload
+          closure-payload
+          struct-payload
+          enum-payload
+          args-payload
+          dict-payload
+          struct-get-payload
+          struct-with-payload
+          patch-closure-payload
+          phi-payload
+          jump-payload
+          branch-payload
+          switch-integer-payload
+          switch-enum-payload
+          return-payload
+          tail-call-payload
+          tail-apply-payload
+          self-loop-payload
+          raise-payload
+          incoming
+          entry
+          instr
+          term
+          block
+          function))

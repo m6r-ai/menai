@@ -1,0 +1,429 @@
+; cfg-bypass — re-point the predecessors of every pure-indirection block at its
+; target.
+;
+; bypass-empty : function -> (list changed function)
+;
+; A block is a pure indirection when it holds no instructions and an
+; unconditional jump.  This is the production translation of
+; gitsafe/cfg-proto/cfg-bypass.menai, the dict-view prototype and the oracle;
+; the nodes are cfg-node's and `successors` is cfg-cleanup's.
+;
+; A bypass chain E1 -> E2 -> ... -> T is declined when T holds a phi and some
+; block in the chain has a branch or switch predecessor: a phi is eliminated by
+; writing its result in every predecessor just before that predecessor's
+; terminator, so absorbing the chain into a branch would move those copies
+; ahead of the branch's operand read.  A block a self-loop terminator targets
+; is a loop entry and is left in place even when empty; a block with no
+; predecessor has no edge to re-point (removing unreachable blocks is
+; cfg-cleanup's job).  A bypass is withdrawn when expanding its phi entries
+; would give one predecessor two entries, and the withdrawal repeats because
+; withdrawing one changes the expansions the others produce.
+;
+; Every other instruction's payload is carried through untouched; the pass reads
+; an instruction only to test whether it is a phi, and a terminator only to
+; test its kind and to remap the block ids it names.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (cleanup (import "cfg-cleanup"))
+      (successors (:: cleanup successors))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (phi-payload (:: cn phi-payload))
+      (jump-payload (:: cn jump-payload))
+      (branch-payload (:: cn branch-payload))
+      (switch-integer-payload (:: cn switch-integer-payload))
+      (switch-enum-payload (:: cn switch-enum-payload))
+      (self-loop-payload (:: cn self-loop-payload))
+      (incoming (:: cn incoming))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-phi (instr-kind 'phi))
+      (k-jump (term-kind 'jump))
+      (k-branch (term-kind 'branch))
+      (k-switch-integer (term-kind 'switch-integer))
+      (k-switch-enum (term-kind 'switch-enum))
+      (k-self-loop (term-kind 'self-loop))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (blocks-by-id
+       (lambda (blocks)
+         (fold-list
+           (lambda (d blk)
+             (dict-with d (block-id blk) blk))
+           (dict)
+           blocks)))
+
+      (empty-block?
+       (lambda (blk entry-id)
+         (match blk
+           ((: block id label instrs terminator)
+            (and (integer!=? id entry-id)
+                 (list-null? instrs)
+                 (if (none? terminator)
+                     #f
+                     (match terminator
+                       ((: term kind payload) (enum=? kind k-jump)))))))))
+
+      (branch-or-switch?
+       (lambda (tm)
+         (if (none? tm)
+             #f
+             (match tm
+               ((: term kind payload)
+                (or (enum=? kind k-branch)
+                    (enum=? kind k-switch-integer)
+                    (enum=? kind k-switch-enum)))))))
+
+      (phi-instr?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (enum=? kind k-phi)))))
+
+      (has-phi?
+       (lambda (blk)
+         (any-list? phi-instr? (block-instrs blk))))
+
+      (jump-target
+       (lambda (tm)
+         (if (none? tm)
+             #none
+             (match tm
+               ((: term kind payload)
+                (if (enum=? kind k-jump)
+                    (match payload
+                      ((: jump-payload target) target))
+                    #none))))))
+
+      (loop-entry-ids
+       (lambda (blocks)
+         (fold-list
+           (lambda (d blk)
+             (let ((tm (block-terminator blk)))
+               (if (none? tm)
+                   d
+                   (match tm
+                     ((: term kind payload)
+                      (if (enum=? kind k-self-loop)
+                          (match payload
+                            ((: self-loop-payload args param-vals target rotated)
+                             (if (none? target)
+                                 d
+                                 (dict-with d target #t))))
+                          d))))))
+           (dict)
+           blocks)))
+
+      (pred-map
+       (lambda (blocks entry-id)
+         (let ((seed
+                (fold-list
+                  (lambda (d blk)
+                    (dict-with d (block-id blk) (list)))
+                  (dict)
+                  blocks)))
+           (fold-list
+             (lambda (preds blk)
+               (let ((pred-id (block-id blk)))
+                 (fold-list
+                   (lambda (inner succ-id)
+                     (if (dict-has? inner succ-id)
+                         (dict-with inner succ-id (list-append (dict-get inner succ-id (list)) pred-id))
+                         inner))
+                   preds
+                   (successors (block-terminator blk) entry-id))))
+             seed
+             blocks))))
+
+      (chain-has-branch-predecessor?
+       (lambda (start by-id preds entry-id)
+         (let ((walk
+                (lambda (blk seen)
+                  (if (or (boolean-not (empty-block? blk entry-id))
+                          (dict-has? seen (block-id blk)))
+                      #f
+                      (if (any-list?
+                            (lambda (pred-id)
+                              (branch-or-switch? (block-terminator (dict-get by-id pred-id))))
+                            (dict-get preds (block-id blk) (list)))
+                          #t
+                          (let ((next-id (jump-target (block-terminator blk))))
+                            (if (and (boolean-not (none? next-id))
+                                     (dict-has? by-id next-id))
+                                (walk (dict-get by-id next-id) (dict-with seen (block-id blk) #t))
+                                #f)))))))
+           (walk start (dict)))))
+
+      (ultimate-target
+       (lambda (start by-id entry-id)
+         (let ((walk
+                (lambda (blk seen)
+                  (if (or (boolean-not (empty-block? blk entry-id))
+                          (dict-has? seen (block-id blk)))
+                      blk
+                      (let ((next-id (jump-target (block-terminator blk))))
+                        (if (and (boolean-not (none? next-id))
+                                 (dict-has? by-id next-id))
+                            (walk (dict-get by-id next-id) (dict-with seen (block-id blk) #t))
+                            blk))))))
+           (walk start (dict)))))
+
+      (non-empty-predecessors
+       (lambda (start-id bypass preds)
+         (let ((walk
+                (lambda (stack seen acc)
+                  (if (list-null? stack)
+                      (list-reverse acc)
+                      (let ((current-id (list-first stack))
+                            (rest (list-rest stack)))
+                        (if (boolean-not (dict-has? bypass current-id))
+                            (walk rest seen (list-prepend acc current-id))
+                            (if (dict-has? seen current-id)
+                                (walk rest seen acc)
+                                (walk
+                                  (fold-list
+                                    (lambda (s pred-id)
+                                      (list-prepend s pred-id))
+                                    rest
+                                    (dict-get preds current-id (list)))
+                                  (dict-with seen current-id #t)
+                                  acc))))))))
+           (walk (list start-id) (dict) (list)))))
+
+      (expanded-incoming
+       (lambda (incomings bypass preds)
+         (fold-list
+           (lambda (acc inc)
+             (match inc
+               ((: incoming value pred-id)
+                (if (boolean-not (dict-has? bypass pred-id))
+                    (list-append acc (incoming value pred-id))
+                    (fold-list
+                      (lambda (inner actual-pred)
+                        (fold-list
+                          (lambda (inner2 remapped)
+                            (list-append inner2 (incoming value remapped)))
+                          inner
+                          (non-empty-predecessors actual-pred bypass preds)))
+                      acc
+                      (dict-get preds pred-id (list)))))))
+           (list)
+           incomings)))
+
+      (expand-incoming
+       (lambda (incomings bypass preds)
+         (let ((expanded (expanded-incoming incomings bypass preds)))
+           (let ((seen
+                  (fold-list
+                    (lambda (d inc)
+                      (match inc
+                        ((: incoming value pred-id) (dict-with d pred-id #t))))
+                    (dict)
+                    expanded)))
+             (if (integer=? (dict-length seen) (list-length expanded))
+                 expanded
+                 #none)))))
+
+      (collect-bypass
+       (lambda (blocks by-id preds loop-entries entry-id)
+         (fold-list
+           (lambda (bypass blk)
+             (let ((bid (block-id blk)))
+               (if (or (boolean-not (empty-block? blk entry-id))
+                       (dict-has? loop-entries bid)
+                       (list-null? (dict-get preds bid (list))))
+                   bypass
+                   (let ((target (ultimate-target blk by-id entry-id)))
+                     (if (integer=? (block-id target) bid)
+                         bypass
+                         (if (and (has-phi? target)
+                                  (chain-has-branch-predecessor? blk by-id preds entry-id))
+                             bypass
+                             (dict-with bypass bid (block-id target))))))))
+           (dict)
+           blocks)))
+
+      (phi-expansion-duplicates?
+       (lambda (target bypass preds)
+         (any-list?
+           (lambda (ins)
+             (match ins
+               ((: instr kind result payload)
+                (if (enum=? kind k-phi)
+                    (match payload
+                      ((: phi-payload incomings) (none? (expand-incoming incomings bypass preds))))
+                    #f))))
+           (block-instrs target))))
+
+      (withdraw-round
+       (lambda (bypass by-id preds)
+         (let ((walk
+                (lambda (keys current withdrawn)
+                  (if (list-null? keys)
+                      (list current withdrawn)
+                      (let ((bid (list-first keys)))
+                        (let ((target-id (dict-get current bid #none)))
+                          (if (none? target-id)
+                              (walk (list-rest keys) current withdrawn)
+                              (if (phi-expansion-duplicates? (dict-get by-id target-id) current preds)
+                                  (walk (list-rest keys) (dict-without current bid) #t)
+                                  (walk (list-rest keys) current withdrawn)))))))))
+           (walk (dict-keys bypass) bypass #f))))
+
+      (withdraw-all
+       (lambda (bypass by-id preds)
+         (let ((loop
+                (lambda (current)
+                  (let ((r (withdraw-round current by-id preds)))
+                    (if (list-nth r 1)
+                        (loop (list-nth r 0))
+                        (list-nth r 0))))))
+           (loop bypass))))
+
+      (remap-id
+       (lambda (bypass bid)
+         (dict-get bypass bid bid)))
+
+      (remap-term
+       (lambda (tm bypass)
+         (if (none? tm)
+             #none
+             (match tm
+               ((: term kind payload)
+                (match kind
+                  ((: term-kind 'jump)
+                   (match payload
+                     ((: jump-payload target) (term kind (jump-payload (remap-id bypass target))))))
+                  ((: term-kind 'branch)
+                   (match payload
+                     ((: branch-payload cond true false)
+                      (term kind (branch-payload cond (remap-id bypass true) (remap-id bypass false))))))
+                  ((: term-kind 'switch-integer)
+                   (match payload
+                     ((: switch-integer-payload value min targets default)
+                      (term
+                        kind
+                        (switch-integer-payload
+                          value
+                          min
+                          (map-list
+                            (lambda (t)
+                              (if (none? t)
+                                  #none
+                                  (remap-id bypass t)))
+                            targets)
+                          (remap-id bypass default))))))
+                  ((: term-kind 'switch-enum)
+                   (match payload
+                     ((: switch-enum-payload value targets default)
+                      (term
+                        kind
+                        (switch-enum-payload
+                          value
+                          (map-list
+                            (lambda (t)
+                              (remap-id bypass t))
+                            targets)
+                          (if (none? default)
+                              #none
+                              (remap-id bypass default)))))))
+                  ((: term-kind 'self-loop)
+                   (match payload
+                     ((: self-loop-payload args param-vals target rotated)
+                      (term
+                        kind
+                        (self-loop-payload
+                          args
+                          param-vals
+                          (if (none? target)
+                              #none
+                              (remap-id bypass target))
+                          rotated)))))
+                  ((: term-kind 'return) tm)
+                  ((: term-kind 'tail-call) tm)
+                  ((: term-kind 'tail-apply) tm)
+                  ((: term-kind 'raise) tm)))))))
+
+      (expand-block-instr
+       (lambda (ins bypass preds)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-phi)
+                (match payload
+                  ((: phi-payload incomings)
+                   (let ((expanded (expand-incoming incomings bypass preds)))
+                     (if (none? expanded)
+                         (error "cfg-bypass: a phi expansion was not withdrawn")
+                         (instr kind result (phi-payload expanded))))))
+                ins)))))
+
+      (rebuild-block
+       (lambda (blk bypass preds)
+         (match blk
+           ((: block id label instrs terminator)
+            (block
+              id
+              label
+              (map-list
+                (lambda (ins)
+                  (expand-block-instr ins bypass preds))
+                instrs)
+              (remap-term terminator bypass))))))
+
+      (rebuild
+       (lambda (blocks bypass preds)
+         (fold-list
+           (lambda (acc blk)
+             (if (dict-has? bypass (block-id blk))
+                 acc
+                 (list-append acc (rebuild-block blk bypass preds))))
+           (list)
+           blocks)))
+
+      (bypass-empty
+       (lambda (fn)
+         (let ((blocks (function-blocks fn))
+               (entry-id (block-id (list-first (function-blocks fn)))))
+           (let ((by-id (blocks-by-id blocks))
+                 (preds (pred-map blocks entry-id))
+                 (loop-entries (loop-entry-ids blocks)))
+             (let ((bypass (collect-bypass blocks by-id preds loop-entries entry-id)))
+               (if (integer=? (dict-length bypass) 0)
+                   (list #f fn)
+                   (let ((surviving (withdraw-all bypass by-id preds)))
+                     (if (integer=? (dict-length surviving) 0)
+                         (list #f fn)
+                         (list #t (function-with-blocks fn (rebuild blocks surviving preds))))))))))))
+
+  (export bypass-empty))

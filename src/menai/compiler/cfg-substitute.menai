@@ -1,0 +1,199 @@
+; cfg-substitute — replace an SSA value with another throughout a block.
+;
+; substitute-value-in-block  : block -> dict (value id -> cfg-value) -> block
+; substitute-value-in-instr  : instr -> dict (value id -> cfg-value) -> instr
+; substitute-value-in-term   : term -> dict (value id -> cfg-value) -> term
+;
+; An id present in the replacements dict is replaced by the mapped cfg-value; an
+; id not present is left alone.  An instruction's own result and a terminator's
+; block ids are never substitution targets, and a payload that mentions no value
+; is carried through unchanged.
+;
+; `substitute-value-in-block` covers instruction operands and the terminator, so
+; a caller cannot substitute in one place and miss a reference in another.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (builtin-payload (:: cn builtin-payload))
+      (call-payload (:: cn call-payload))
+      (apply-payload (:: cn apply-payload))
+      (closure-payload (:: cn closure-payload))
+      (struct-payload (:: cn struct-payload))
+      (enum-payload (:: cn enum-payload))
+      (args-payload (:: cn args-payload))
+      (dict-payload (:: cn dict-payload))
+      (struct-get-payload (:: cn struct-get-payload))
+      (struct-with-payload (:: cn struct-with-payload))
+      (patch-closure-payload (:: cn patch-closure-payload))
+      (phi-payload (:: cn phi-payload))
+      (branch-payload (:: cn branch-payload))
+      (switch-integer-payload (:: cn switch-integer-payload))
+      (switch-enum-payload (:: cn switch-enum-payload))
+      (return-payload (:: cn return-payload))
+      (tail-call-payload (:: cn tail-call-payload))
+      (tail-apply-payload (:: cn tail-apply-payload))
+      (self-loop-payload (:: cn self-loop-payload))
+      (raise-payload (:: cn raise-payload))
+      (incoming (:: cn incoming))
+      (entry (:: cn entry))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (sub-value
+       (lambda (replacements v)
+         (let ((r (dict-get replacements (val-id v) #none)))
+           (if (none? r)
+               v
+               r))))
+
+      (sub-values
+       (lambda (replacements vs)
+         (map-list
+           (lambda (v)
+             (sub-value replacements v))
+           vs)))
+
+      (substitute-value-in-instr
+       (lambda (ins replacements)
+         (match ins
+           ((: instr kind result payload)
+            (match kind
+              ((: instr-kind 'const) ins)
+              ((: instr-kind 'param) ins)
+              ((: instr-kind 'freevar) ins)
+              ((: instr-kind 'builtin)
+               (match payload
+                 ((: builtin-payload op args) (instr kind result (builtin-payload op (sub-values replacements args))))))
+              ((: instr-kind 'call)
+               (match payload
+                 ((: call-payload fn args)
+                  (instr kind result (call-payload (sub-value replacements fn) (sub-values replacements args))))))
+              ((: instr-kind 'apply)
+               (match payload
+                 ((: apply-payload fn arg-list)
+                  (instr kind result (apply-payload (sub-value replacements fn) (sub-value replacements arg-list))))))
+              ((: instr-kind 'make-closure)
+               (match payload
+                 ((: closure-payload f captures needs-patching)
+                  (instr kind result (closure-payload f (sub-values replacements captures) needs-patching)))))
+              ((: instr-kind 'make-struct)
+               (match payload
+                 ((: struct-payload st args) (instr kind result (struct-payload st (sub-values replacements args))))))
+              ((: instr-kind 'make-enum)
+               (match payload
+                 ((: enum-payload et variant) (instr kind result (enum-payload et variant)))))
+              ((: instr-kind 'make-list)
+               (match payload
+                 ((: args-payload args) (instr kind result (args-payload (sub-values replacements args))))))
+              ((: instr-kind 'make-vector)
+               (match payload
+                 ((: args-payload args) (instr kind result (args-payload (sub-values replacements args))))))
+              ((: instr-kind 'make-set)
+               (match payload
+                 ((: args-payload args) (instr kind result (args-payload (sub-values replacements args))))))
+              ((: instr-kind 'make-dict)
+               (match payload
+                 ((: dict-payload entries)
+                  (instr
+                    kind
+                    result
+                    (dict-payload
+                      (map-list
+                        (lambda (e)
+                          (match e
+                            ((: entry k v) (entry (sub-value replacements k) (sub-value replacements v)))))
+                        entries))))))
+              ((: instr-kind 'struct-get-indexed)
+               (match payload
+                 ((: struct-get-payload struct-value index)
+                  (instr kind result (struct-get-payload (sub-value replacements struct-value) index)))))
+              ((: instr-kind 'struct-with-indexed)
+               (match payload
+                 ((: struct-with-payload struct-value index v)
+                  (instr
+                    kind
+                    result
+                    (struct-with-payload (sub-value replacements struct-value) index (sub-value replacements v))))))
+              ((: instr-kind 'patch-closure)
+               (match payload
+                 ((: patch-closure-payload cl capture-index v)
+                  (instr
+                    kind
+                    result
+                    (patch-closure-payload (sub-value replacements cl) capture-index (sub-value replacements v))))))
+              ((: instr-kind 'phi)
+               (match payload
+                 ((: phi-payload incomings)
+                  (instr
+                    kind
+                    result
+                    (phi-payload
+                      (map-list
+                        (lambda (inc)
+                          (match inc
+                            ((: incoming v pred) (incoming (sub-value replacements v) pred))))
+                        incomings)))))))))))
+
+      (substitute-value-in-term
+       (lambda (tm replacements)
+         (if (none? tm)
+             #none
+             (match tm
+               ((: term kind payload)
+                (match kind
+                  ((: term-kind 'jump) tm)
+                  ((: term-kind 'branch)
+                   (match payload
+                     ((: branch-payload cond true false)
+                      (term kind (branch-payload (sub-value replacements cond) true false)))))
+                  ((: term-kind 'switch-integer)
+                   (match payload
+                     ((: switch-integer-payload value min targets default)
+                      (term kind (switch-integer-payload (sub-value replacements value) min targets default)))))
+                  ((: term-kind 'switch-enum)
+                   (match payload
+                     ((: switch-enum-payload value targets default)
+                      (term kind (switch-enum-payload (sub-value replacements value) targets default)))))
+                  ((: term-kind 'return)
+                   (match payload
+                     ((: return-payload value) (term kind (return-payload (sub-value replacements value))))))
+                  ((: term-kind 'tail-call)
+                   (match payload
+                     ((: tail-call-payload fn args)
+                      (term kind (tail-call-payload (sub-value replacements fn) (sub-values replacements args))))))
+                  ((: term-kind 'tail-apply)
+                   (match payload
+                     ((: tail-apply-payload fn arg-list)
+                      (term kind (tail-apply-payload (sub-value replacements fn) (sub-value replacements arg-list))))))
+                  ((: term-kind 'self-loop)
+                   (match payload
+                     ((: self-loop-payload args param-vals target rotated)
+                      (term kind (self-loop-payload (sub-values replacements args) param-vals target rotated)))))
+                  ((: term-kind 'raise)
+                   (match payload
+                     ((: raise-payload message) (term kind (raise-payload (sub-value replacements message))))))))))))
+
+      (substitute-value-in-block
+       (lambda (blk replacements)
+         (match blk
+           ((: block id label instrs terminator)
+            (block
+              id
+              label
+              (map-list
+                (lambda (ins)
+                  (substitute-value-in-instr ins replacements))
+                instrs)
+              (substitute-value-in-term terminator replacements)))))))
+
+  (export substitute-value-in-block substitute-value-in-instr substitute-value-in-term))

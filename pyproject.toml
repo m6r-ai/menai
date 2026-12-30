@@ -40,7 +40,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-menai = ["*.menai", "stdlib/*.menai", "testing/*.menai", "py.typed"]
+menai = ["*.menai", "compiler/*.menai", "stdlib/*.menai", "testing/*.menai", "py.typed"]
 
 [tool.coverage.run]
 source = ["src"]

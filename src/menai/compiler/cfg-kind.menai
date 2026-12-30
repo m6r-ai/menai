@@ -1,0 +1,38 @@
+; cfg-kind — the CFG layer's node-kind enums.
+;
+; instr-kind names an instruction's variant and term-kind a terminator's.  They
+; are two enums so that a dispatch over instructions does not have to enumerate
+; the terminator variants: a match is exhaustive, so every variant needs an arm.
+;
+; Enum types are nominal, so this module is the one place the two types are
+; declared, and every CFG module imports them from here.
+;
+; A node's kind is dispatched with `match`, which compiles to SWITCH_ENUM with
+; one entry per variant and no default block when the arms cover every variant.
+; A dispatch over the compiler's own nodes therefore carries no `_` arm: a
+; variant added without its arm fails loudly at the first dispatch that reaches
+; it rather than being absorbed by a fallback.  The seam decoder in cfg-view is
+; the one place a kind arrives from outside the compiler, and there an unknown
+; kind raises a named fault.
+
+(let ((instr-kind
+       (enum
+         (const param
+                freevar
+                builtin
+                call
+                apply
+                make-closure
+                make-struct
+                make-enum
+                make-list
+                make-vector
+                make-set
+                make-dict
+                struct-get-indexed
+                struct-with-indexed
+                patch-closure
+                phi)))
+
+      (term-kind (enum (jump branch switch-integer switch-enum return tail-call tail-apply self-loop raise))))
+  (export instr-kind term-kind))

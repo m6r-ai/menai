@@ -1,0 +1,448 @@
+; cfg-cleanup — the CFG cleanup helpers: value reference counts, unreachable
+; block removal and dead definition pruning.
+;
+; value-reference-counts : function -> dict      value id -> reference count
+; successors             : term -> integer -> list of block id
+; blocks-by-id           : list of block -> dict  block id -> block
+; value-ids-in-instr     : instr -> list of value id
+; value-ids-in-term      : term -> list of value id
+; loop-carried-value-ids : list of block -> dict of value id -> #t
+; remove-unreachable     : function -> (list changed function)
+; prune-dead             : function -> (list changed function)
+;
+; The nodes are cfg-node's (instr, term, block, function), so a pass over them
+; dispatches with match on cfg-kind's instr-kind / term-kind and reads fields
+; through the payload structs.  This is the production translation of
+; gitsafe/cfg-proto/cfg-cleanup.menai, the dict-view prototype and the oracle.
+;
+; `successors` takes the entry block's id because a self-loop terminator with
+; no target transfers control to it.  The entry block is blocks[0].
+;
+; A value-reference count covers instruction operands and terminator operands,
+; and a value's defining instruction is not a reference to it.  Counts are per
+; function: a value defined in one block may be read by a phi or a terminator
+; in another, and a removal decision must see every such read.
+;
+; `remove-unreachable` drops the phi entries that name a removed block as well
+; as the blocks themselves: such an entry describes a path that can no longer
+; be taken, and the value it names must stop counting as a use.
+;
+; `prune-dead` removes instructions whose result is never referenced, to a
+; fixed point.  A value a self-loop terminator writes through its param-vals
+; list is a destination and is never removed even when the body does not read
+; it; a param or freevar instruction establishes a slot or a capture load in the
+; entry block and is never removed; and patch-closure defines no result, so it
+; is never a candidate.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (builtin-payload (:: cn builtin-payload))
+      (call-payload (:: cn call-payload))
+      (apply-payload (:: cn apply-payload))
+      (closure-payload (:: cn closure-payload))
+      (struct-payload (:: cn struct-payload))
+      (enum-payload (:: cn enum-payload))
+      (args-payload (:: cn args-payload))
+      (dict-payload (:: cn dict-payload))
+      (struct-get-payload (:: cn struct-get-payload))
+      (struct-with-payload (:: cn struct-with-payload))
+      (patch-closure-payload (:: cn patch-closure-payload))
+      (phi-payload (:: cn phi-payload))
+      (jump-payload (:: cn jump-payload))
+      (branch-payload (:: cn branch-payload))
+      (switch-integer-payload (:: cn switch-integer-payload))
+      (switch-enum-payload (:: cn switch-enum-payload))
+      (return-payload (:: cn return-payload))
+      (tail-call-payload (:: cn tail-call-payload))
+      (tail-apply-payload (:: cn tail-apply-payload))
+      (self-loop-payload (:: cn self-loop-payload))
+      (raise-payload (:: cn raise-payload))
+      (incoming (:: cn incoming))
+      (entry (:: cn entry))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-param (instr-kind 'param))
+      (k-freevar (instr-kind 'freevar))
+      (k-patch (instr-kind 'patch-closure))
+      (k-phi (instr-kind 'phi))
+      (t-self-loop (term-kind 'self-loop))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (val-ids
+       (lambda (vs)
+         (map-list val-id vs)))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (value-ids-in-instr
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match kind
+              ((: instr-kind 'const) (list))
+              ((: instr-kind 'param) (list))
+              ((: instr-kind 'freevar) (list))
+              ((: instr-kind 'builtin)
+               (match payload
+                 ((: builtin-payload op args) (val-ids args))))
+              ((: instr-kind 'call)
+               (match payload
+                 ((: call-payload fn args) (list-prepend (val-ids args) (val-id fn)))))
+              ((: instr-kind 'apply)
+               (match payload
+                 ((: apply-payload fn arg-list) (list (val-id fn) (val-id arg-list)))))
+              ((: instr-kind 'make-closure)
+               (match payload
+                 ((: closure-payload f captures needs-patching) (val-ids captures))))
+              ((: instr-kind 'make-struct)
+               (match payload
+                 ((: struct-payload st args) (val-ids args))))
+              ((: instr-kind 'make-enum)
+               (match payload
+                 ((: enum-payload et variant) (list))))
+              ((: instr-kind 'make-list)
+               (match payload
+                 ((: args-payload args) (val-ids args))))
+              ((: instr-kind 'make-vector)
+               (match payload
+                 ((: args-payload args) (val-ids args))))
+              ((: instr-kind 'make-set)
+               (match payload
+                 ((: args-payload args) (val-ids args))))
+              ((: instr-kind 'make-dict)
+               (match payload
+                 ((: dict-payload entries)
+                  (fold-list
+                    (lambda (acc e)
+                      (match e
+                        ((: entry k v) (list-append (list-append acc (val-id k)) (val-id v)))))
+                    (list)
+                    entries))))
+              ((: instr-kind 'struct-get-indexed)
+               (match payload
+                 ((: struct-get-payload struct-value index) (list (val-id struct-value)))))
+              ((: instr-kind 'struct-with-indexed)
+               (match payload
+                 ((: struct-with-payload struct-value index v) (list (val-id struct-value) (val-id v)))))
+              ((: instr-kind 'patch-closure)
+               (match payload
+                 ((: patch-closure-payload cl capture-index v) (list (val-id cl) (val-id v)))))
+              ((: instr-kind 'phi)
+               (match payload
+                 ((: phi-payload incomings)
+                  (map-list
+                    (lambda (inc)
+                      (match inc
+                        ((: incoming v pred) (val-id v))))
+                    incomings)))))))))
+
+      (value-ids-in-term
+       (lambda (tm)
+         (if (none? tm)
+             (list)
+             (match tm
+               ((: term kind payload)
+                (match kind
+                  ((: term-kind 'jump) (list))
+                  ((: term-kind 'branch)
+                   (match payload
+                     ((: branch-payload cond true false) (list (val-id cond)))))
+                  ((: term-kind 'switch-integer)
+                   (match payload
+                     ((: switch-integer-payload value min targets default) (list (val-id value)))))
+                  ((: term-kind 'switch-enum)
+                   (match payload
+                     ((: switch-enum-payload value targets default) (list (val-id value)))))
+                  ((: term-kind 'return)
+                   (match payload
+                     ((: return-payload value) (list (val-id value)))))
+                  ((: term-kind 'tail-call)
+                   (match payload
+                     ((: tail-call-payload fn args) (list-prepend (val-ids args) (val-id fn)))))
+                  ((: term-kind 'tail-apply)
+                   (match payload
+                     ((: tail-apply-payload fn arg-list) (list (val-id fn) (val-id arg-list)))))
+                  ((: term-kind 'self-loop)
+                   (match payload
+                     ((: self-loop-payload args param-vals target rotated) (val-ids args))))
+                  ((: term-kind 'raise)
+                   (match payload
+                     ((: raise-payload message) (list (val-id message)))))))))))
+
+      (bump
+       (lambda (counts v)
+         (dict-with counts v (integer+ (dict-get counts v 0) 1))))
+
+      (count-of-block
+       (lambda (counts blk)
+         (match blk
+           ((: block id label instrs terminator)
+            (fold-list
+              (lambda (c ins)
+                (fold-list bump c (value-ids-in-instr ins)))
+              (fold-list bump counts (value-ids-in-term terminator))
+              instrs)))))
+
+      (counts-of-blocks
+       (lambda (blocks)
+         (fold-list count-of-block (dict) blocks)))
+
+      (value-reference-counts
+       (lambda (fn)
+         (counts-of-blocks (function-blocks fn))))
+
+      (switch-integer-targets
+       (lambda (targets)
+         (filter-list
+           (lambda (t)
+             (boolean-not (none? t)))
+           targets)))
+
+      (successors
+       (lambda (tm entry-id)
+         (if (none? tm)
+             (list)
+             (match tm
+               ((: term kind payload)
+                (match kind
+                  ((: term-kind 'jump)
+                   (match payload
+                     ((: jump-payload target) (list target))))
+                  ((: term-kind 'branch)
+                   (match payload
+                     ((: branch-payload cond true false) (list true false))))
+                  ((: term-kind 'switch-integer)
+                   (match payload
+                     ((: switch-integer-payload value min targets default)
+                      (list-append (switch-integer-targets targets) default))))
+                  ((: term-kind 'switch-enum)
+                   (match payload
+                     ((: switch-enum-payload value targets default)
+                      (if (none? default)
+                          targets
+                          (list-append targets default)))))
+                  ((: term-kind 'self-loop)
+                   (match payload
+                     ((: self-loop-payload args param-vals target rotated)
+                      (list
+                        (if (none? target)
+                            entry-id
+                            target)))))
+                  ((: term-kind 'return) (list))
+                  ((: term-kind 'tail-call) (list))
+                  ((: term-kind 'tail-apply) (list))
+                  ((: term-kind 'raise) (list))))))))
+
+      (incoming-kept?
+       (lambda (inc reachable)
+         (match inc
+           ((: incoming v pred) (dict-has? reachable pred)))))
+
+      (phi-entries-dropped?
+       (lambda (payload reachable)
+         (match payload
+           ((: phi-payload incomings)
+            (any-list?
+              (lambda (inc)
+                (boolean-not (incoming-kept? inc reachable)))
+              incomings)))))
+
+      (phi-kept-payload
+       (lambda (payload reachable)
+         (match payload
+           ((: phi-payload incomings)
+            (phi-payload
+              (filter-list
+                (lambda (inc)
+                  (incoming-kept? inc reachable))
+                incomings))))))
+
+      (drop-phi-predecessors
+       (lambda (ins reachable)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-phi)
+                (if (phi-entries-dropped? payload reachable)
+                    (instr kind result (phi-kept-payload payload reachable))
+                    ins)
+                ins)))))
+
+      (drop-removed-predecessors
+       (lambda (blk reachable)
+         (match blk
+           ((: block id label instrs terminator)
+            (block
+              id
+              label
+              (map-list
+                (lambda (ins)
+                  (drop-phi-predecessors ins reachable))
+                instrs)
+              terminator)))))
+
+      (blocks-by-id
+       (lambda (blocks)
+         (fold-list
+           (lambda (d blk)
+             (dict-with d (block-id blk) blk))
+           (dict)
+           blocks)))
+
+      (push-successors
+       (lambda (worklist reached by-id entry-id block-id)
+         (fold-list
+           (lambda (wl s)
+             (if (and (dict-has? by-id s)
+                      (boolean-not (dict-has? reached s)))
+                 (list-prepend wl s)
+                 wl))
+           worklist
+           (successors (block-terminator (dict-get by-id block-id)) entry-id))))
+
+      (reach-from
+       (lambda (worklist reachable by-id entry-id)
+         (if (list-null? worklist)
+             reachable
+             (let ((block-id (list-first worklist)))
+               (if (or (dict-has? reachable block-id)
+                       (boolean-not (dict-has? by-id block-id)))
+                   (reach-from (list-rest worklist) reachable by-id entry-id)
+                   (let ((reached (dict-with reachable block-id #t)))
+                     (reach-from
+                       (push-successors (list-rest worklist) reached by-id entry-id block-id)
+                       reached
+                       by-id
+                       entry-id)))))))
+
+      (remove-unreachable
+       (lambda (fn)
+         (let ((blocks (function-blocks fn))
+               (entry-id (block-id (list-first (function-blocks fn)))))
+           (let ((by-id (blocks-by-id blocks)))
+             (let ((reachable (reach-from (list entry-id) (dict) by-id entry-id)))
+               (if (integer=? (dict-length reachable) (list-length blocks))
+                   (list #f fn)
+                   (list
+                     #t
+                     (function-with-blocks
+                       fn
+                       (map-list
+                         (lambda (blk)
+                           (drop-removed-predecessors blk reachable))
+                         (filter-list
+                           (lambda (blk)
+                             (dict-has? reachable (block-id blk)))
+                           blocks))))))))))
+
+      (result-id-of
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (or (enum=? kind k-param)
+                    (enum=? kind k-freevar)
+                    (enum=? kind k-patch))
+                #none
+                (if (none? result)
+                    #none
+                    (val-id result)))))))
+
+      (loop-carried-value-ids
+       (lambda (blocks)
+         (fold-list
+           (lambda (acc blk)
+             (let ((tm (block-terminator blk)))
+               (if (none? tm)
+                   acc
+                   (match tm
+                     ((: term kind payload)
+                      (if (enum=? kind t-self-loop)
+                          (match payload
+                            ((: self-loop-payload args param-vals target rotated)
+                             (if (none? param-vals)
+                                 acc
+                                 (fold-list
+                                   (lambda (a param-val)
+                                     (dict-with a (val-id param-val) #t))
+                                   acc
+                                   param-vals))))
+                          acc))))))
+           (dict)
+           blocks)))
+
+      (dead-instr?
+       (lambda (counts back ins)
+         (let ((rid (result-id-of ins)))
+           (if (none? rid)
+               #f
+               (if (integer=? (dict-get counts rid 0) 0)
+                   (boolean-not (dict-has? back rid))
+                   #f)))))
+
+      (prune-round
+       (lambda (blocks)
+         (let ((counts (counts-of-blocks blocks))
+               (back (loop-carried-value-ids blocks)))
+           (fold-list
+             (lambda (acc blk)
+               (match blk
+                 ((: block id label instrs terminator)
+                  (let ((kept
+                         (filter-list
+                           (lambda (ins)
+                             (boolean-not (dead-instr? counts back ins)))
+                           instrs)))
+                    (list
+                      (or (list-nth acc 0)
+                          (integer!=? (list-length kept) (list-length instrs)))
+                      (list-append (list-nth acc 1) (block id label kept terminator)))))))
+             (list #f (list))
+             blocks))))
+
+      (prune-dead
+       (lambda (fn)
+         (let ((prune
+                (lambda (current changed)
+                  (let ((r (prune-round (function-blocks current))))
+                    (if (list-nth r 0)
+                        (prune (function-with-blocks current (list-nth r 1)) #t)
+                        (list changed current))))))
+           (prune fn #f)))))
+
+  (export value-reference-counts
+          successors
+          blocks-by-id
+          value-ids-in-instr
+          value-ids-in-term
+          loop-carried-value-ids
+          remove-unreachable
+          prune-dead))

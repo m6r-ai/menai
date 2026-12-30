@@ -1,0 +1,46 @@
+; value-node — the compiler's representation of a compile-time constant.
+;
+; A constant is a const-value carrying (kind payload): `kind` is a value-kind
+; (value-kind.menai), dispatched by match, and `payload` is the value itself for
+; a scalar kind and a small struct for a kind whose value is structured:
+;
+;   kind         payload
+;   none         #none
+;   boolean      the boolean
+;   integer      the integer
+;   float        the float
+;   string       the string
+;   bytes        the bytes
+;   symbol       symbol-const  (name)
+;   list         items-const   (items)     a list of const-values
+;   vector       items-const   (items)
+;   set          items-const   (items)
+;   dict         dict-const    (entries)   a list of entry (key value), each a const-value
+;   struct-type  struct-type   (name tag fields)
+;   enum-type    enum-type     (name tag variants)
+;   enum-instance  enum-instance  (enum-type variant-index)
+;
+; struct-type and enum-type are the type descriptors a compiled program declares.
+; They are records here because a structtype or enumtype value cannot be built at
+; run time from a name.  The make-struct and make-enum instruction payloads refer
+; to the same two records (cfg-node), so a type descriptor is one type everywhere.
+;
+; An enum-instance constant is an enum value the desugarer produced for an enum
+; literal; it names its enum-type and its variant index.  The artefact cannot
+; encode one, so a pass rewrites it to make-enum before VCode — but the fresh
+; CFG a pass is handed holds them, so the constant algebra carries them.
+;
+; Two const-values are the same constant when their structs are equal (struct=?):
+; a constant is compared and keyed structurally.  A constant that contains a
+; list is not hashable, so a constant pool keys on the constant's canonical
+; encoding rather than on the value.
+
+(let ((struct-type (struct (name tag fields)))
+      (enum-type (struct (name tag variants)))
+      (enum-instance (struct (enum-type variant-index)))
+      (entry (struct (key value)))
+      (symbol-const (struct (name)))
+      (items-const (struct (items)))
+      (dict-const (struct (entries)))
+      (const-value (struct (kind payload))))
+  (export struct-type enum-type enum-instance entry symbol-const items-const dict-const const-value))

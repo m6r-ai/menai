@@ -1,0 +1,20 @@
+; value-kind — the kinds a compile-time constant can have.
+;
+; A constant in the compiler is data, not a Menai value: some of the values a
+; compiled program can hold as a constant cannot be manufactured by a program at
+; run time (a symbol, a struct or enum type descriptor), so the compiler carries
+; every constant as a const-value (value-node) tagged with one of these kinds.
+;
+; The kinds are the ones a constant pool can hold plus the enum instance.  An
+; enum instance is not one the artefact can encode, but a CFG does hold one:
+; the desugarer turns an enum literal into a constant MenaiEnum, and the fresh
+; CFG the first pass is handed carries 405 of them over 21 corpus files.  A
+; later pass rewrites them to make-enum — the post-pipeline CFG has none — so a
+; constant crossing the seam before that point needs the tag.  A struct instance
+; constant has not been seen (the desugarer never makes one), and the view
+; still rejects that tag rather than carrying it.
+
+(let ((value-kind
+       (enum
+         (none boolean integer float string symbol bytes list vector dict set struct-type enum-type enum-instance))))
+  (export value-kind))

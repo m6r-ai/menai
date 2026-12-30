@@ -1,0 +1,793 @@
+; cfg-branch-const-prop — re-wire the defining blocks of phi incoming values
+; that are statically-known constants, when the phi feeds a branch or a return.
+;
+; branch-const-prop : function -> (list changed function)
+;
+; The production translation of MenaiCFGBranchConstProp.  A block qualifies when
+; it holds one phi and a branch or return on the phi's result, or one phi, a
+; type-predicate builtin on the phi's result and a branch on the predicate's.
+; For each qualifying block, every incoming arm whose value is a known constant
+; is re-wired at its *defining* block — the block holding the const instruction,
+; which may not be the phi's recorded predecessor when an empty block sits
+; between them — to jump straight to the branch target, or to return the
+; constant, and the arm is removed from the phi.
+;
+; When the phi's result is used outside the qualifying block it must stay
+; defined on every path that reaches a use, so an arm is re-wired only to a
+; branch target that does not use the phi's result; the rest stay in the phi.
+;
+; Each round is followed by the branch-rewrite cleanup (remove-unreachable,
+; prune-dead, bypass-empty), and the pass runs to a fixed point.
+;
+; A qualifying block's instructions are always exactly [phi] or [phi, predicate],
+; so a rewrite of one is a rebuild of those one or two instructions rather than
+; a remove-by-identity.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (vk (import "value-kind"))
+      (value-kind (:: vk value-kind))
+
+      (vn (import "value-node"))
+      (const-value (:: vn const-value))
+
+      (cleanup (import "cfg-cleanup"))
+      (blocks-by-id (:: cleanup blocks-by-id))
+      (remove-unreachable (:: cleanup remove-unreachable))
+      (prune-dead (:: cleanup prune-dead))
+
+      (bypass (import "cfg-bypass"))
+      (bypass-empty (:: bypass bypass-empty))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (const-payload (:: cn const-payload))
+      (builtin-payload (:: cn builtin-payload))
+      (call-payload (:: cn call-payload))
+      (apply-payload (:: cn apply-payload))
+      (closure-payload (:: cn closure-payload))
+      (struct-payload (:: cn struct-payload))
+      (args-payload (:: cn args-payload))
+      (dict-payload (:: cn dict-payload))
+      (phi-payload (:: cn phi-payload))
+      (branch-payload (:: cn branch-payload))
+      (return-payload (:: cn return-payload))
+      (tail-call-payload (:: cn tail-call-payload))
+      (tail-apply-payload (:: cn tail-apply-payload))
+      (self-loop-payload (:: cn self-loop-payload))
+      (raise-payload (:: cn raise-payload))
+      (jump-payload (:: cn jump-payload))
+      (incoming (:: cn incoming))
+      (entry (:: cn entry))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-const (instr-kind 'const))
+      (k-builtin (instr-kind 'builtin))
+      (k-phi (instr-kind 'phi))
+      (t-jump (term-kind 'jump))
+      (t-branch (term-kind 'branch))
+      (t-return (term-kind 'return))
+
+      (predicate-kind
+       (dict "none?" (value-kind 'none)
+             "boolean?" (value-kind 'boolean)
+             "integer?" (value-kind 'integer)
+             "float?" (value-kind 'float)
+             "string?" (value-kind 'string)
+             "bytes?" (value-kind 'bytes)
+             "list?" (value-kind 'list)
+             "dict?" (value-kind 'dict)
+             "set?" (value-kind 'set)
+             "vector?" (value-kind 'vector)
+             "symbol?" (value-kind 'symbol)
+             "structtype?" (value-kind 'struct-type)
+             "struct?" #none
+             "function?" #none))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (block-with
+       (lambda (blk instrs tm)
+         (match blk
+           ((: block id label old-instrs old-term) (block id label instrs tm)))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (instr-result-id
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (none? result)
+                #none
+                (val-id result))))))
+
+      (is-phi?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (enum=? kind k-phi)))))
+
+      (phi-result-id
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (val-id result)))))
+
+      (phi-incomings
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: phi-payload incomings) incomings))))))
+
+      (phi-with-incomings
+       (lambda (ins incomings)
+         (match ins
+           ((: instr kind result payload) (instr kind result (phi-payload incomings))))))
+
+      (builtin-op
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op args) op))))))
+
+      (builtin-args
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op args) args))))))
+
+      (builtin-result-id
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (val-id result)))))
+
+      (builtin-with-args
+       (lambda (ins args)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op old-args) (instr kind result (builtin-payload op args))))))))
+
+      (term-kind-of
+       (lambda (tm)
+         (match tm
+           ((: term kind payload) kind))))
+
+      (branch-cond-id
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: branch-payload cond true false) (val-id cond)))))))
+
+      (branch-true
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: branch-payload cond true false) true))))))
+
+      (branch-false
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: branch-payload cond true false) false))))))
+
+      (branch-with-cond
+       (lambda (tm cond)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: branch-payload old-cond true false) (term kind (branch-payload cond true false))))))))
+
+      (return-value-id
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: return-payload value) (val-id value)))))))
+
+      (is-branch?
+       (lambda (tm)
+         (if (none? tm)
+             #f
+             (enum=? (term-kind-of tm) t-branch))))
+
+      (is-return?
+       (lambda (tm)
+         (if (none? tm)
+             #f
+             (enum=? (term-kind-of tm) t-return))))
+
+      (is-jump?
+       (lambda (tm)
+         (if (none? tm)
+             #f
+             (enum=? (term-kind-of tm) t-jump))))
+
+      (jump-target
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: jump-payload target) target))))))
+
+      (qualifying-phi-terminal
+       (lambda (blk)
+         (let ((instrs (block-instrs blk))
+               (tm (block-terminator blk)))
+           (if (integer=? (list-length instrs) 1)
+               (let ((ins (list-first instrs)))
+                 (if (is-phi? ins)
+                     (let ((rid (phi-result-id ins)))
+                       (if (and (is-branch? tm)
+                                (integer=? (branch-cond-id tm) rid))
+                           (list ins tm #none)
+                           (if (and (is-return? tm)
+                                    (integer=? (return-value-id tm) rid))
+                               (list ins tm #none)
+                               #none)))
+                     #none))
+               (if (integer=? (list-length instrs) 2)
+                   (let ((ins1 (list-nth instrs 0))
+                         (ins2 (list-nth instrs 1)))
+                     (if (and (is-phi? ins1)
+                              (match ins2
+                                ((: instr kind result payload) (enum=? kind k-builtin)))
+                              (dict-has? predicate-kind (builtin-op ins2))
+                              (integer=? (list-length (builtin-args ins2)) 1)
+                              (integer=? (val-id (list-first (builtin-args ins2))) (phi-result-id ins1))
+                              (is-branch? tm)
+                              (integer=? (branch-cond-id tm) (builtin-result-id ins2)))
+                         (list ins1 tm ins2)
+                         #none))
+                   #none)))))
+
+      (build-def-block-map
+       (lambda (blocks)
+         (fold-list
+           (lambda (d blk)
+             (fold-list
+               (lambda (d ins)
+                 (let ((rid (instr-result-id ins)))
+                   (if (none? rid)
+                       d
+                       (dict-with d rid blk))))
+               d
+               (block-instrs blk)))
+           (dict)
+           blocks)))
+
+      (collect-const-values
+       (lambda (blocks)
+         (fold-list
+           (lambda (d blk)
+             (fold-list
+               (lambda (d ins)
+                 (match ins
+                   ((: instr kind result payload)
+                    (if (enum=? kind k-const)
+                        (match payload
+                          ((: const-payload value) (dict-with d (val-id result) value)))
+                        d))))
+               d
+               (block-instrs blk)))
+           (dict)
+           blocks)))
+
+      (instr-args
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match kind
+              ((: instr-kind 'phi)
+               (match payload
+                 ((: phi-payload incomings)
+                  (map-list
+                    (lambda (inc)
+                      (match inc
+                        ((: incoming v pred) v)))
+                    incomings))))
+              ((: instr-kind 'builtin)
+               (match payload
+                 ((: builtin-payload op args) args)))
+              ((: instr-kind 'call)
+               (match payload
+                 ((: call-payload fn args) (list-prepend args fn))))
+              ((: instr-kind 'apply)
+               (match payload
+                 ((: apply-payload fn arg-list) (list fn arg-list))))
+              ((: instr-kind 'make-closure)
+               (match payload
+                 ((: closure-payload f captures needs-patching) captures)))
+              ((: instr-kind 'make-struct)
+               (match payload
+                 ((: struct-payload st args) args)))
+              ((: instr-kind 'make-list)
+               (match payload
+                 ((: args-payload args) args)))
+              ((: instr-kind 'make-vector)
+               (match payload
+                 ((: args-payload args) args)))
+              ((: instr-kind 'make-set)
+               (match payload
+                 ((: args-payload args) args)))
+              ((: instr-kind 'make-dict)
+               (match payload
+                 ((: dict-payload entries)
+                  (fold-list
+                    (lambda (acc e)
+                      (match e
+                        ((: entry k v) (list-append (list-append acc k) v))))
+                    (list)
+                    entries))))
+              ((: instr-kind 'const) (list))
+              ((: instr-kind 'param) (list))
+              ((: instr-kind 'freevar) (list))
+              ((: instr-kind 'make-enum) (list))
+              ((: instr-kind 'struct-get-indexed) (list))
+              ((: instr-kind 'struct-with-indexed) (list))
+              ((: instr-kind 'patch-closure) (list)))))))
+
+      (term-args
+       (lambda (tm)
+         (if (none? tm)
+             (list)
+             (match tm
+               ((: term kind payload)
+                (match kind
+                  ((: term-kind 'branch)
+                   (match payload
+                     ((: branch-payload cond true false) (list cond))))
+                  ((: term-kind 'return)
+                   (match payload
+                     ((: return-payload value) (list value))))
+                  ((: term-kind 'tail-call)
+                   (match payload
+                     ((: tail-call-payload fn args) (list-prepend args fn))))
+                  ((: term-kind 'tail-apply)
+                   (match payload
+                     ((: tail-apply-payload fn arg-list) (list fn arg-list))))
+                  ((: term-kind 'self-loop)
+                   (match payload
+                     ((: self-loop-payload args param-vals target rotated) args)))
+                  ((: term-kind 'raise)
+                   (match payload
+                     ((: raise-payload message) (list message))))
+                  ((: term-kind 'switch-integer) (list))
+                  ((: term-kind 'switch-enum) (list))
+                  ((: term-kind 'jump) (list))))))))
+
+      (term-target-ids
+       (lambda (tm)
+         (if (none? tm)
+             (list)
+             (match tm
+               ((: term kind payload)
+                (match kind
+                  ((: term-kind 'jump)
+                   (match payload
+                     ((: jump-payload target) (list target))))
+                  ((: term-kind 'branch)
+                   (match payload
+                     ((: branch-payload cond true false) (list true false))))
+                  ((: term-kind 'self-loop)
+                   (match payload
+                     ((: self-loop-payload args param-vals target rotated)
+                      (if (none? target)
+                          (list)
+                          (list target)))))
+                  ((: term-kind 'switch-integer) (list))
+                  ((: term-kind 'switch-enum) (list))
+                  ((: term-kind 'return) (list))
+                  ((: term-kind 'tail-call) (list))
+                  ((: term-kind 'tail-apply) (list))
+                  ((: term-kind 'raise) (list))))))))
+
+      (block-uses-value?
+       (lambda (blk vid)
+         (or (any-list?
+               (lambda (v)
+                 (integer=? (val-id v) vid))
+               (fold-list
+                 (lambda (acc ins)
+                   (list-concat acc (instr-args ins)))
+                 (list)
+                 (block-instrs blk)))
+             (any-list?
+               (lambda (v)
+                 (integer=? (val-id v) vid))
+               (term-args (block-terminator blk))))))
+
+      (value-used-outside?
+       (lambda (blocks exclude-id vid)
+         (any-list?
+           (lambda (blk)
+             (and (integer!=? (block-id blk) exclude-id)
+                  (block-uses-value? blk vid)))
+           blocks)))
+
+      (value-used-in-subtree?
+       (lambda (blocks by-id entry-id vid exclude-id)
+         (let ((walk
+                (lambda (queue visited)
+                  (if (list-null? queue)
+                      #f
+                      (let ((block-id (list-first queue)))
+                        (if (or (dict-has? visited block-id)
+                                (integer=? block-id exclude-id))
+                            (walk (list-rest queue) visited)
+                            (let ((blk (dict-get by-id block-id #none)))
+                              (if (none? blk)
+                                  (walk (list-rest queue) visited)
+                                  (if (block-uses-value? blk vid)
+                                      #t
+                                      (walk
+                                        (fold-list
+                                          (lambda (q t)
+                                            (if (and (boolean-not (dict-has? visited t))
+                                                     (integer!=? t exclude-id))
+                                                (list-prepend q t)
+                                                q))
+                                          (list-rest queue)
+                                          (term-target-ids (block-terminator blk)))
+                                        (dict-with visited block-id #t)))))))))))
+           (walk (list entry-id) (dict)))))
+
+      (direct-branch-result
+       (lambda (c)
+         (match c
+           ((: const-value kind payload)
+            (if (enum=? kind (value-kind 'boolean))
+                payload
+                #f)))))
+
+      (eval-predicate
+       (lambda (name c)
+         (let ((k (dict-get predicate-kind name #none)))
+           (if (none? k)
+               #f
+               (match c
+                 ((: const-value kind payload) (enum=? kind k)))))))
+
+      (is-rewirable?
+       (lambda (c tm pred-name)
+         (if (is-return? tm)
+             #t
+             (if (none? pred-name)
+                 (match c
+                   ((: const-value kind payload) (enum=? kind (value-kind 'boolean))))
+                 #t))))
+
+      (target-is-safe?
+       (lambda (c tm pred-name true-safe false-safe)
+         (if (is-return? tm)
+             #t
+             (let ((goes-true
+                    (if (none? pred-name)
+                        (direct-branch-result c)
+                        (eval-predicate pred-name c))))
+               (if goes-true true-safe false-safe)))))
+
+      (rewire-predecessor
+       (lambda (def-blk tm const-ssa const-values pred-name)
+         (if (boolean-not (is-jump? (block-terminator def-blk)))
+             #none
+             (let ((c (dict-get const-values (val-id const-ssa))))
+               (if (is-branch? tm)
+                   (let ((goes-true
+                          (if (none? pred-name)
+                              (direct-branch-result c)
+                              (eval-predicate pred-name c))))
+                     (block-with
+                       def-blk
+                       (block-instrs def-blk)
+                       (term
+                         t-jump
+                         (jump-payload
+                           (if goes-true
+                               (branch-true tm)
+                               (branch-false tm))))))
+                   (block-with def-blk (block-instrs def-blk) (term t-return (return-payload const-ssa))))))))
+
+      (join-with-nothing
+       (lambda (blk tm rewrites)
+         (list
+           (block-with
+             blk
+             (list)
+             (if (is-branch? tm)
+                 (term t-jump (jump-payload (branch-true tm)))
+                 tm))
+           rewrites
+           #t)))
+
+      (join-single-const-pred
+       (lambda (blk phi-kept tm pred-name keep const-values blocks by-id rewrites)
+         (match (list-first keep)
+           ((: incoming sole-val sole-pred)
+            (let ((sole-id (val-id sole-val)))
+              (let ((target
+                     (if (eval-predicate pred-name (dict-get const-values sole-id))
+                         (branch-true tm)
+                         (branch-false tm))))
+                (if (value-used-in-subtree? blocks by-id target (phi-result-id phi-kept) (block-id blk))
+                    (list (block-with blk (list phi-kept) (term t-jump (jump-payload target))) rewrites #t)
+                    (let ((pred-block (dict-get rewrites sole-pred (dict-get by-id sole-pred #none))))
+                      (if (and (boolean-not (none? pred-block))
+                               (is-jump? (block-terminator pred-block))
+                               (integer=? (jump-target (block-terminator pred-block)) (block-id blk)))
+                          (list
+                            (block-with blk (list) (term t-jump (jump-payload target)))
+                            (dict-with
+                              rewrites
+                              (block-id pred-block)
+                              (block-with pred-block (block-instrs pred-block) (term t-jump (jump-payload target))))
+                            #t)
+                          (list (block-with blk (list phi-kept) tm) rewrites #t))))))))))
+
+      (join-single
+       (lambda (blk phi-kept tm pred-ins pred-name keep const-values phi-used-outside blocks by-id rewrites)
+         (let ((has-pred (boolean-not (none? pred-ins))))
+           (match (list-first keep)
+             ((: incoming sole-val sole-pred)
+              (if (and has-pred
+                       (dict-has? const-values (val-id sole-val))
+                       (is-branch? tm))
+                  (join-single-const-pred blk phi-kept tm pred-name keep const-values blocks by-id rewrites)
+                  (if phi-used-outside
+                      (list
+                        (block-with
+                          blk
+                          (if has-pred
+                              (list phi-kept pred-ins)
+                              (list phi-kept))
+                          tm)
+                        rewrites
+                        #t)
+                      (if has-pred
+                          (list (block-with blk (list (builtin-with-args pred-ins (list sole-val))) tm) rewrites #t)
+                          (if (is-branch? tm)
+                              (list (block-with blk (list) (branch-with-cond tm sole-val)) rewrites #t)
+                              (list
+                                (block-with blk (list) (term t-return (return-payload sole-val)))
+                                rewrites
+                                #t))))))))))
+
+      (join-many
+       (lambda (blk phi-kept tm pred-ins pred-name keep const-values rewrites)
+         (let ((has-pred (boolean-not (none? pred-ins))))
+           (let ((kept-instrs
+                  (if has-pred
+                      (list phi-kept pred-ins)
+                      (list phi-kept))))
+             (let ((all-const
+                    (all-list?
+                      (lambda (inc)
+                        (match inc
+                          ((: incoming v pred) (dict-has? const-values (val-id v)))))
+                      keep)))
+               (if (and has-pred
+                        (is-branch? tm)
+                        all-const)
+                   (let ((results
+                          (fold-list
+                            (lambda (acc inc)
+                              (match inc
+                                ((: incoming v pred)
+                                 (let ((r (eval-predicate pred-name (dict-get const-values (val-id v)))))
+                                   (if (any-list?
+                                         (lambda (x)
+                                           (boolean=? x r))
+                                         acc)
+                                       acc
+                                       (list-append acc r))))))
+                            (list)
+                            keep)))
+                     (if (integer=? (list-length results) 1)
+                         (list
+                           (block-with
+                             blk
+                             (list phi-kept)
+                             (term
+                               t-jump
+                               (jump-payload
+                                 (if (list-first results)
+                                     (branch-true tm)
+                                     (branch-false tm)))))
+                           rewrites
+                           #t)
+                         (list (block-with blk kept-instrs tm) rewrites #t)))
+                   (list (block-with blk kept-instrs tm) rewrites #t)))))))
+
+      (join-update
+       (lambda (blk phi tm pred-ins pred-name keep const-values phi-used-outside blocks by-id rewrites)
+         (let ((phi-kept (phi-with-incomings phi keep)))
+           (if (list-null? keep)
+               (join-with-nothing blk tm rewrites)
+               (if (integer=? (list-length keep) 1)
+                   (join-single blk
+                                phi-kept
+                                tm
+                                pred-ins
+                                pred-name
+                                keep
+                                const-values
+                                phi-used-outside
+                                blocks
+                                by-id
+                                rewrites)
+                   (join-many blk phi-kept tm pred-ins pred-name keep const-values rewrites))))))
+
+      (partition-arms
+       (lambda (phi const-values tm pred-name true-safe false-safe def-block-map by-id)
+         (fold-list
+           (lambda (pairs inc)
+             (match inc
+               ((: incoming v pred)
+                (let ((vid (val-id v)))
+                  (if (and (dict-has? const-values vid)
+                           (is-rewirable? (dict-get const-values vid) tm pred-name)
+                           (target-is-safe? (dict-get const-values vid) tm pred-name true-safe false-safe))
+                      (let ((def-block (dict-get def-block-map vid (dict-get by-id pred #none))))
+                        (if (and (boolean-not (none? def-block))
+                                 (is-jump? (block-terminator def-block)))
+                            (list (list-append (list-nth pairs 0) v) (list-nth pairs 1))
+                            (list (list-nth pairs 0) (list-append (list-nth pairs 1) inc))))
+                      (list (list-nth pairs 0) (list-append (list-nth pairs 1) inc)))))))
+           (list (list) (list))
+           (phi-incomings phi))))
+
+      (rewire-arms
+       (lambda (const-arms tm const-values pred-name rewrites def-block-map)
+         (fold-list
+           (lambda (acc const-ssa)
+             (let ((defining (dict-get def-block-map (val-id const-ssa) #none)))
+               (if (none? defining)
+                   acc
+                   (let ((def-block (dict-get (list-nth acc 1) (block-id defining) defining)))
+                     (let ((new-def (rewire-predecessor def-block tm const-ssa const-values pred-name)))
+                       (if (none? new-def)
+                           acc
+                           (list (list-nth acc 0) (dict-with (list-nth acc 1) (block-id new-def) new-def))))))))
+           (list #f rewrites)
+           const-arms)))
+
+      (rewrite-block
+       (lambda (acc blk blocks by-id def-block-map const-values)
+         (let ((current (dict-get (list-nth acc 1) (block-id blk) blk)))
+           (let ((qualifying (qualifying-phi-terminal current)))
+             (if (none? qualifying)
+                 acc
+                 (let ((phi (list-nth qualifying 0))
+                       (tm (list-nth qualifying 1))
+                       (pred-ins (list-nth qualifying 2)))
+                   (let ((pred-name
+                          (if (none? pred-ins)
+                              #none
+                              (builtin-op pred-ins)))
+
+                         (phi-used-outside (value-used-outside? blocks (block-id current) (phi-result-id phi))))
+                     (let ((true-safe
+                            (if (and (is-branch? tm)
+                                     phi-used-outside)
+                                (boolean-not
+                                  (value-used-in-subtree?
+                                    blocks
+                                    by-id
+                                    (branch-true tm)
+                                    (phi-result-id phi)
+                                    (block-id current)))
+                                #t))
+
+                           (false-safe
+                            (if (and (is-branch? tm)
+                                     phi-used-outside)
+                                (boolean-not
+                                  (value-used-in-subtree?
+                                    blocks
+                                    by-id
+                                    (branch-false tm)
+                                    (phi-result-id phi)
+                                    (block-id current)))
+                                #t)))
+                       (let ((partition
+                              (partition-arms phi const-values tm pred-name true-safe false-safe def-block-map by-id)))
+                         (if (list-null? (list-nth partition 0))
+                             acc
+                             (let ((rewired
+                                    (rewire-arms
+                                      (list-nth partition 0)
+                                      tm
+                                      const-values
+                                      pred-name
+                                      (list-nth acc 1)
+                                      def-block-map)))
+                               (let ((update
+                                      (join-update
+                                        current
+                                        phi
+                                        tm
+                                        pred-ins
+                                        pred-name
+                                        (list-nth partition 1)
+                                        const-values
+                                        phi-used-outside
+                                        blocks
+                                        by-id
+                                        (list-nth rewired 1))))
+                                 (list
+                                   #t
+                                   (dict-with (list-nth update 1) (block-id current) (list-nth update 0)))))))))))))))
+
+      (run-one-round
+       (lambda (fn)
+         (let ((blocks (function-blocks fn)))
+           (let ((by-id (blocks-by-id blocks))
+                 (def-block-map (build-def-block-map blocks))
+                 (const-values (collect-const-values blocks)))
+             (let ((walked
+                    (fold-list
+                      (lambda (acc blk)
+                        (rewrite-block acc blk blocks by-id def-block-map const-values))
+                      (list #f (dict))
+                      blocks)))
+               (if (boolean-not (list-nth walked 0))
+                   (list #f fn)
+                   (list
+                     #t
+                     (function-with-blocks
+                       fn
+                       (map-list
+                         (lambda (blk)
+                           (dict-get (list-nth walked 1) (block-id blk) blk))
+                         blocks)))))))))
+
+      (branch-const-prop
+       (lambda (fn)
+         (let ((loop
+                (lambda (current changed)
+                  (let ((r (run-one-round current)))
+                    (if (list-nth r 0)
+                        (let ((unreached (remove-unreachable (list-nth r 1))))
+                          (let ((pruned (prune-dead (list-nth unreached 1))))
+                            (let ((bypassed (bypass-empty (list-nth pruned 1))))
+                              (loop (list-nth bypassed 1) #t))))
+                        (list changed current))))))
+           (loop fn #f)))))
+
+  (export branch-const-prop))

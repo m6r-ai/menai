@@ -1,0 +1,512 @@
+; cfg-view — the frontage a CFG crosses the Python seam through.
+;
+; TEMPORARY: this is a port instrument, not a design.  While any stage of the
+; compiler is still Python the two sides cannot share a value, so a CFG crosses
+; as a dict view and this module is the decoder and encoder for it.  When the
+; last stage on the far side is Menai too, the view, this module and its probe
+; are deleted and the layers talk in their own nodes.
+;
+; decode-function  : function view -> function (cfg-node)
+; encode-function  : function -> function view
+; round-trip-all   : list of function view -> list of function view
+;
+; A function view is a dict: "entry" (the entry block's id), "blocks", "params",
+; "free_vars", "is_variadic", "binding_name" (#none when unnamed), "source_line",
+; "source_file".
+;
+; A block view is a dict: "id", "label", "instrs", "terminator" (absent when the
+; block has none).
+;
+; An instruction view is a dict: "kind" (an instr-kind value), "result" (a value
+; id, absent for patch-closure) and the fields of its payload — "op", "args",
+; "value", "function" (a nested function view), "struct_type", "enum_type",
+; "captures", "needs_patching", "index", "param_name", "var_name", "func",
+; "arg_list", "entries"/"pairs", "struct", "variant_index", "closure",
+; "capture_index", "incoming".
+;
+; A terminator view is a dict: "kind" (a term-kind value) and "target", "cond",
+; "true", "false", "value", "min", "targets", "default", "func", "args",
+; "arg_list", "param_vals", "rotated", "message".
+;
+; A value is its id; a constant is a tagged list:
+;   ["none"] ["bool" b] ["int" n] ["float" f] ["string" s] ["bytes" b]
+;   ["symbol" name] ["list" [tags]] ["vector" [tags]] ["set" [tags]]
+;   ["dict" [[key val] ...]] ["structtype" name tag [fields]]
+;   ["enumtype" name tag [variants]]
+;   ["enum-instance" name tag [variants] variant-index]
+; An enum instance is a constant a fresh CFG holds (the desugarer makes one per
+; enum literal), so the view carries it.  A struct instance constant has not
+; been seen, so a view carrying one is a named fault here rather than a value
+; the compiler has to carry.
+
+(let ((kind-mod (import "cfg-kind"))
+      (instr-kind (:: kind-mod instr-kind))
+      (term-kind (:: kind-mod term-kind))
+
+      (vk-mod (import "value-kind"))
+      (value-kind (:: vk-mod value-kind))
+
+      (vn (import "value-node"))
+      (v-struct-type (:: vn struct-type))
+      (v-enum-type (:: vn enum-type))
+      (v-enum-instance (:: vn enum-instance))
+      (const-entry (:: vn entry))
+      (symbol-const (:: vn symbol-const))
+      (items-const (:: vn items-const))
+      (dict-const (:: vn dict-const))
+      (const-value (:: vn const-value))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (const-payload (:: cn const-payload))
+      (param-payload (:: cn param-payload))
+      (freevar-payload (:: cn freevar-payload))
+      (builtin-payload (:: cn builtin-payload))
+      (call-payload (:: cn call-payload))
+      (apply-payload (:: cn apply-payload))
+      (closure-payload (:: cn closure-payload))
+      (struct-payload (:: cn struct-payload))
+      (enum-payload (:: cn enum-payload))
+      (args-payload (:: cn args-payload))
+      (dict-payload (:: cn dict-payload))
+      (struct-get-payload (:: cn struct-get-payload))
+      (struct-with-payload (:: cn struct-with-payload))
+      (patch-closure-payload (:: cn patch-closure-payload))
+      (phi-payload (:: cn phi-payload))
+      (jump-payload (:: cn jump-payload))
+      (branch-payload (:: cn branch-payload))
+      (switch-integer-payload (:: cn switch-integer-payload))
+      (switch-enum-payload (:: cn switch-enum-payload))
+      (return-payload (:: cn return-payload))
+      (tail-call-payload (:: cn tail-call-payload))
+      (tail-apply-payload (:: cn tail-apply-payload))
+      (self-loop-payload (:: cn self-loop-payload))
+      (raise-payload (:: cn raise-payload))
+      (incoming (:: cn incoming))
+      (cfg-entry (:: cn entry))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (fault
+       (lambda (message)
+         (error (string-concat "cfg-view: " message))))
+
+      (decode-id
+       (lambda (id)
+         (cfg-value id "")))
+
+      (decode-ids
+       (lambda (ids)
+         (map-list decode-id ids)))
+
+      (decode-struct-type
+       (lambda (v)
+         (if (string=? (list-first v) "structtype")
+             (v-struct-type (list-nth v 1) (list-nth v 2) (list-nth v 3))
+             (fault "make-struct payload is not a structtype"))))
+
+      (decode-enum-type
+       (lambda (v)
+         (if (string=? (list-first v) "enumtype")
+             (v-enum-type (list-nth v 1) (list-nth v 2) (list-nth v 3))
+             (fault "make-enum payload is not an enumtype"))))
+
+      (decode-const
+       (lambda (v)
+         (let ((tag (list-first v)))
+           (match tag
+             ("none" (const-value (value-kind 'none) #none))
+             ("bool" (const-value (value-kind 'boolean) (list-nth v 1)))
+             ("int" (const-value (value-kind 'integer) (list-nth v 1)))
+             ("float" (const-value (value-kind 'float) (list-nth v 1)))
+             ("string" (const-value (value-kind 'string) (list-nth v 1)))
+             ("bytes" (const-value (value-kind 'bytes) (list-nth v 1)))
+             ("symbol" (const-value (value-kind 'symbol) (symbol-const (list-nth v 1))))
+             ("list" (const-value (value-kind 'list) (items-const (map-list decode-const (list-nth v 1)))))
+             ("vector" (const-value (value-kind 'vector) (items-const (map-list decode-const (list-nth v 1)))))
+             ("set" (const-value (value-kind 'set) (items-const (map-list decode-const (list-nth v 1)))))
+             ("dict"
+              (const-value
+                (value-kind 'dict)
+                (dict-const
+                  (map-list
+                    (lambda (p)
+                      (const-entry (decode-const (list-nth p 0)) (decode-const (list-nth p 1))))
+                    (list-nth v 1)))))
+             ("structtype" (const-value (value-kind 'struct-type) (decode-struct-type v)))
+             ("enumtype" (const-value (value-kind 'enum-type) (decode-enum-type v)))
+             ("enum-instance"
+              (const-value
+                (value-kind 'enum-instance)
+                (v-enum-instance (v-enum-type (list-nth v 1) (list-nth v 2) (list-nth v 3)) (list-nth v 4))))
+             (_ (fault (string-concat "a constant cannot have the tag " tag)))))))
+
+      (decode-instr
+       (lambda (d)
+         (let ((kind (dict-get d "kind" #none))
+               (rid (dict-get d "result" #none)))
+           (let ((result
+                  (if (none? rid)
+                      #none
+                      (decode-id rid))))
+             (match kind
+               (#none (fault "an instruction view has no kind"))
+               ((: instr-kind 'const) (instr kind result (const-payload (decode-const (dict-get d "value")))))
+               ((: instr-kind 'param)
+                (instr kind result (param-payload (dict-get d "index") (dict-get d "param_name" ""))))
+               ((: instr-kind 'freevar)
+                (instr kind result (freevar-payload (dict-get d "index") (dict-get d "var_name" ""))))
+               ((: instr-kind 'builtin)
+                (instr kind result (builtin-payload (dict-get d "op" "") (decode-ids (dict-get d "args" (list))))))
+               ((: instr-kind 'call)
+                (instr
+                  kind
+                  result
+                  (call-payload (decode-id (dict-get d "func")) (decode-ids (dict-get d "args" (list))))))
+               ((: instr-kind 'apply)
+                (instr kind result (apply-payload (decode-id (dict-get d "func")) (decode-id (dict-get d "arg_list")))))
+               ((: instr-kind 'make-closure)
+                (instr
+                  kind
+                  result
+                  (closure-payload
+                    (decode-function (dict-get d "function"))
+                    (decode-ids (dict-get d "captures" (list)))
+                    (dict-get d "needs_patching" #f))))
+               ((: instr-kind 'make-struct)
+                (instr
+                  kind
+                  result
+                  (struct-payload
+                    (decode-struct-type (dict-get d "struct_type"))
+                    (decode-ids (dict-get d "args" (list))))))
+               ((: instr-kind 'make-enum)
+                (instr
+                  kind
+                  result
+                  (enum-payload (decode-enum-type (dict-get d "enum_type")) (dict-get d "variant_index"))))
+               ((: instr-kind 'make-list) (instr kind result (args-payload (decode-ids (dict-get d "args" (list))))))
+               ((: instr-kind 'make-vector) (instr kind result (args-payload (decode-ids (dict-get d "args" (list))))))
+               ((: instr-kind 'make-set) (instr kind result (args-payload (decode-ids (dict-get d "args" (list))))))
+               ((: instr-kind 'make-dict)
+                (instr
+                  kind
+                  result
+                  (dict-payload
+                    (map-list
+                      (lambda (p)
+                        (cfg-entry (decode-id (list-nth p 0)) (decode-id (list-nth p 1))))
+                      (dict-get d "pairs" (list))))))
+               ((: instr-kind 'struct-get-indexed)
+                (instr kind result (struct-get-payload (decode-id (dict-get d "struct")) (dict-get d "index"))))
+               ((: instr-kind 'struct-with-indexed)
+                (instr
+                  kind
+                  result
+                  (struct-with-payload
+                    (decode-id (dict-get d "struct"))
+                    (dict-get d "index")
+                    (decode-id (dict-get d "value")))))
+               ((: instr-kind 'patch-closure)
+                (instr
+                  kind
+                  result
+                  (patch-closure-payload
+                    (decode-id (dict-get d "closure"))
+                    (dict-get d "capture_index")
+                    (decode-id (dict-get d "value")))))
+               ((: instr-kind 'phi)
+                (instr
+                  kind
+                  result
+                  (phi-payload
+                    (map-list
+                      (lambda (p)
+                        (incoming (decode-id (list-nth p 0)) (list-nth p 1)))
+                      (dict-get d "incoming" (list)))))))))))
+
+      (decode-term
+       (lambda (t)
+         (let ((kind (dict-get t "kind" #none)))
+           (match kind
+             (#none (fault "a terminator view has no kind"))
+             ((: term-kind 'jump) (term kind (jump-payload (dict-get t "target"))))
+             ((: term-kind 'branch)
+              (term kind (branch-payload (decode-id (dict-get t "cond")) (dict-get t "true") (dict-get t "false"))))
+             ((: term-kind 'switch-integer)
+              (term
+                kind
+                (switch-integer-payload
+                  (decode-id (dict-get t "value"))
+                  (dict-get t "min")
+                  (dict-get t "targets" (list))
+                  (dict-get t "default"))))
+             ((: term-kind 'switch-enum)
+              (term
+                kind
+                (switch-enum-payload
+                  (decode-id (dict-get t "value"))
+                  (dict-get t "targets" (list))
+                  (dict-get t "default" #none))))
+             ((: term-kind 'return) (term kind (return-payload (decode-id (dict-get t "value")))))
+             ((: term-kind 'tail-call)
+              (term kind (tail-call-payload (decode-id (dict-get t "func")) (decode-ids (dict-get t "args" (list))))))
+             ((: term-kind 'tail-apply)
+              (term kind (tail-apply-payload (decode-id (dict-get t "func")) (decode-id (dict-get t "arg_list")))))
+             ((: term-kind 'self-loop)
+              (let ((param-vals (dict-get t "param_vals" #none)))
+                (term
+                  kind
+                  (self-loop-payload
+                    (decode-ids (dict-get t "args" (list)))
+                    (if (none? param-vals)
+                        #none
+                        (decode-ids param-vals))
+                    (dict-get t "target" #none)
+                    (dict-get t "rotated" #f)))))
+             ((: term-kind 'raise) (term kind (raise-payload (decode-id (dict-get t "message")))))))))
+
+      (decode-block
+       (lambda (d)
+         (let ((t (dict-get d "terminator" #none)))
+           (block
+             (dict-get d "id")
+             (dict-get d "label" "")
+             (map-list decode-instr (dict-get d "instrs" (list)))
+             (if (none? t)
+                 #none
+                 (decode-term t))))))
+
+      (decode-function
+       (lambda (d)
+         (function
+           (map-list decode-block (dict-get d "blocks" (list)))
+           (dict-get d "params" (list))
+           (dict-get d "free_vars" (list))
+           (dict-get d "is_variadic" #f)
+           (dict-get d "binding_name" #none)
+           (dict-get d "source_line" 0)
+           (dict-get d "source_file" ""))))
+
+      (encode-value-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (encode-ids
+       (lambda (vs)
+         (map-list encode-value-id vs)))
+
+      (encode-struct-type
+       (lambda (st)
+         (match st
+           ((: v-struct-type name tag fields) (list "structtype" name tag fields)))))
+
+      (encode-enum-type
+       (lambda (et)
+         (match et
+           ((: v-enum-type name tag variants) (list "enumtype" name tag variants)))))
+
+      (encode-const
+       (lambda (c)
+         (match c
+           ((: const-value kind payload)
+            (match kind
+              ((: value-kind 'none) (list "none"))
+              ((: value-kind 'boolean) (list "bool" payload))
+              ((: value-kind 'integer) (list "int" payload))
+              ((: value-kind 'float) (list "float" payload))
+              ((: value-kind 'string) (list "string" payload))
+              ((: value-kind 'bytes) (list "bytes" payload))
+              ((: value-kind 'symbol)
+               (match payload
+                 ((: symbol-const name) (list "symbol" name))))
+              ((: value-kind 'list)
+               (match payload
+                 ((: items-const items) (list "list" (map-list encode-const items)))))
+              ((: value-kind 'vector)
+               (match payload
+                 ((: items-const items) (list "vector" (map-list encode-const items)))))
+              ((: value-kind 'set)
+               (match payload
+                 ((: items-const items) (list "set" (map-list encode-const items)))))
+              ((: value-kind 'dict)
+               (match payload
+                 ((: dict-const entries)
+                  (list
+                    "dict"
+                    (map-list
+                      (lambda (e)
+                        (match e
+                          ((: const-entry key value) (list (encode-const key) (encode-const value)))))
+                      entries)))))
+              ((: value-kind 'struct-type) (encode-struct-type payload))
+              ((: value-kind 'enum-type) (encode-enum-type payload))
+              ((: value-kind 'enum-instance)
+               (match payload
+                 ((: v-enum-instance et index)
+                  (let ((parts (encode-enum-type et)))
+                    (list "enum-instance" (list-nth parts 1) (list-nth parts 2) (list-nth parts 3) index))))))))))
+
+      (encode-instr-fields
+       (lambda (kind payload)
+         (match kind
+           ((: instr-kind 'const)
+            (match payload
+              ((: const-payload value) (dict "value" (encode-const value)))))
+           ((: instr-kind 'param)
+            (match payload
+              ((: param-payload index name) (dict "index" index "param_name" name))))
+           ((: instr-kind 'freevar)
+            (match payload
+              ((: freevar-payload index name) (dict "index" index "var_name" name))))
+           ((: instr-kind 'builtin)
+            (match payload
+              ((: builtin-payload op args) (dict "op" op "args" (encode-ids args)))))
+           ((: instr-kind 'call)
+            (match payload
+              ((: call-payload func args) (dict "func" (encode-value-id func) "args" (encode-ids args)))))
+           ((: instr-kind 'apply)
+            (match payload
+              ((: apply-payload func arg-list)
+               (dict "func" (encode-value-id func) "arg_list" (encode-value-id arg-list)))))
+           ((: instr-kind 'make-closure)
+            (match payload
+              ((: closure-payload fn captures needs-patching)
+               (dict "function" (encode-function fn)
+                     "captures" (encode-ids captures)
+                     "needs_patching" needs-patching))))
+           ((: instr-kind 'make-struct)
+            (match payload
+              ((: struct-payload struct-type args)
+               (dict "struct_type" (encode-struct-type struct-type) "args" (encode-ids args)))))
+           ((: instr-kind 'make-enum)
+            (match payload
+              ((: enum-payload enum-type variant)
+               (dict "enum_type" (encode-enum-type enum-type) "variant_index" variant))))
+           ((: instr-kind 'make-list)
+            (match payload
+              ((: args-payload args) (dict "args" (encode-ids args)))))
+           ((: instr-kind 'make-vector)
+            (match payload
+              ((: args-payload args) (dict "args" (encode-ids args)))))
+           ((: instr-kind 'make-set)
+            (match payload
+              ((: args-payload args) (dict "args" (encode-ids args)))))
+           ((: instr-kind 'make-dict)
+            (match payload
+              ((: dict-payload entries)
+               (dict "pairs" (map-list
+                               (lambda (e)
+                                 (match e
+                                   ((: cfg-entry key value) (list (encode-value-id key) (encode-value-id value)))))
+                               entries)))))
+           ((: instr-kind 'struct-get-indexed)
+            (match payload
+              ((: struct-get-payload struct-value index) (dict "struct" (encode-value-id struct-value) "index" index))))
+           ((: instr-kind 'struct-with-indexed)
+            (match payload
+              ((: struct-with-payload struct-value index value)
+               (dict "struct" (encode-value-id struct-value) "index" index "value" (encode-value-id value)))))
+           ((: instr-kind 'patch-closure)
+            (match payload
+              ((: patch-closure-payload closure capture-index value)
+               (dict "closure" (encode-value-id closure)
+                     "capture_index" capture-index
+                     "value" (encode-value-id value)))))
+           ((: instr-kind 'phi)
+            (match payload
+              ((: phi-payload incomings)
+               (dict "incoming" (map-list
+                                  (lambda (inc)
+                                    (match inc
+                                      ((: incoming value blk) (list (encode-value-id value) blk))))
+                                  incomings))))))))
+
+      (encode-instr
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (let ((d (dict-with (encode-instr-fields kind payload) "kind" kind)))
+              (if (none? result)
+                  d
+                  (dict-with d "result" (encode-value-id result))))))))
+
+      (encode-term-fields
+       (lambda (kind payload)
+         (match kind
+           ((: term-kind 'jump)
+            (match payload
+              ((: jump-payload target) (dict "target" target))))
+           ((: term-kind 'branch)
+            (match payload
+              ((: branch-payload cond true false) (dict "cond" (encode-value-id cond) "true" true "false" false))))
+           ((: term-kind 'switch-integer)
+            (match payload
+              ((: switch-integer-payload value min targets default)
+               (dict "value" (encode-value-id value) "min" min "targets" targets "default" default))))
+           ((: term-kind 'switch-enum)
+            (match payload
+              ((: switch-enum-payload value targets default)
+               (dict "value" (encode-value-id value) "targets" targets "default" default))))
+           ((: term-kind 'return)
+            (match payload
+              ((: return-payload value) (dict "value" (encode-value-id value)))))
+           ((: term-kind 'tail-call)
+            (match payload
+              ((: tail-call-payload func args) (dict "func" (encode-value-id func) "args" (encode-ids args)))))
+           ((: term-kind 'tail-apply)
+            (match payload
+              ((: tail-apply-payload func arg-list)
+               (dict "func" (encode-value-id func) "arg_list" (encode-value-id arg-list)))))
+           ((: term-kind 'self-loop)
+            (match payload
+              ((: self-loop-payload args param-vals target rotated)
+               (dict "args" (encode-ids args)
+                     "param_vals" (if (none? param-vals)
+                                      #none
+                                      (encode-ids param-vals))
+                     "target" target
+                     "rotated" rotated))))
+           ((: term-kind 'raise)
+            (match payload
+              ((: raise-payload message) (dict "message" (encode-value-id message))))))))
+
+      (encode-term
+       (lambda (t)
+         (match t
+           ((: term kind payload) (dict-with (encode-term-fields kind payload) "kind" kind)))))
+
+      (encode-block
+       (lambda (b)
+         (match b
+           ((: block id label instrs terminator)
+            (let ((d (dict "id" id "label" label "instrs" (map-list encode-instr instrs))))
+              (if (none? terminator)
+                  d
+                  (dict-with d "terminator" (encode-term terminator))))))))
+
+      (encode-function
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file)
+            (dict "entry" (match (list-first blocks)
+                            ((: block id label instrs terminator) id))
+                  "blocks" (map-list encode-block blocks)
+                  "params" params
+                  "free_vars" free-vars
+                  "is_variadic" is-variadic
+                  "binding_name" binding-name
+                  "source_line" source-line
+                  "source_file" source-file)))))
+
+      (round-trip-all
+       (lambda (funcs)
+         (map-list
+           (lambda (v)
+             (encode-function (decode-function v)))
+           funcs))))
+
+  (export decode-function encode-function round-trip-all))
