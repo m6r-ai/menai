@@ -1,0 +1,3586 @@
+; cfg-interproc-type-analysis — whole-program flow-based type analysis and struct
+; field-access resolution.
+;
+; interproc-type-analysis : function -> (list changed function)
+;
+; A whole-program pass over a function tree (the root and every nested function
+; reached through make-closure).  It computes a TypeFact for every SSA value in
+; every function, resolves each call's callee, propagates facts across call
+; boundaries to a fixed point, and rewrites struct-get / struct-with calls whose
+; receiver's struct type and field name are both proven into their indexed
+; forms (struct-get-indexed / struct-with-indexed), folding a field proven to
+; hold a constant that arrived across a function boundary to that constant.
+;
+; This is the production port of menai/cfg/menai_cfg_interproc_type_analysis.py
+; over cfg-node's structs.  Functions have no pointer identity here, so each is
+; identified by its position in the pre-order walk of the function tree (the
+; Python pass's `collect_functions` order); a callee set is a dict of those
+; indices, a value's callee set a dict of value id -> such a set.  The analysis
+; state is a dict of function index -> a per-function dict (the Python pass's
+; mutable _FunctionInfo): the fields are keyed by string because the state is
+; bookkeeping, not a CFG node, and threading immutable updates through it is
+; clearer as a dict than as a struct rebuilt on every write.
+;
+; The cross-pass context side effects of the Python pass (set_facts,
+; record_struct_type_of_test, record_enum_type_of_test) are not produced here:
+; the pass manager and the CFG context are not ported yet, so this module
+; returns only the rewritten tree and its changed flag.  That choice is
+; recorded in the port handoff.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (const-payload (:: cn const-payload))
+      (param-payload (:: cn param-payload))
+      (freevar-payload (:: cn freevar-payload))
+      (builtin-payload (:: cn builtin-payload))
+      (call-payload (:: cn call-payload))
+      (apply-payload (:: cn apply-payload))
+      (closure-payload (:: cn closure-payload))
+      (struct-payload (:: cn struct-payload))
+      (enum-payload (:: cn enum-payload))
+      (args-payload (:: cn args-payload))
+      (dict-payload (:: cn dict-payload))
+      (struct-get-payload (:: cn struct-get-payload))
+      (struct-with-payload (:: cn struct-with-payload))
+      (patch-closure-payload (:: cn patch-closure-payload))
+      (phi-payload (:: cn phi-payload))
+      (jump-payload (:: cn jump-payload))
+      (branch-payload (:: cn branch-payload))
+      (switch-integer-payload (:: cn switch-integer-payload))
+      (switch-enum-payload (:: cn switch-enum-payload))
+      (return-payload (:: cn return-payload))
+      (tail-call-payload (:: cn tail-call-payload))
+      (tail-apply-payload (:: cn tail-apply-payload))
+      (self-loop-payload (:: cn self-loop-payload))
+      (raise-payload (:: cn raise-payload))
+      (incoming (:: cn incoming))
+      (cfg-entry (:: cn entry))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (vk (import "value-kind"))
+      (value-kind (:: vk value-kind))
+
+      (vn (import "value-node"))
+      (const-value (:: vn const-value))
+      (struct-type (:: vn struct-type))
+      (enum-type (:: vn enum-type))
+      (symbol-const (:: vn symbol-const))
+      (enum-instance (:: vn enum-instance))
+
+      (tf (import "cfg-type-fact"))
+      (type-fact (:: tf type-fact))
+      (container-fact (:: tf container-fact))
+      (fact-entry (:: tf fact-entry))
+      (bottom (:: tf bottom-fact))
+      (any (:: tf any-fact))
+      (fact-kind (:: tf fact-kind))
+      (fact-struct-type (:: tf fact-struct-type))
+      (fact-enum-type (:: tf fact-enum-type))
+      (fact-members (:: tf fact-members))
+      (fact-container (:: tf fact-container))
+      (container-element (:: tf container-element))
+      (container-entries (:: tf container-entries))
+      (container-complete? (:: tf container-complete?))
+      (entry-key (:: tf entry-key))
+      (entry-value (:: tf entry-value))
+      (fact-bottom? (:: tf fact-bottom?))
+      (fact-any? (:: tf fact-any?))
+      (fact-union? (:: tf fact-union?))
+      (fact-equal? (:: tf fact-equal?))
+      (element-fact (:: tf element-fact))
+      (entry-fact (:: tf entry-fact))
+      (exact-entry-fact (:: tf exact-entry-fact))
+      (join (:: tf join))
+      (join-container (:: tf join-container))
+      (fact-for-const (:: tf fact-for-const))
+      (limit-fact-depth (:: tf limit-fact-depth))
+      (fact-key (:: tf fact-key))
+      (const-value-key (:: tf const-value-key))
+
+      (sff (import "cfg-struct-field-fact"))
+      (any-fields (:: sff any-fields))
+      (join-fields (:: sff join-fields))
+
+      (sig (import "cfg-type-signatures"))
+      (builtin-type-signatures (:: sig builtin-type-signatures))
+
+      (cl (import "cfg-cleanup"))
+      (blocks-by-id (:: cl blocks-by-id))
+      (predecessors-by-block (:: cl predecessors-by-block))
+      (value-ids-in-instr (:: cl value-ids-in-instr))
+      (value-ids-in-term (:: cl value-ids-in-term))
+
+      ;; Instruction and terminator kinds, for the tests that are not a full
+      ;; dispatch (is this instruction a phi? a closure? this terminator a call?).
+      (k-const (instr-kind 'const))
+      (k-param (instr-kind 'param))
+      (k-freevar (instr-kind 'freevar))
+      (k-builtin (instr-kind 'builtin))
+      (k-call (instr-kind 'call))
+      (k-apply (instr-kind 'apply))
+      (k-closure (instr-kind 'make-closure))
+      (k-struct (instr-kind 'make-struct))
+      (k-enum (instr-kind 'make-enum))
+      (k-list (instr-kind 'make-list))
+      (k-vector (instr-kind 'make-vector))
+      (k-set (instr-kind 'make-set))
+      (k-dict (instr-kind 'make-dict))
+      (k-struct-get-i (instr-kind 'struct-get-indexed))
+      (k-struct-with-i (instr-kind 'struct-with-indexed))
+      (k-patch (instr-kind 'patch-closure))
+      (k-phi (instr-kind 'phi))
+
+      (t-jump (term-kind 'jump))
+      (t-branch (term-kind 'branch))
+      (t-switch-i (term-kind 'switch-integer))
+      (t-switch-e (term-kind 'switch-enum))
+      (t-return (term-kind 'return))
+      (t-tail-call (term-kind 'tail-call))
+      (t-tail-apply (term-kind 'tail-apply))
+      (t-self-loop (term-kind 'self-loop))
+      (t-raise (term-kind 'raise))
+
+      ;; Builtins whose result is a struct of the same type as their first argument.
+      (struct-preserving-ops (dict "struct-with" #t))
+
+      ;; Builtins that read or write a struct field by symbol name.
+      (field-by-symbol-ops (dict "struct-get" #t "struct-with" #t))
+
+      ;; Builtins whose result is an element of their first argument.
+      (element-read-ops (dict "list-first" #t "list-last" #t "list-nth" #t "vector-nth" #t))
+
+      ;; Builtins that preserve their first argument's element fact.
+      (element-preserving-ops
+       (dict "list-rest" #t
+             "list-slice" #t
+             "list-without" #t
+             "list-reverse" #t
+             "list->vector" #t
+             "list->set" #t
+             "vector->list" #t
+             "vector-slice" #t
+             "set->list" #t
+             "sort-list" #t
+             "sort-vector" #t
+             "dict-values" #t))
+
+      ;; Builtins whose result is a container with a known element kind.
+      (element-kind-ops (dict "range" "integer" "string->list" "string" "bytes->list" "integer"))
+
+      ;; Builtins that join one value into a container's element fact.
+      (element-add-ops (dict "list-prepend" #t "list-append" #t "vector-with" #t "set-with" #t))
+
+      ;; Builtins whose result is a container, and the kind of container it is.
+      (container-result-kind
+       (dict "list" "list"
+             "vector" "vector"
+             "set" "set"
+             "dict" "dict"
+             "list-prepend" "list"
+             "list-append" "list"
+             "list-rest" "list"
+             "list-slice" "list"
+             "list-without" "list"
+             "list-reverse" "list"
+             "list-concat" "list"
+             "sort-list" "list"
+             "list->vector" "vector"
+             "vector->list" "list"
+             "vector-slice" "vector"
+             "vector-with" "vector"
+             "vector-concat" "vector"
+             "vector-fill" "vector"
+             "sort-vector" "vector"
+             "set-with" "set"
+             "set->list" "list"
+             "list->set" "set"
+             "set-union" "set"
+             "set-intersection" "set"
+             "set-difference" "set"
+             "dict-with" "dict"
+             "dict-without" "dict"
+             "dict-merge" "dict"
+             "dict-values" "list"
+             "range" "list"
+             "string->list" "list"
+             "bytes->list" "list"))
+
+      ;; Builtins through which a function can enter or leave a container: the
+      ;; argument positions whose contents may reach the result.
+      (container-flow-ops
+       (dict "list-prepend" (list 1)
+             "list-append" (list 1)
+             "list-first" (list 0)
+             "list-last" (list 0)
+             "list-rest" (list 0)
+             "list-nth" (list 0)
+             "list-index" (list 0)
+             "list-slice" (list 0)
+             "list-without" (list 0)
+             "list-concat" (list 0 1)
+             "list->set" (list 0)
+             "list->vector" (list 0)
+             "dict-with" (list 1 2)
+             "dict-get" (list 0)
+             "dict-keys" (list 0)
+             "dict-values" (list 0)
+             "dict-without" (list 0)
+             "dict-merge" (list 0 1)
+             "set-with" (list 1)
+             "set-without" (list 0)
+             "set-union" (list 0 1)
+             "set-intersection" (list 0 1)
+             "set-difference" (list 0 1)
+             "set->list" (list 0)
+             "vector-with" (list 2)
+             "vector-nth" (list 0)
+             "vector-slice" (list 0)
+             "vector-concat" (list 0 1)
+             "vector->list" (list 0)
+             "struct-with" (list 1 2)))
+
+      (max-analysis-steps-per-function 16)
+
+      ;; cfg-value / block / function accessors.
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (func-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (func-params
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) params))))
+
+      (func-free-vars
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) free-vars))))
+
+      (func-is-variadic
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) is-variadic))))
+
+      (func-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old-blocks params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (func-param-count
+       (lambda (fn)
+         (list-length (func-params fn))))
+
+      (block-with-instrs
+       (lambda (blk instrs)
+         (match blk
+           ((: block id label old-instrs terminator) (block id label instrs terminator)))))
+
+      ;; A list of n copies of x, for initialising per-parameter lists.
+      (repeat
+       (lambda (n x)
+         (map-list (lambda (i) x) (range 0 n))))
+
+      ;; Set helpers: a "set" of integers is a dict integer -> #t.
+      (set-add
+       (lambda (s x)
+         (dict-with s x #t)))
+
+      (set-has?
+       (lambda (s x)
+         (dict-has? s x)))
+
+      (set-union
+       (lambda (a b)
+         (fold-list
+           (lambda (acc k)
+             (dict-with acc k #t))
+           a
+           (dict-keys b))))
+
+      (set-diff?
+       (lambda (a b)
+         ;; True if a has an element not in b.
+         (any-list?
+           (lambda (k)
+             (boolean-not (dict-has? b k)))
+           (dict-keys a))))
+
+      (set-to-list
+       (lambda (s)
+         (dict-keys s)))
+
+      ;; The empty per-parameter set list.
+      (empty-set (dict))
+
+      ;; ------------------------------------------------------------------
+      ;; CFG helpers over the structs.
+      ;; ------------------------------------------------------------------
+      ;; Map every value-defining instruction's result id to the instruction.
+      ;; patch-closure defines no value, so its result is #none.
+      (value-defs-of
+       (lambda (fn)
+         (fold-list
+           (lambda (acc blk)
+             (fold-list
+               (lambda (inner ins)
+                 (match ins
+                   ((: instr kind result payload)
+                    (if (none? result)
+                        inner
+                        (dict-with inner (val-id result) ins)))))
+               acc
+               (block-instrs blk)))
+           (dict)
+           (func-blocks fn))))
+
+      (add-ids
+       (lambda (s ids)
+         (fold-list
+           (lambda (acc id)
+             (dict-with acc id #t))
+           s
+           ids)))
+
+      (referenced-value-ids
+       (lambda (fn)
+         (fold-list
+           (lambda (acc blk)
+             (let ((after-instrs
+                    (fold-list
+                      (lambda (inner ins)
+                        (add-ids inner (value-ids-in-instr ins)))
+                      acc
+                      (block-instrs blk))))
+               (add-ids after-instrs (value-ids-in-term (block-terminator blk)))))
+           (dict)
+           (func-blocks fn))))
+
+      ;; A make-closure instruction's nested function, captures and result id.
+      (is-closure-instr?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (enum=? kind k-closure)))))
+
+      (closure-instrs-of
+       (lambda (fn)
+         (fold-list
+           (lambda (acc blk)
+             (fold-list
+               (lambda (inner ins)
+                 (if (is-closure-instr? ins)
+                     (list-append inner ins)
+                     inner))
+               acc
+               (block-instrs blk)))
+           (list)
+           (func-blocks fn))))
+
+      ;; ------------------------------------------------------------------
+      ;; Constant-value accessors (a const-value) and defining-instruction
+      ;; tests (an instr).
+      ;; ------------------------------------------------------------------
+      (const-instr-value
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-const)
+                (match payload
+                  ((: const-payload cv) cv))
+                #none)))))
+
+      (cv-boolean?
+       (lambda (cv)
+         (match cv
+           ((: const-value ck payload)
+            (if (enum=? ck (value-kind 'boolean))
+                payload
+                #none)))))
+
+      (cv-symbol-name
+       (lambda (cv)
+         (match cv
+           ((: const-value ck payload)
+            (if (enum=? ck (value-kind 'symbol))
+                (match payload
+                  ((: symbol-const name) name))
+                #none)))))
+
+      (cv-struct-type
+       (lambda (cv)
+         (match cv
+           ((: const-value ck payload)
+            (if (enum=? ck (value-kind 'struct-type))
+                payload
+                #none)))))
+
+      (cv-enum-type
+       (lambda (cv)
+         (match cv
+           ((: const-value ck payload)
+            (if (enum=? ck (value-kind 'enum-type))
+                payload
+                #none)))))
+
+      (cv-int-zero?
+       (lambda (cv)
+         (match cv
+           ((: const-value ck payload)
+            (if (enum=? ck (value-kind 'integer))
+                (integer=? payload 0)
+                #f)))))
+
+      ;; The constant a value is defined by, or #none when it is not a constant.
+      (constant-value-of
+       (lambda (v value-defs)
+         (let ((definition (dict-get value-defs (val-id v) #none)))
+           (if (none? definition)
+               #none
+               (const-instr-value definition)))))
+
+      (is-constant-false
+       (lambda (ins)
+         (if (none? ins)
+             #f
+             (let ((cv (const-instr-value ins)))
+               (if (none? cv)
+                   #f
+                   (let ((b (cv-boolean? cv)))
+                     (if (none? b)
+                         #f
+                         (boolean-not b))))))))
+
+      ;; ------------------------------------------------------------------
+      ;; Fact constructors and tests.
+      ;; ------------------------------------------------------------------
+      (known
+       (lambda (kind)
+         (type-fact kind #none #none (list) #none)))
+
+      (known-struct
+       (lambda (st)
+         (type-fact "struct" st #none (list) #none)))
+
+      (known-enum
+       (lambda (et)
+         (type-fact "enum" #none et (list) #none)))
+
+      (container-elem-only
+       (lambda (element)
+         (container-fact element (list) #f)))
+
+      (fact-struct?
+       (lambda (f)
+         (string=? (fact-kind f) "struct")))
+
+      (fact-struct-type-of
+       (lambda (f)
+         (fact-struct-type f)))
+
+      (struct-type-same?
+       (lambda (a b)
+         (if (or (none? a)
+                 (none? b))
+             #f
+             (match a
+               ((: struct-type aname atag afields)
+                (match b
+                  ((: struct-type bname btag bfields) (integer=? atag btag))))))))
+
+      (enum-type-same?
+       (lambda (a b)
+         (if (or (none? a)
+                 (none? b))
+             #f
+             (match a
+               ((: enum-type aname atag avariants)
+                (match b
+                  ((: enum-type bname btag bvariants) (integer=? atag btag))))))))
+
+      ;; Resolve the index of a field name in a struct type, or #none.
+      (struct-field-index
+       (lambda (st name)
+         (match st
+           ((: struct-type sname tag fields) (list-index fields name)))))
+
+      ;; ------------------------------------------------------------------
+      ;; The module graph: the function tree in pre-order (collect_functions
+      ;; order), with each child's parent, the captures of the make_closure
+      ;; that creates it, that closure's result id, and its direct children in
+      ;; make_closure order.
+      ;; ------------------------------------------------------------------
+      (graph-init
+       (dict "functions" (list)
+             "parent-of" (dict)
+             "captures-of" (dict)
+             "closure-result-of" (dict)
+             "children-of" (dict)))
+
+      (graph-walk
+       (lambda (fn parent-idx captures closure-result acc)
+         (let ((my-idx (list-length (dict-get acc "functions"))))
+           (let ((acc1 (dict-with acc "functions" (list-append (dict-get acc "functions") fn))))
+             (let ((acc2
+                    (if (none? parent-idx)
+                        acc1
+                        (dict-with
+                          (dict-with
+                            (dict-with acc1 "parent-of" (dict-with (dict-get acc1 "parent-of") my-idx parent-idx))
+                            "captures-of"
+                            (dict-with (dict-get acc1 "captures-of") my-idx captures))
+                          "closure-result-of"
+                          (dict-with (dict-get acc1 "closure-result-of") my-idx closure-result)))))
+               (let ((walked
+                      (fold-list
+                        (lambda (st cinstr)
+                          (match cinstr
+                            ((: instr kind result payload)
+                             (match payload
+                               ((: closure-payload child-fn cap2 needs-patching)
+                                (let ((r (graph-walk child-fn my-idx cap2 (val-id result) (list-nth st 0))))
+                                  (list (list-nth r 0) (list-append (list-nth st 1) (list-nth r 1)))))))))
+                        (list acc2 (list))
+                        (closure-instrs-of fn))))
+                 (let ((acc3
+                        (dict-with
+                          (list-nth walked 0)
+                          "children-of"
+                          (dict-with (dict-get (list-nth walked 0) "children-of") my-idx (list-nth walked 1)))))
+                   (list acc3 my-idx))))))))
+
+      (build-graph
+       (lambda (root)
+         (let ((r (graph-walk root #none (list) #none graph-init)))
+           (list-nth r 0))))
+
+      (g-functions
+       (lambda (g)
+         (dict-get g "functions")))
+
+      (g-function
+       (lambda (g idx)
+         (list-nth (g-functions g) idx)))
+
+      (g-parent
+       (lambda (g idx)
+         (dict-get (dict-get g "parent-of") idx #none)))
+
+      (g-captures
+       (lambda (g idx)
+         (dict-get (dict-get g "captures-of") idx (list))))
+
+      (g-closure-result
+       (lambda (g idx)
+         (dict-get (dict-get g "closure-result-of") idx #none)))
+
+      (g-children
+       (lambda (g idx)
+         (dict-get (dict-get g "children-of") idx (list))))
+
+      (g-count
+       (lambda (g)
+         (list-length (g-functions g))))
+
+      (func-binding-name
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) binding-name))))
+
+      (name-of
+       (lambda (g)
+         (map-list func-binding-name (g-functions g))))
+
+      (union-of-args
+       (lambda (args cov)
+         (fold-list
+           (lambda (acc a)
+             (set-union acc (dict-get cov (val-id a) (dict))))
+           (dict)
+           args)))
+
+      ;; Resolve a free variable to the functions its capture may denote.
+      (free-var-callee
+       (lambda (ins g fidx parent-callees name-of-list)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: freevar-payload index var-name)
+               (let ((free-vars (func-free-vars (g-function g fidx)))
+                     (captures (g-captures g fidx)))
+                 (let ((outer-start (integer- (list-length free-vars) (list-length captures))))
+                   (if (integer>=? index outer-start)
+                       (let ((captured (list-nth captures (integer- index outer-start))))
+                         (dict-get parent-callees (val-id captured) (dict)))
+                       (fold-list
+                         (lambda (acc callee-set)
+                           (fold-list
+                             (lambda (inner func-id)
+                               (let ((nm (list-nth name-of-list func-id)))
+                                 (if (and (boolean-not (none? nm))
+                                          (string=? nm var-name))
+                                     (dict-with inner func-id #t)
+                                     inner)))
+                             acc
+                             (dict-keys callee-set)))
+                         (dict)
+                         (dict-values parent-callees)))))))))))
+
+      ;; Whether a free variable may denote an unnamed function.
+      (free-var-unknown
+       (lambda (ins state fidx g)
+         (let ((parent-idx (g-parent g fidx)))
+           (if (none? parent-idx)
+               #f
+               (match ins
+                 ((: instr kind result payload)
+                  (match payload
+                    ((: freevar-payload index var-name)
+                     (let ((free-vars (func-free-vars (g-function g fidx)))
+                           (captures (g-captures g fidx)))
+                       (let ((outer-start (integer- (list-length free-vars) (list-length captures))))
+                         (if (integer<? index outer-start)
+                             #f
+                             (let ((captured (list-nth captures (integer- index outer-start))))
+                               (dict-has?
+                                 (dict-get (dict-get state parent-idx) "unknown-of-value")
+                                 (val-id captured))))))))))))))
+
+      (seed-make-closures
+       (lambda (g fidx cov)
+         (fold-list
+           (lambda (acc pair)
+             (let ((cinstr (list-nth pair 0))
+                   (child-idx (list-nth pair 1)))
+               (match cinstr
+                 ((: instr kind result payload)
+                  (dict-with acc (val-id result) (set-add (dict-get acc (val-id result) (dict)) child-idx))))))
+           cov
+           (list-zip (closure-instrs-of (g-function g fidx)) (g-children g fidx)))))
+
+      (seed-freevars
+       (lambda (g st fidx cov name-of-list)
+         (let ((parent-idx (g-parent g fidx)))
+           (let ((parent-cov (dict-get (dict-get st parent-idx) "callee-of-value")))
+             (fold-list
+               (lambda (acc blk)
+                 (fold-list
+                   (lambda (inner ins)
+                     (match ins
+                       ((: instr kind result payload)
+                        (if (enum=? kind k-freevar)
+                            (let ((resolved (free-var-callee ins g fidx parent-cov name-of-list)))
+                              (if (integer=? (dict-length resolved) 0)
+                                  inner
+                                  (dict-with
+                                    inner
+                                    (val-id result)
+                                    (set-union (dict-get inner (val-id result) (dict)) resolved))))
+                            inner))))
+                   acc
+                   (block-instrs blk)))
+               cov
+               (func-blocks (g-function g fidx)))))))
+
+      (seed-all
+       (lambda (g state name-of-list)
+         (fold-list
+           (lambda (st idx)
+             (let ((info (dict-get st idx)))
+               (let ((cov0 (seed-make-closures g idx (dict-get info "callee-of-value"))))
+                 (let ((cov1
+                        (if (none? (g-parent g idx))
+                            cov0
+                            (seed-freevars g st idx cov0 name-of-list))))
+                   (dict-with st idx (dict-with info "callee-of-value" cov1))))))
+           state
+           (range 0 (g-count g)))))
+
+      (instr-callees
+       (lambda (ins cov)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-phi)
+                (match payload
+                  ((: phi-payload incomings)
+                   (fold-list
+                     (lambda (acc inc)
+                       (match inc
+                         ((: incoming v pred) (set-union acc (dict-get cov (val-id v) (dict))))))
+                     (dict)
+                     incomings)))
+                (if (enum=? kind k-struct)
+                    (match payload
+                      ((: struct-payload st args) (union-of-args args cov)))
+                    (if (or (enum=? kind k-list)
+                            (enum=? kind k-vector)
+                            (enum=? kind k-set))
+                        (match payload
+                          ((: args-payload args) (union-of-args args cov)))
+                        (if (enum=? kind k-dict)
+                            (match payload
+                              ((: dict-payload entries)
+                               (fold-list
+                                 (lambda (acc e)
+                                   (match e
+                                     ((: cfg-entry k v)
+                                      (set-union
+                                        (set-union acc (dict-get cov (val-id k) (dict)))
+                                        (dict-get cov (val-id v) (dict))))))
+                                 (dict)
+                                 entries)))
+                            (if (enum=? kind k-builtin)
+                                (match payload
+                                  ((: builtin-payload op args)
+                                   (let ((indices (dict-get container-flow-ops op #none)))
+                                     (if (none? indices)
+                                         (dict)
+                                         (fold-list
+                                           (lambda (acc index)
+                                             (if (integer<? index (list-length args))
+                                                 (set-union acc (dict-get cov (val-id (list-nth args index)) (dict)))
+                                                 acc))
+                                           (dict)
+                                           indices)))))
+                                (dict))))))))))
+
+      (instr-callees-unknown
+       (lambda (ins unk state fidx g)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-freevar)
+                (free-var-unknown ins state fidx g)
+                (if (enum=? kind k-phi)
+                    (match payload
+                      ((: phi-payload incomings)
+                       (any-list?
+                         (lambda (inc)
+                           (match inc
+                             ((: incoming v pred) (dict-has? unk (val-id v)))))
+                         incomings)))
+                    (if (or (enum=? kind k-list)
+                            (enum=? kind k-vector)
+                            (enum=? kind k-set))
+                        (match payload
+                          ((: args-payload args)
+                           (any-list?
+                             (lambda (a)
+                               (dict-has? unk (val-id a)))
+                             args)))
+                        (if (enum=? kind k-struct)
+                            (match payload
+                              ((: struct-payload st args)
+                               (any-list?
+                                 (lambda (a)
+                                   (dict-has? unk (val-id a)))
+                                 args)))
+                            (if (enum=? kind k-dict)
+                                (match payload
+                                  ((: dict-payload entries)
+                                   (any-list?
+                                     (lambda (e)
+                                       (match e
+                                         ((: cfg-entry k v)
+                                          (or (dict-has? unk (val-id k))
+                                              (dict-has? unk (val-id v))))))
+                                     entries)))
+                                (if (enum=? kind k-builtin)
+                                    (match payload
+                                      ((: builtin-payload op args)
+                                       (let ((indices (dict-get container-flow-ops op #none)))
+                                         (if (none? indices)
+                                             #f
+                                             (any-list?
+                                               (lambda (index)
+                                                 (and (integer<? index (list-length args))
+                                                      (dict-has? unk (val-id (list-nth args index)))))
+                                               indices)))))
+                                    (if (enum=? kind k-call)
+                                        (match payload
+                                          ((: call-payload fn args) (dict-has? unk (val-id fn))))
+                                        #f)))))))))))
+
+      ;; Process one instruction for callee-set propagation.
+      (resolve-one-instr
+       (lambda (st ins info fidx g state)
+         (match ins
+           ((: instr kind result payload)
+            (if (none? result)
+                st
+                (let ((cov (list-nth st 0))
+                      (unk (list-nth st 1))
+                      (chg (list-nth st 2))
+                      (rid (val-id result)))
+                  (if (enum=? kind k-param)
+                      (match payload
+                        ((: param-payload index name)
+                         (let ((pcal (dict-get info "param-callees"))
+                               (punk (dict-get info "param-callee-unknown")))
+                           (let ((resolved
+                                  (if (integer<? index (list-length pcal))
+                                      (list-nth pcal index)
+                                      (dict))))
+                             (let ((existing (dict-get cov rid (dict)))
+                                   (grew (set-diff? resolved (dict-get cov rid (dict)))))
+                               (let ((cov2
+                                      (if grew
+                                          (dict-with cov rid (set-union existing resolved))
+                                          cov)))
+                                 (let ((flag-unknown
+                                        (and (integer<? index (list-length punk))
+                                             (list-nth punk index)
+                                             (boolean-not (dict-has? unk rid)))))
+                                   (let ((unk2
+                                          (if flag-unknown
+                                              (dict-with unk rid #t)
+                                              unk)))
+                                     (list
+                                       cov2
+                                       unk2
+                                       (or chg
+                                           grew
+                                           flag-unknown))))))))))
+                      (let ((resolved (instr-callees ins cov))
+                            (u-flag (instr-callees-unknown ins unk state fidx g)))
+                        (let ((existing (dict-get cov rid (dict)))
+                              (grew (set-diff? resolved (dict-get cov rid (dict)))))
+                          (let ((cov2
+                                 (if grew
+                                     (dict-with cov rid (set-union existing resolved))
+                                     cov)))
+                            (let ((flag-unknown
+                                   (and u-flag
+                                        (boolean-not (dict-has? unk rid)))))
+                              (let ((unk2
+                                     (if flag-unknown
+                                         (dict-with unk rid #t)
+                                         unk)))
+                                (list
+                                  cov2
+                                  unk2
+                                  (or chg
+                                      grew
+                                      flag-unknown))))))))))))))
+
+      ;; Propagate callee-sets through one function's instructions.
+      ;; Returns (list changed new-info).
+      (resolve-callees
+       (lambda (state fidx g)
+         (let ((info (dict-get state fidx)))
+           (let ((walked
+                  (fold-list
+                    (lambda (cur blk)
+                      (fold-list
+                        (lambda (inner ins)
+                          (resolve-one-instr inner ins info fidx g state))
+                        cur
+                        (block-instrs blk)))
+                    (list (dict-get info "callee-of-value") (dict-get info "unknown-of-value") #f)
+                    (func-blocks (dict-get info "func")))))
+             (list
+               (list-nth walked 2)
+               (dict-with
+                 (dict-with info "callee-of-value" (list-nth walked 0))
+                 "unknown-of-value"
+                 (list-nth walked 1)))))))
+
+      ;; Join a call's argument callee-sets into one callee's parameter sets.
+      ;; Returns (list changed new-state).
+      (join-arg-into-callee
+       (lambda (st callee-id args cov)
+         (let ((info (dict-get st callee-id)))
+           (let ((fn (dict-get info "func")))
+             (let ((param-count (func-param-count fn)))
+               (if (integer=? param-count 0)
+                   (list #f st)
+                   (let ((fixed
+                          (if (func-is-variadic fn)
+                              (integer- param-count 1)
+                              param-count)))
+                     (let ((limit (integer-min fixed (list-length args))))
+                       (let ((pcal (dict-get info "param-callees")))
+                         (let ((r
+                                (fold-list
+                                  (lambda (acc index)
+                                    (let ((resolved (dict-get cov (val-id (list-nth args index)) (dict))))
+                                      (let ((pcal-cur (list-nth acc 0))
+                                            (chg-cur (list-nth acc 1)))
+                                        (let ((existing (list-nth pcal-cur index)))
+                                          (if (set-diff? resolved existing)
+                                              (list (list-with pcal-cur index (set-union existing resolved)) #t)
+                                              (list pcal-cur chg-cur))))))
+                                  (list pcal #f)
+                                  (range 0 limit))))
+                           (let ((pcal2 (list-nth r 0))
+                                 (chg (list-nth r 1)))
+                             (if chg
+                                 (list #t (dict-with st callee-id (dict-with info "param-callees" pcal2)))
+                                 (list #f st)))))))))))))
+
+      (join-arg-callees
+       (lambda (state callee-set args cov)
+         (fold-list
+           (lambda (acc callee-id)
+             (let ((r (join-arg-into-callee (list-nth acc 1) callee-id args cov)))
+               (list
+                 (or (list-nth acc 0)
+                     (list-nth r 0))
+                 (list-nth r 1))))
+           (list #f state)
+           (dict-keys callee-set))))
+
+      ;; Flow each call site's argument callee-sets into the callee's parameters.
+      ;; Returns (list changed new-state).
+      (flow-arg-callees
+       (lambda (state fidx)
+         (let ((info (dict-get state fidx))
+               (cov (dict-get (dict-get state fidx) "callee-of-value")))
+           (let ((from-instrs
+                  (fold-list
+                    (lambda (acc blk)
+                      (fold-list
+                        (lambda (inner ins)
+                          (match ins
+                            ((: instr kind result payload)
+                             (if (enum=? kind k-call)
+                                 (match payload
+                                   ((: call-payload fn args)
+                                    (let ((callees (dict-get cov (val-id fn) (dict))))
+                                      (if (integer=? (dict-length callees) 0)
+                                          inner
+                                          (let ((r (join-arg-callees (list-nth inner 1) callees args cov)))
+                                            (list
+                                              (or (list-nth inner 0)
+                                                  (list-nth r 0))
+                                              (list-nth r 1)))))))
+                                 inner))))
+                        acc
+                        (block-instrs blk)))
+                    (list #f state)
+                    (func-blocks (dict-get info "func")))))
+             (let ((from-term
+                    (fold-list
+                      (lambda (acc blk)
+                        (let ((tm (block-terminator blk)))
+                          (if (none? tm)
+                              acc
+                              (match tm
+                                ((: term kind payload)
+                                 (if (enum=? kind t-tail-call)
+                                     (match payload
+                                       ((: tail-call-payload fn args)
+                                        (let ((callees (dict-get cov (val-id fn) (dict))))
+                                          (if (integer=? (dict-length callees) 0)
+                                              acc
+                                              (let ((r (join-arg-callees (list-nth acc 1) callees args cov)))
+                                                (list
+                                                  (or (list-nth acc 0)
+                                                      (list-nth r 0))
+                                                  (list-nth r 1)))))))
+                                     (if (enum=? kind t-self-loop)
+                                         (match payload
+                                           ((: self-loop-payload args param-vals target rotated)
+                                            (if (none? param-vals)
+                                                (let ((r
+                                                       (join-arg-callees
+                                                         (list-nth acc 1)
+                                                         (dict-with (dict) fidx #t)
+                                                         args
+                                                         cov)))
+                                                  (list
+                                                    (or (list-nth acc 0)
+                                                        (list-nth r 0))
+                                                    (list-nth r 1)))
+                                                acc)))
+                                         acc)))))))
+                      from-instrs
+                      (func-blocks (dict-get info "func")))))
+               (list (list-nth from-term 0) (list-nth from-term 1)))))))
+
+      ;; Resolve the callee of every value in every function to a fixed point.
+      (resolve-all-callees
+       (lambda (g state)
+         (let ((seeded (seed-all g state (name-of g))))
+           (let ((loop
+                  (lambda (st)
+                    (let ((r
+                           (fold-list
+                             (lambda (cur idx)
+                               (let ((cur-state (list-nth cur 1)))
+                                 (let ((rr (resolve-callees cur-state idx g)))
+                                   (let ((st1 (dict-with cur-state idx (list-nth rr 1))))
+                                     (let ((rr2 (flow-arg-callees st1 idx)))
+                                       (list
+                                         (or (list-nth cur 0)
+                                             (list-nth rr 0)
+                                             (list-nth rr2 0))
+                                         (list-nth rr2 1)))))))
+                             (list #f st)
+                             (range 0 (g-count g)))))
+                      (if (list-nth r 0)
+                          (loop (list-nth r 1))
+                          (list-nth r 1))))))
+             (loop seeded)))))
+
+      ;; ------------------------------------------------------------------
+      ;; Unknown-flag propagation.
+      ;; ------------------------------------------------------------------
+      ;; Propagate the value-level unknown flag within one function.
+      ;; Returns (list changed new-state).
+      (scan-unknown-values
+       (lambda (state idx g)
+         (let ((info (dict-get state idx))
+               (unk (dict-get (dict-get state idx) "unknown-of-value")))
+           (let ((walked
+                  (fold-list
+                    (lambda (cur blk)
+                      (fold-list
+                        (lambda (inner ins)
+                          (match ins
+                            ((: instr kind result payload)
+                             (if (none? result)
+                                 inner
+                                 (let ((rid (val-id result)))
+                                   (if (dict-has? (list-nth inner 0) rid)
+                                       inner
+                                       (let ((is-unknown
+                                              (if (enum=? kind k-param)
+                                                  (match payload
+                                                    ((: param-payload index name)
+                                                     (let ((punk (dict-get info "param-callee-unknown")))
+                                                       (and (integer<? index (list-length punk))
+                                                            (list-nth punk index)))))
+                                                  (instr-callees-unknown ins (list-nth inner 0) state idx g))))
+                                         (if is-unknown
+                                             (list (dict-with (list-nth inner 0) rid #t) #t)
+                                             inner))))))))
+                        cur
+                        (block-instrs blk)))
+                    (list unk #f)
+                    (func-blocks (dict-get info "func")))))
+             (let ((unk2 (list-nth walked 0))
+                   (changed (list-nth walked 1)))
+               (list
+                 changed
+                 (if changed
+                     (dict-with state idx (dict-with info "unknown-of-value" unk2))
+                     state)))))))
+
+      (propagate-unknown-values
+       (lambda (state g)
+         (let ((loop
+                (lambda (st)
+                  (let ((r
+                         (fold-list
+                           (lambda (cur idx)
+                             (let ((rr (scan-unknown-values (list-nth cur 1) idx g)))
+                               (list
+                                 (or (list-nth cur 0)
+                                     (list-nth rr 0))
+                                 (list-nth rr 1))))
+                           (list #f st)
+                           (range 0 (g-count g)))))
+                    (if (list-nth r 0)
+                        (loop (list-nth r 1))
+                        (list-nth r 1))))))
+           (loop state))))
+
+      ;; Flag each of a callee's parameters that receives an unnamed argument.
+      ;; Returns (list changed new-callee-info).
+      (flag-unknown-params
+       (lambda (callee args cov unk)
+         (let ((fn (dict-get callee "func")))
+           (let ((param-count (func-param-count fn)))
+             (if (integer=? param-count 0)
+                 (list #f callee)
+                 (let ((fixed
+                        (if (func-is-variadic fn)
+                            (integer- param-count 1)
+                            param-count)))
+                   (let ((limit (integer-min fixed (list-length args))))
+                     (let ((punk (dict-get callee "param-callee-unknown")))
+                       (let ((r
+                              (fold-list
+                                (lambda (acc index)
+                                  (let ((arg-id (val-id (list-nth args index))))
+                                    (let ((punk-cur (list-nth acc 0))
+                                          (chg-cur (list-nth acc 1)))
+                                      (if (and (boolean-not (list-nth punk-cur index))
+                                               (or (integer=? (dict-length (dict-get cov arg-id (dict))) 0)
+                                                   (dict-has? unk arg-id)))
+                                          (list (list-with punk-cur index #t) #t)
+                                          (list punk-cur chg-cur)))))
+                                (list punk #f)
+                                (range 0 limit))))
+                         (list (list-nth r 1) (dict-with callee "param-callee-unknown" (list-nth r 0))))))))))))
+
+      ;; Flag each callee parameter that receives an unnamed argument, for one
+      ;; call's callee value.  Returns (list changed new-state).
+      (flag-unknown-args
+       (lambda (state cov unk callee-value-id args)
+         (fold-list
+           (lambda (acc callee-id)
+             (let ((rr (flag-unknown-params (dict-get (list-nth acc 1) callee-id) args cov unk)))
+               (list
+                 (or (list-nth acc 0)
+                     (list-nth rr 0))
+                 (if (list-nth rr 0)
+                     (dict-with (list-nth acc 1) callee-id (list-nth rr 1))
+                     (list-nth acc 1)))))
+           (list #f state)
+           (dict-keys (dict-get cov callee-value-id (dict))))))
+
+      ;; Flag parameters that receive an unnamed argument, across all call sites.
+      ;; Returns (list changed new-state).
+      (saturate-unknown-callees
+       (lambda (state g)
+         (let ((loop
+                (lambda (cur idx)
+                  (if (integer>=? idx (g-count g))
+                      cur
+                      (let ((func (g-function g idx)))
+                        (let ((cov (dict-get (dict-get (list-nth cur 1) idx) "callee-of-value"))
+                              (unk (dict-get (dict-get (list-nth cur 1) idx) "unknown-of-value")))
+                          (let ((from-instrs
+                                 (fold-list
+                                   (lambda (cc blk)
+                                     (fold-list
+                                       (lambda (inner ins)
+                                         (match ins
+                                           ((: instr kind result payload)
+                                            (if (enum=? kind k-call)
+                                                (match payload
+                                                  ((: call-payload fn args)
+                                                   (let ((rr
+                                                          (flag-unknown-args
+                                                            (list-nth inner 1)
+                                                            cov
+                                                            unk
+                                                            (val-id fn)
+                                                            args)))
+                                                     (list
+                                                       (or (list-nth inner 0)
+                                                           (list-nth rr 0))
+                                                       (list-nth rr 1)))))
+                                                inner))))
+                                       cc
+                                       (block-instrs blk)))
+                                   (list (list-nth cur 0) (list-nth cur 1))
+                                   (func-blocks func))))
+                            (let ((from-term
+                                   (fold-list
+                                     (lambda (cc blk)
+                                       (let ((tm (block-terminator blk)))
+                                         (if (none? tm)
+                                             cc
+                                             (match tm
+                                               ((: term kind payload)
+                                                (if (enum=? kind t-tail-call)
+                                                    (match payload
+                                                      ((: tail-call-payload fn args)
+                                                       (let ((rr
+                                                              (flag-unknown-args
+                                                                (list-nth cc 1)
+                                                                cov
+                                                                unk
+                                                                (val-id fn)
+                                                                args)))
+                                                         (list
+                                                           (or (list-nth cc 0)
+                                                               (list-nth rr 0))
+                                                           (list-nth rr 1)))))
+                                                    (if (enum=? kind t-self-loop)
+                                                        (match payload
+                                                          ((: self-loop-payload args param-vals target rotated)
+                                                           (if (none? param-vals)
+                                                               (let ((callee-info (dict-get (list-nth cc 1) idx)))
+                                                                 (let ((rr
+                                                                        (flag-unknown-params callee-info args cov unk)))
+                                                                   (list
+                                                                     (or (list-nth cc 0)
+                                                                         (list-nth rr 0))
+                                                                     (if (list-nth rr 0)
+                                                                         (dict-with (list-nth cc 1) idx (list-nth rr 1))
+                                                                         (list-nth cc 1)))))
+                                                               cc)))
+                                                        cc)))))))
+                                     from-instrs
+                                     (func-blocks func))))
+                              (loop from-term (integer+ idx 1))))))))))
+           (loop (list #f state) 0))))
+
+      (propagate-unknown-flags
+       (lambda (state g)
+         (let ((loop
+                (lambda (st overall)
+                  (let ((r (saturate-unknown-callees st g)))
+                    (let ((st1 (propagate-unknown-values (list-nth r 1) g)))
+                      (if (list-nth r 0)
+                          (loop st1 #t)
+                          (list overall st1)))))))
+           (loop state #f))))
+
+      ;; ------------------------------------------------------------------
+      ;; Call sites, applied callees, callee ids, SCCs.
+      ;; ------------------------------------------------------------------
+      (all-callee-ids
+       (lambda (info)
+         (fold-list
+           (lambda (acc callees)
+             (set-union acc callees))
+           (dict)
+           (dict-values (dict-get info "callee-of-value")))))
+
+      ;; The call sites that contribute to a callee's parameter facts:
+      ;; a list of (list callee-id args internal).
+      (match-call-instr-sites
+       (lambda (ins cov fidx scc-of caller-scc)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-call)
+                (match payload
+                  ((: call-payload fn args)
+                   (map-list
+                     (lambda (callee-id)
+                       (list callee-id args (integer=? (dict-get scc-of callee-id) caller-scc)))
+                     (dict-keys (dict-get cov (val-id fn) (dict))))))
+                (list))))))
+
+      (term-sites
+       (lambda (tm cov fidx scc-of caller-scc)
+         (if (none? tm)
+             (list)
+             (match tm
+               ((: term kind payload)
+                (if (enum=? kind t-tail-call)
+                    (match payload
+                      ((: tail-call-payload fn args)
+                       (map-list
+                         (lambda (callee-id)
+                           (list callee-id args (integer=? (dict-get scc-of callee-id) caller-scc)))
+                         (dict-keys (dict-get cov (val-id fn) (dict))))))
+                    (if (enum=? kind t-self-loop)
+                        (match payload
+                          ((: self-loop-payload args param-vals target rotated)
+                           (if (none? param-vals)
+                               (list (list fidx args #t))
+                               (list))))
+                        (list))))))))
+
+      (call-sites
+       (lambda (info fidx scc-of)
+         (let ((caller-scc (dict-get scc-of fidx))
+               (cov (dict-get info "callee-of-value")))
+           (fold-list
+             (lambda (acc blk)
+               (let ((after-instrs
+                      (fold-list
+                        (lambda (inner ins)
+                          (list-concat inner (match-call-instr-sites ins cov fidx scc-of caller-scc)))
+                        acc
+                        (block-instrs blk))))
+                 (list-concat after-instrs (term-sites (block-terminator blk) cov fidx scc-of caller-scc))))
+             (list)
+             (func-blocks (dict-get info "func"))))))
+
+      ;; The functions an apply or tail apply may call.
+      (applied-callees
+       (lambda (info)
+         (let ((cov (dict-get info "callee-of-value")))
+           (let ((from-instrs
+                  (fold-list
+                    (lambda (acc blk)
+                      (fold-list
+                        (lambda (inner ins)
+                          (match ins
+                            ((: instr kind result payload)
+                             (if (enum=? kind k-apply)
+                                 (match payload
+                                   ((: apply-payload fn arg-list) (set-union inner (dict-get cov (val-id fn) (dict)))))
+                                 inner))))
+                        acc
+                        (block-instrs blk)))
+                    (dict)
+                    (func-blocks (dict-get info "func")))))
+             (fold-list
+               (lambda (acc blk)
+                 (let ((tm (block-terminator blk)))
+                   (if (none? tm)
+                       acc
+                       (match tm
+                         ((: term kind payload)
+                          (if (enum=? kind t-tail-apply)
+                              (match payload
+                                ((: tail-apply-payload fn arg-list) (set-union acc (dict-get cov (val-id fn) (dict)))))
+                              acc))))))
+               from-instrs
+               (func-blocks (dict-get info "func")))))))
+
+      ;; Tarjan's SCC over the call graph (nodes = function indices, edges from
+      ;; each function index to the union of its callee-of-value sets).
+      (call-graph-sccs
+       (lambda (g state)
+         (let ((n (g-count g)))
+           (let ((graph
+                  (map-list
+                    (lambda (idx)
+                      (dict-keys (all-callee-ids (dict-get state idx))))
+                    (range 0 n))))
+             (let ((strong
+                    (lambda (v idx-map low on-stack stack scc-map next-idx next-scc)
+                      (let ((idx1 next-idx))
+                        (let ((idx-map1 (dict-with idx-map v idx1))
+                              (low1 (dict-with low v idx1)))
+                          (let ((stack1 (list-prepend stack v))
+                                (on1 (dict-with on-stack v #t)))
+                            (let ((after-succ
+                                   (fold-list
+                                     (lambda (st w)
+                                       (let ((im (list-nth st 0))
+                                             (lw (list-nth st 1))
+                                             (os (list-nth st 2))
+                                             (sk (list-nth st 3))
+                                             (sm (list-nth st 4))
+                                             (ni (list-nth st 5))
+                                             (ns (list-nth st 6)))
+                                         (if (dict-has? im w)
+                                             (if (dict-has? os w)
+                                                 (list
+                                                   im
+                                                   (dict-with lw v (integer-min (dict-get lw v) (dict-get im w)))
+                                                   os
+                                                   sk
+                                                   sm
+                                                   ni
+                                                   ns)
+                                                 (list im lw os sk sm ni ns))
+                                             (let ((r (strong w im lw os sk sm ni ns)))
+                                               (let ((im2 (list-nth r 0))
+                                                     (lw2 (list-nth r 1))
+                                                     (os2 (list-nth r 2))
+                                                     (sk2 (list-nth r 3))
+                                                     (sm2 (list-nth r 4))
+                                                     (ni2 (list-nth r 5))
+                                                     (ns2 (list-nth r 6)))
+                                                 (list
+                                                   im2
+                                                   (dict-with lw2 v (integer-min (dict-get lw2 v) (dict-get lw2 w)))
+                                                   os2
+                                                   sk2
+                                                   sm2
+                                                   ni2
+                                                   ns2))))))
+                                     (list idx-map1 low1 on1 stack1 scc-map (integer+ idx1 1) next-scc)
+                                     (list-nth graph v))))
+                              (let ((im (list-nth after-succ 0))
+                                    (lw (list-nth after-succ 1))
+                                    (os (list-nth after-succ 2))
+                                    (sk (list-nth after-succ 3))
+                                    (sm (list-nth after-succ 4))
+                                    (ni (list-nth after-succ 5))
+                                    (ns (list-nth after-succ 6)))
+                                (if (integer=? (dict-get lw v) (dict-get im v))
+                                    (let ((popped (pop-scc sk os v sm ns)))
+                                      (list
+                                        im
+                                        lw
+                                        (list-nth popped 1)
+                                        (list-nth popped 0)
+                                        (list-nth popped 2)
+                                        ni
+                                        (list-nth popped 3)))
+                                    (list im lw os sk sm ni ns))))))))))
+               (let ((walk-roots
+                      (lambda (roots idx-map low on-stack stack scc-map next-idx next-scc)
+                        (if (list-null? roots)
+                            scc-map
+                            (let ((v (list-first roots)))
+                              (if (dict-has? idx-map v)
+                                  (walk-roots (list-rest roots) idx-map low on-stack stack scc-map next-idx next-scc)
+                                  (let ((r (strong v idx-map low on-stack stack scc-map next-idx next-scc)))
+                                    (walk-roots
+                                      (list-rest roots)
+                                      (list-nth r 0)
+                                      (list-nth r 1)
+                                      (list-nth r 2)
+                                      (list-nth r 3)
+                                      (list-nth r 4)
+                                      (list-nth r 5)
+                                      (list-nth r 6)))))))))
+                 (walk-roots (range 0 n) (dict) (dict) (dict) (list) (dict) 0 0)))))))
+
+      (pop-scc
+       (lambda (stack on-stack node scc-map scc-id)
+         (let ((member (list-first stack)))
+           (let ((rest-stack (list-rest stack)))
+             (let ((scc2 (dict-with scc-map member scc-id))
+                   (on2 (dict-without on-stack member)))
+               (if (integer=? member node)
+                   (list rest-stack on2 scc2 (integer+ scc-id 1))
+                   (pop-scc rest-stack on2 node scc2 scc-id)))))))
+
+      ;; The externally grounded recursion components: those with an external
+      ;; call site into a member.
+      (externally-grounded-sccs
+       (lambda (g state scc-of)
+         (fold-list
+           (lambda (acc idx)
+             (let ((sites (call-sites (dict-get state idx) idx scc-of)))
+               (fold-list
+                 (lambda (inner site)
+                   (if (boolean-not (list-nth site 2))
+                       (set-add inner (dict-get scc-of (list-nth site 0)))
+                       inner))
+                 acc
+                 sites)))
+           (dict)
+           (range 0 (g-count g)))))
+
+      ;; ------------------------------------------------------------------
+      ;; Escaping functions, saturation and effective parameter facts.
+      ;; ------------------------------------------------------------------
+      ;; The value ids in a function that occupy an escaping position.
+      (escaping-value-ids-of
+       (lambda (info)
+         (let ((cov (dict-get info "callee-of-value")))
+           (let ((is-resolved
+                  (lambda (vid)
+                    (integer>? (dict-length (dict-get cov vid (dict))) 0))))
+             (fold-list
+               (lambda (acc blk)
+                 (let ((after-instrs
+                        (fold-list
+                          (lambda (inner ins)
+                            (match ins
+                              ((: instr kind result payload)
+                               (if (enum=? kind k-call)
+                                   (match payload
+                                     ((: call-payload fn args)
+                                      (if (is-resolved (val-id fn))
+                                          inner
+                                          (add-ids (add-ids inner (list (val-id fn))) (map-list val-id args)))))
+                                   (if (enum=? kind k-apply)
+                                       (match payload
+                                         ((: apply-payload fn arg-list)
+                                          (add-ids (add-ids inner (list (val-id fn))) (list (val-id arg-list)))))
+                                       inner)))))
+                          acc
+                          (block-instrs blk))))
+                   (let ((tm (block-terminator blk)))
+                     (if (none? tm)
+                         after-instrs
+                         (match tm
+                           ((: term kind payload)
+                            (if (enum=? kind t-return)
+                                (match payload
+                                  ((: return-payload value) (dict-with after-instrs (val-id value) #t)))
+                                (if (enum=? kind t-tail-call)
+                                    (match payload
+                                      ((: tail-call-payload fn args)
+                                       (if (is-resolved (val-id fn))
+                                           after-instrs
+                                           (add-ids (dict-with after-instrs (val-id fn) #t) (map-list val-id args)))))
+                                    (if (enum=? kind t-tail-apply)
+                                        (match payload
+                                          ((: tail-apply-payload fn arg-list)
+                                           (add-ids (dict-with after-instrs (val-id fn) #t) (list (val-id arg-list)))))
+                                        after-instrs)))))))))
+               (dict)
+               (func-blocks (dict-get info "func")))))))
+
+      ;; The ids of functions that may be called from a call site the analysis
+      ;; cannot resolve.
+      (escaping-functions
+       (lambda (g state)
+         (let ((escaping-values-init
+                (fold-list
+                  (lambda (acc idx)
+                    (dict-with acc idx (escaping-value-ids-of (dict-get state idx))))
+                  (dict)
+                  (range 0 (g-count g)))))
+           (let ((loop
+                  (lambda (esc-values escaping changed)
+                    (if (boolean-not changed)
+                        escaping
+                        (let ((res
+                               (fold-list
+                                 (lambda (acc idx)
+                                   (let ((cur-map (list-nth acc 0))
+                                         (cur-esc (list-nth acc 1))
+                                         (cur-chg (list-nth acc 2)))
+                                     (let ((info (dict-get state idx))
+                                           (cov (dict-get (dict-get state idx) "callee-of-value"))
+                                           (ev (dict-get cur-map idx (dict))))
+                                       (let ((after-callees
+                                              (fold-list
+                                                (lambda (e value-id)
+                                                  (fold-list
+                                                    (lambda (e2 callee-id)
+                                                      (if (dict-has? e2 callee-id)
+                                                          e2
+                                                          (dict-with e2 callee-id #t)))
+                                                    e
+                                                    (dict-keys (dict-get cov value-id (dict)))))
+                                                cur-esc
+                                                (dict-keys ev))))
+                                         (let ((after-instrs
+                                                (fold-list
+                                                  (lambda (st2 blk)
+                                                    (fold-list
+                                                      (lambda (inner ins)
+                                                        (match ins
+                                                          ((: instr kind result payload)
+                                                           (if (enum=? kind k-closure)
+                                                               (match payload
+                                                                 ((: closure-payload child-fn caps needs-patching)
+                                                                  (let ((rid (val-id result)))
+                                                                    (if (dict-has? (list-nth inner 0) rid)
+                                                                        (list
+                                                                          (add-ids
+                                                                            (list-nth inner 0)
+                                                                            (map-list val-id caps))
+                                                                          (list-nth inner 1)
+                                                                          (or (list-nth inner 2)
+                                                                              (any-list?
+                                                                                (lambda (c)
+                                                                                  (boolean-not
+                                                                                    (dict-has?
+                                                                                      (list-nth inner 0)
+                                                                                      (val-id c))))
+                                                                                caps)))
+                                                                        inner))))
+                                                               (if (enum=? kind k-patch)
+                                                                   (match payload
+                                                                     ((: patch-closure-payload clv capture-index value)
+                                                                      (let ((cid (val-id clv))
+                                                                            (vid (val-id value)))
+                                                                        (if (dict-has? (list-nth inner 0) cid)
+                                                                            (if (dict-has? (list-nth inner 0) vid)
+                                                                                inner
+                                                                                (list
+                                                                                  (dict-with (list-nth inner 0) vid #t)
+                                                                                  (list-nth inner 1)
+                                                                                  #t))
+                                                                            inner))))
+                                                                   inner)))))
+                                                      st2
+                                                      (block-instrs blk)))
+                                                  (list ev after-callees cur-chg)
+                                                  (func-blocks (dict-get info "func")))))
+                                           (list
+                                             (dict-with cur-map idx (list-nth after-instrs 0))
+                                             (list-nth after-instrs 1)
+                                             (or cur-chg
+                                                 (list-nth after-instrs 2)
+                                                 (set-diff? after-callees cur-esc))))))))
+                                 (list esc-values escaping #f)
+                                 (range 0 (g-count g)))))
+                          (loop (list-nth res 0) (list-nth res 1) (list-nth res 2)))))))
+             (loop escaping-values-init (dict) #t)))))
+
+      ;; ------------------------------------------------------------------
+      ;; Analysis state construction, and the fixed-point propagation.
+      ;; ------------------------------------------------------------------
+      (make-info
+       (lambda (fn)
+         (let ((pc (func-param-count fn)))
+           (dict "func" fn
+                 "callee-of-value" (dict)
+                 "unknown-of-value" (dict)
+                 "external-param-facts" (repeat pc bottom)
+                 "internal-param-facts" (repeat pc bottom)
+                 "external-param-present" (repeat pc #f)
+                 "param-facts" (repeat pc bottom)
+                 "param-callees" (repeat pc (dict))
+                 "param-callee-unknown" (repeat pc #f)
+                 "return-fact" bottom
+                 "value-facts" (dict)
+                 "field-facts" (dict)
+                 "external-param-fields" (repeat pc #none)
+                 "internal-param-fields" (repeat pc #none)
+                 "param-fields" (repeat pc any-fields)
+                 "return-fields" any-fields
+                 "captured-parent-ids" #none
+                 "callee-ids" (dict)
+                 "input-signature" #none))))
+
+      (make-state
+       (lambda (g)
+         (fold-list
+           (lambda (st idx)
+             (dict-with st idx (make-info (g-function g idx))))
+           (dict)
+           (range 0 (g-count g)))))
+
+      (fact-maps-equal?
+       (lambda (a b)
+         (if (integer!=? (dict-length a) (dict-length b))
+             #f
+             (all-list?
+               (lambda (k)
+                 (and (dict-has? b k)
+                      (fact-equal? (dict-get a k) (dict-get b k))))
+               (dict-keys a)))))
+
+      (sort-ids
+       (lambda (s)
+         (sort-list integer<? (dict-keys s))))
+
+      ;; The effective parameter facts from the external and internal joins.
+      (effective-param-facts
+       (lambda (info fidx scc-of grounded)
+         (let ((grounded? (dict-has? grounded (dict-get scc-of fidx)))
+               (pc (func-param-count (dict-get info "func")))
+               (ext (dict-get info "external-param-facts"))
+               (int (dict-get info "internal-param-facts"))
+               (present (dict-get info "external-param-present")))
+           (map-list
+             (lambda (i)
+               (if (list-nth present i)
+                   (limit-fact-depth (join (list-nth ext i) (list-nth int i) 0) 0)
+                   (if grounded?
+                       (limit-fact-depth (list-nth int i) 0)
+                       bottom)))
+             (range 0 pc)))))
+
+      ;; Join a fact into one entry of a parameter-fact list.
+      ;; Returns (list changed new-list).
+      (join-param
+       (lambda (target index fact)
+         (let ((new-fact (join (list-nth target index) fact 0)))
+           (if (boolean-not (fact-equal? new-fact (list-nth target index)))
+               (list #t (list-with target index new-fact))
+               (list #f target)))))
+
+      ;; Join a call's argument facts into a callee's parameter facts.
+      ;; Returns (list changed new-callee-info).
+      (join-arg-facts
+       (lambda (callee args facts internal)
+         (let ((fn (dict-get callee "func")))
+           (let ((param-count (func-param-count fn)))
+             (if (integer=? param-count 0)
+                 (list #f callee)
+                 (let ((fixed
+                        (if (func-is-variadic fn)
+                            (integer- param-count 1)
+                            param-count)))
+                   (let ((limit (integer-min fixed (list-length args))))
+                     (let ((target
+                            (if internal
+                                (dict-get callee "internal-param-facts")
+                                (dict-get callee "external-param-facts")))
+
+                           (present (dict-get callee "external-param-present")))
+                       (let ((r
+                              (fold-list
+                                (lambda (acc index)
+                                  (let ((cur-target (list-nth acc 0))
+                                        (cur-present (list-nth acc 1))
+                                        (cur-chg (list-nth acc 2)))
+                                    (let ((after-present
+                                           (if (and (boolean-not internal)
+                                                    (boolean-not (list-nth cur-present index)))
+                                               (list (list-with cur-present index #t) #t)
+                                               (list cur-present cur-chg))))
+                                      (let ((jp
+                                             (join-param
+                                               cur-target
+                                               index
+                                               (dict-get facts (val-id (list-nth args index)) bottom))))
+                                        (list
+                                          (list-nth jp 1)
+                                          (list-nth after-present 0)
+                                          (or cur-chg
+                                              (list-nth after-present 1)
+                                              (list-nth jp 0)))))))
+                                (list target present #f)
+                                (range 0 limit))))
+                         (let ((target2 (list-nth r 0))
+                               (present2 (list-nth r 1))
+                               (chg (list-nth r 2)))
+                           (let ((variadic-join
+                                  (if (func-is-variadic fn)
+                                      (join-param target2 (integer- param-count 1) (known "list"))
+                                      (list #f target2))))
+                             (let ((target3 (list-nth variadic-join 1))
+
+                                   (chg3
+                                    (or chg
+                                        (list-nth variadic-join 0))))
+                               (if (or chg3
+                                       (boolean-not (integer=? (list-length present) (list-length present2))))
+                                   (let ((callee1
+                                          (if internal
+                                              (dict-with callee "internal-param-facts" target3)
+                                              (dict-with callee "external-param-facts" target3))))
+                                     (list chg3 (dict-with callee1 "external-param-present" present2)))
+                                   (list #f callee))))))))))))))
+
+      ;; Join each call's argument facts into the callee's parameter facts.
+      ;; Returns (list changed-callee-ids new-state).
+      (propagate-call-args
+       (lambda (state fidx facts scc-of grounded)
+         (let ((sites (call-sites (dict-get state fidx) fidx scc-of)))
+           (fold-list
+             (lambda (acc site)
+               (let ((callee-id (list-nth site 0))
+                     (args (list-nth site 1))
+                     (internal (list-nth site 2)))
+                 (let ((callee-info (dict-get (list-nth acc 0) callee-id)))
+                   (let ((r (join-arg-facts callee-info args facts internal)))
+                     (if (list-nth r 0)
+                         (let ((new-info (list-nth r 1)))
+                           (let ((with-pf
+                                  (dict-with
+                                    new-info
+                                    "param-facts"
+                                    (effective-param-facts new-info callee-id scc-of grounded))))
+                             (list
+                               (dict-with (list-nth acc 0) callee-id with-pf)
+                               (set-add (list-nth acc 1) callee-id))))
+                         acc)))))
+             (list state (dict))
+             sites))))
+
+      ;; True if a call's callee value may denote an unnamed function.
+      (callee-may-be-unknown
+       (lambda (info callee-value-id)
+         (if (dict-has? (dict-get info "unknown-of-value") callee-value-id)
+             #t
+             (fold-list
+               (lambda (acc blk)
+                 (if acc
+                     #t
+                     (fold-list
+                       (lambda (inner ins)
+                         (if inner
+                             #t
+                             (match ins
+                               ((: instr kind result payload)
+                                (if (enum=? kind k-param)
+                                    (match payload
+                                      ((: param-payload index name)
+                                       (if (and (boolean-not (none? result))
+                                                (integer=? (val-id result) callee-value-id))
+                                           (let ((punk (dict-get info "param-callee-unknown")))
+                                             (and (integer<? index (list-length punk))
+                                                  (list-nth punk index)))
+                                           #f)))
+                                    #f)))))
+                       #f
+                       (block-instrs blk))))
+               #f
+               (func-blocks (dict-get info "func"))))))
+
+      ;; The fact of a value an apply produces.
+      (apply-result-fact
+       (lambda (func-value info state)
+         (let ((callees (dict-get (dict-get info "callee-of-value") (val-id func-value) (dict))))
+           (if (or (integer=? (dict-length callees) 0)
+                   (callee-may-be-unknown info (val-id func-value)))
+               any
+               (fold-list
+                 (lambda (acc callee-id)
+                   (join acc (dict-get (dict-get state callee-id) "return-fact") 0))
+                 bottom
+                 (dict-keys callees))))))
+
+      ;; Join the facts of all of a function's return points into its return fact.
+      ;; Returns (list changed new-info).
+      (propagate-return-fact
+       (lambda (info state facts)
+         (let ((result0 (dict-get info "return-fact"))
+               (cov (dict-get info "callee-of-value")))
+           (let ((result
+                  (fold-list
+                    (lambda (res blk)
+                      (let ((tm (block-terminator blk)))
+                        (if (none? tm)
+                            res
+                            (match tm
+                              ((: term kind payload)
+                               (if (enum=? kind t-return)
+                                   (match payload
+                                     ((: return-payload value) (join res (dict-get facts (val-id value) bottom) 0)))
+                                   (if (enum=? kind t-tail-apply)
+                                       (match payload
+                                         ((: tail-apply-payload fn arg-list)
+                                          (join res (apply-result-fact fn info state) 0)))
+                                       (if (enum=? kind t-tail-call)
+                                           (match payload
+                                             ((: tail-call-payload fn args)
+                                              (let ((callees (dict-get cov (val-id fn) (dict))))
+                                                (if (or (integer=? (dict-length callees) 0)
+                                                        (callee-may-be-unknown info (val-id fn)))
+                                                    (join res any 0)
+                                                    (fold-list
+                                                      (lambda (r2 callee-id)
+                                                        (join r2 (dict-get (dict-get state callee-id) "return-fact") 0))
+                                                      res
+                                                      (dict-keys callees))))))
+                                           (if (enum=? kind t-self-loop)
+                                               (join res result0 0)
+                                               res)))))))))
+                    result0
+                    (func-blocks (dict-get info "func")))))
+             (let ((limited (limit-fact-depth result 0)))
+               (if (boolean-not (fact-equal? limited result0))
+                   (list #t (dict-with info "return-fact" limited))
+                   (list #f info)))))))
+
+      ;; Reverse dependency edges: callers_of and children_of, keyed by index.
+      (dependency-edges
+       (lambda (g state scc-of)
+         (let ((walked
+                (fold-list
+                  (lambda (acc idx)
+                    (let ((callers (list-nth acc 0))
+                          (children (list-nth acc 1))
+                          (info (dict-get state idx)))
+                      (let ((callers1
+                             (fold-list
+                               (lambda (c site)
+                                 (let ((cid (list-nth site 0)))
+                                   (dict-with c cid (set-add (dict-get c cid (dict)) idx))))
+                               callers
+                               (call-sites info idx scc-of))))
+                        (let ((callers2
+                               (fold-list
+                                 (lambda (c callee-id)
+                                   (dict-with c callee-id (set-add (dict-get c callee-id (dict)) idx)))
+                                 callers1
+                                 (dict-keys (applied-callees info)))))
+                          (let ((children1
+                                 (if (none? (g-parent g idx))
+                                     children
+                                     (let ((p (g-parent g idx)))
+                                       (let ((existing (dict-get children p (dict))))
+                                         (dict-with children p (set-add existing idx)))))))
+                            (list callers2 children1))))))
+                  (list (dict) (dict))
+                  (range 0 (g-count g)))))
+           (list (list-nth walked 0) (list-nth walked 1)))))
+
+      ;; Saturate one function's facts to ANY.
+      (saturate-func
+       (lambda (info)
+         (let ((pc (func-param-count (dict-get info "func"))))
+           (let ((value-defs (value-defs-of (dict-get info "func"))))
+             (dict-with
+               (dict-with
+                 (dict-with
+                   (dict-with
+                     (dict-with (dict-with info "param-facts" (repeat pc any)) "return-fact" any)
+                     "value-facts"
+                     (fold-list
+                       (lambda (d vid)
+                         (dict-with d vid any))
+                       (dict)
+                       (dict-keys value-defs)))
+                   "field-facts"
+                   (dict))
+                 "param-fields"
+                 (repeat pc any-fields))
+               "return-fields"
+               any-fields)))))
+
+      (saturate-all
+       (lambda (state g)
+         (fold-list
+           (lambda (st idx)
+             (dict-with st idx (saturate-func (dict-get st idx))))
+           state
+           (range 0 (g-count g)))))
+
+      (scc-members
+       (lambda (g scc-of scc-id)
+         (fold-list
+           (lambda (acc idx)
+             (if (integer=? (dict-get scc-of idx) scc-id)
+                 (dict-with acc idx #t)
+                 acc))
+           (dict)
+           (range 0 (g-count g)))))
+
+      ;; Saturate the functions that are still changing, and their recursion
+      ;; components.  Returns (list saturated-set new-state).
+      (saturate-moving
+       (lambda (state g scc-of moving)
+         (fold-list
+           (lambda (acc func-id)
+             (if (dict-has? (list-nth acc 0) func-id)
+                 acc
+                 (let ((members (scc-members g scc-of (dict-get scc-of func-id))))
+                   (let ((sat-set (set-union (list-nth acc 0) members)))
+                     (list
+                       sat-set
+                       (fold-list
+                         (lambda (st m)
+                           (dict-with st m (saturate-func (dict-get st m))))
+                         (list-nth acc 1)
+                         (dict-keys members)))))))
+           (list (dict) state)
+           (sort-ids moving))))
+
+      ;; ------------------------------------------------------------------
+      ;; Captured parent values and type-name resolution.
+      ;; ------------------------------------------------------------------
+      ;; Find the parent value a sibling free variable's PATCH_CLOSURE installs.
+      (find-patch-value
+       (lambda (parent-func closure-result-id capture-index)
+         (fold-list
+           (lambda (acc blk)
+             (if (boolean-not (none? acc))
+                 acc
+                 (fold-list
+                   (lambda (inner ins)
+                     (if (boolean-not (none? inner))
+                         inner
+                         (match ins
+                           ((: instr kind result payload)
+                            (if (enum=? kind k-patch)
+                                (match payload
+                                  ((: patch-closure-payload clv ci value)
+                                   (if (and (integer=? (val-id clv) closure-result-id)
+                                            (integer=? ci capture-index))
+                                       value
+                                       #none)))
+                                #none)))))
+                   acc
+                   (block-instrs blk))))
+           #none
+           (func-blocks parent-func))))
+
+      ;; The parent cfg-value that fills a free variable's capture slot, or #none.
+      (captured-parent-value
+       (lambda (ins state g fidx)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: freevar-payload index var-name)
+               (let ((free-vars (func-free-vars (g-function g fidx)))
+                     (captures (g-captures g fidx))
+                     (parent-idx (g-parent g fidx)))
+                 (if (none? parent-idx)
+                     #none
+                     (let ((outer-start (integer- (list-length free-vars) (list-length captures))))
+                       (if (integer>=? index outer-start)
+                           (list-nth captures (integer- index outer-start))
+                           (let ((parent-func (dict-get (dict-get state parent-idx) "func"))
+                                 (closure-result-id (g-closure-result g fidx)))
+                             (find-patch-value parent-func closure-result-id index))))))))))))
+
+      (struct-type-of-value
+       (lambda (value-id value-defs state g fidx)
+         (let ((def-ins (dict-get value-defs value-id #none)))
+           (if (none? def-ins)
+               #none
+               (match def-ins
+                 ((: instr kind result payload)
+                  (if (enum=? kind k-const)
+                      (let ((cv (const-instr-value def-ins)))
+                        (if (none? cv)
+                            #none
+                            (cv-struct-type cv)))
+                      (if (enum=? kind k-freevar)
+                          (let ((parent-idx (g-parent g fidx)))
+                            (if (none? parent-idx)
+                                #none
+                                (let ((captured (captured-parent-value def-ins state g fidx)))
+                                  (if (none? captured)
+                                      #none
+                                      (struct-type-of-value
+                                        (val-id captured)
+                                        (value-defs-of (dict-get (dict-get state parent-idx) "func"))
+                                        state
+                                        g
+                                        parent-idx)))))
+                          (if (enum=? kind k-phi)
+                              (match payload
+                                ((: phi-payload incomings)
+                                 (fold-list
+                                   (lambda (acc inc)
+                                     (if (none? acc)
+                                         #none
+                                         (match inc
+                                           ((: incoming v pred)
+                                            (let ((resolved (struct-type-of-value (val-id v) value-defs state g fidx)))
+                                              (if (none? resolved)
+                                                  #none
+                                                  (if (boolean-not (struct-type-same? acc resolved))
+                                                      #none
+                                                      acc)))))))
+                                   #none
+                                   incomings)))
+                              #none)))))))))
+
+      (enum-type-of-value
+       (lambda (value-id value-defs state g fidx)
+         (let ((def-ins (dict-get value-defs value-id #none)))
+           (if (none? def-ins)
+               #none
+               (match def-ins
+                 ((: instr kind result payload)
+                  (if (enum=? kind k-const)
+                      (let ((cv (const-instr-value def-ins)))
+                        (if (none? cv)
+                            #none
+                            (cv-enum-type cv)))
+                      (if (enum=? kind k-freevar)
+                          (let ((parent-idx (g-parent g fidx)))
+                            (if (none? parent-idx)
+                                #none
+                                (let ((captured (captured-parent-value def-ins state g fidx)))
+                                  (if (none? captured)
+                                      #none
+                                      (enum-type-of-value
+                                        (val-id captured)
+                                        (value-defs-of (dict-get (dict-get state parent-idx) "func"))
+                                        state
+                                        g
+                                        parent-idx)))))
+                          (if (enum=? kind k-phi)
+                              (match payload
+                                ((: phi-payload incomings)
+                                 (fold-list
+                                   (lambda (acc inc)
+                                     (if (none? acc)
+                                         #none
+                                         (match inc
+                                           ((: incoming v pred)
+                                            (let ((resolved (enum-type-of-value (val-id v) value-defs state g fidx)))
+                                              (if (none? resolved)
+                                                  #none
+                                                  (if (boolean-not (enum-type-same? acc resolved))
+                                                      #none
+                                                      acc)))))))
+                                   #none
+                                   incomings)))
+                              #none)))))))))
+
+      ;; ------------------------------------------------------------------
+      ;; Instruction fact derivation.
+      ;; ------------------------------------------------------------------
+      (phi-fact
+       (lambda (incomings facts)
+         (fold-list
+           (lambda (acc inc)
+             (match inc
+               ((: incoming v pred) (join acc (dict-get facts (val-id v) bottom) 0))))
+           bottom
+           incomings)))
+
+      (element-join
+       (lambda (args facts)
+         (fold-list
+           (lambda (acc a)
+             (join acc (dict-get facts (val-id a) bottom) 0))
+           bottom
+           args)))
+
+      (dict-container
+       (lambda (entries facts value-defs)
+         (let ((walked
+                (fold-list
+                  (lambda (st e)
+                    (let ((element (list-nth st 0))
+                          (emap (list-nth st 1))
+                          (complete (list-nth st 2)))
+                      (match e
+                        ((: cfg-entry k v)
+                         (let ((item-fact (dict-get facts (val-id v) bottom)))
+                           (let ((key (constant-value-of k value-defs)))
+                             (let ((element2 (join element item-fact 0)))
+                               (if (none? key)
+                                   (list element2 emap #f)
+                                   (list
+                                     element2
+                                     (dict-with emap (const-value-key key) (fact-entry key item-fact))
+                                     complete)))))))))
+                  (list bottom (dict) #t)
+                  entries)))
+           (let ((element (list-nth walked 0))
+                 (emap (list-nth walked 1))
+                 (complete (list-nth walked 2)))
+             (let ((sorted
+                    (sort-list
+                      (lambda (x y)
+                        (string<? (const-value-key (entry-key x)) (const-value-key (entry-key y))))
+                      (dict-values emap))))
+               (container-fact element sorted complete))))))
+
+      (dict-get-fact
+       (lambda (ins receiver facts value-defs)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op args)
+               (let ((default
+                      (if (integer>=? (list-length args) 3)
+                          (dict-get facts (val-id (list-nth args 2)) bottom)
+                          bottom))
+
+                     (key (constant-value-of (list-nth args 1) value-defs)))
+                 (let ((exact
+                        (if (none? key)
+                            #none
+                            (exact-entry-fact receiver key default))))
+                   (if (boolean-not (none? exact))
+                       exact
+                       (let ((entry
+                              (if (none? key)
+                                  (element-fact receiver)
+                                  (entry-fact receiver key))))
+                         (join default entry 0)))))))))))
+
+      (dict-with-fact
+       (lambda (receiver args facts value-defs)
+         (let ((value (dict-get facts (val-id (list-nth args 2)) bottom))
+               (container (fact-container receiver)))
+           (if (none? container)
+               (type-fact "dict" #none #none (list) (container-fact any (list) #f))
+               (let ((key (constant-value-of (list-nth args 1) value-defs)))
+                 (if (none? key)
+                     (let ((entries
+                            (map-list
+                              (lambda (e)
+                                (fact-entry (entry-key e) (join (entry-value e) value 0)))
+                              (container-entries container))))
+                       (type-fact
+                         "dict"
+                         #none
+                         #none
+                         (list)
+                         (container-fact (join (container-element container) value 0) entries #f)))
+                     (let ((merged
+                            (fold-list
+                              (lambda (d e)
+                                (dict-with d (const-value-key (entry-key e)) e))
+                              (dict)
+                              (container-entries container))))
+                       (let ((merged2 (dict-with merged (const-value-key key) (fact-entry key value))))
+                         (let ((entries
+                                (sort-list
+                                  (lambda (x y)
+                                    (string<? (const-value-key (entry-key x)) (const-value-key (entry-key y))))
+                                  (dict-values merged2))))
+                           (type-fact
+                             "dict"
+                             #none
+                             #none
+                             (list)
+                             (container-fact
+                               (join (container-element container) value 0)
+                               entries
+                               (container-complete? container))))))))))))
+
+      (dict-without-fact
+       (lambda (receiver args value-defs)
+         (let ((container (fact-container receiver)))
+           (if (none? container)
+               (known "dict")
+               (let ((key (constant-value-of (list-nth args 1) value-defs)))
+                 (if (none? key)
+                     (type-fact
+                       "dict"
+                       #none
+                       #none
+                       (list)
+                       (container-fact (container-element container) (container-entries container) #f))
+                     (let ((key-key (const-value-key key)))
+                       (let ((entries
+                              (filter-list
+                                (lambda (e)
+                                  (string!=? (const-value-key (entry-key e)) key-key))
+                                (container-entries container))))
+                         (type-fact
+                           "dict"
+                           #none
+                           #none
+                           (list)
+                           (container-fact
+                             (container-element container)
+                             entries
+                             (container-complete? container)))))))))))
+
+      ;; Pair the args of a dict builtin into cfg-entry structs.
+      (pair-args
+       (lambda (args)
+         (map-list
+           (lambda (i)
+             (cfg-entry (list-nth args (integer* 2 i)) (list-nth args (integer+ (integer* 2 i) 1))))
+           (range 0 (integer/ (list-length args) 2)))))
+
+      (container-result-fact
+       (lambda (ins result-kind facts value-defs)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op args)
+               (if (or (string=? op "list")
+                       (string=? op "vector")
+                       (string=? op "set"))
+                   (type-fact result-kind #none #none (list) (container-fact (element-join args facts) (list) #f))
+                   (if (string=? op "dict")
+                       (type-fact "dict" #none #none (list) (dict-container (pair-args args) facts value-defs))
+                       (if (and (string=? op "vector-fill")
+                                (integer>=? (list-length args) 2))
+                           (let ((count (constant-value-of (list-nth args 0) value-defs)))
+                             (let ((empty
+                                    (if (none? count)
+                                        #f
+                                        (cv-int-zero? count))))
+                               (let ((element
+                                      (if empty
+                                          bottom
+                                          (dict-get facts (val-id (list-nth args 1)) bottom))))
+                                 (type-fact "vector" #none #none (list) (container-fact element (list) #f)))))
+                           (let ((receiver
+                                  (if (integer>? (list-length args) 0)
+                                      (dict-get facts (val-id (list-nth args 0)) bottom)
+                                      bottom)))
+                             (if (boolean-not (none? (dict-get element-preserving-ops op #none)))
+                                 (type-fact result-kind #none #none (list) (fact-container receiver))
+                                 (if (boolean-not (none? (dict-get element-add-ops op #none)))
+                                     (let ((value (dict-get facts (val-id (list-last args)) bottom)))
+                                       (type-fact
+                                         result-kind
+                                         #none
+                                         #none
+                                         (list)
+                                         (container-fact (join (element-fact receiver) value 0) (list) #f)))
+                                     (if (and (or (string=? op "list-concat")
+                                                  (string=? op "vector-concat"))
+                                              (integer>=? (list-length args) 2))
+                                         (let ((other (dict-get facts (val-id (list-nth args 1)) bottom)))
+                                           (type-fact
+                                             result-kind
+                                             #none
+                                             #none
+                                             (list)
+                                             (container-fact
+                                               (join (element-fact receiver) (element-fact other) 0)
+                                               (list)
+                                               #f)))
+                                         (if (and (or (string=? op "set-union")
+                                                      (string=? op "set-intersection")
+                                                      (string=? op "set-difference"))
+                                                  (integer>=? (list-length args) 2))
+                                             (let ((other (dict-get facts (val-id (list-nth args 1)) bottom)))
+                                               (type-fact
+                                                 "set"
+                                                 #none
+                                                 #none
+                                                 (list)
+                                                 (container-fact
+                                                   (join (element-fact receiver) (element-fact other) 0)
+                                                   (list)
+                                                   #f)))
+                                             (if (and (string=? op "dict-with")
+                                                      (integer>=? (list-length args) 3))
+                                                 (dict-with-fact receiver args facts value-defs)
+                                                 (if (and (string=? op "dict-without")
+                                                          (integer>=? (list-length args) 2))
+                                                     (dict-without-fact receiver args value-defs)
+                                                     (if (and (string=? op "dict-merge")
+                                                              (integer>=? (list-length args) 2))
+                                                         (let ((other
+                                                                (dict-get facts (val-id (list-nth args 1)) bottom)))
+                                                           (if (fact-bottom? other)
+                                                               bottom
+                                                               (type-fact
+                                                                 "dict"
+                                                                 #none
+                                                                 #none
+                                                                 (list)
+                                                                 (join-container
+                                                                   (fact-container receiver)
+                                                                   (fact-container other)
+                                                                   0))))
+                                                         (let ((ek (dict-get element-kind-ops op #none)))
+                                                           (if (boolean-not (none? ek))
+                                                               (type-fact
+                                                                 result-kind
+                                                                 #none
+                                                                 #none
+                                                                 (list)
+                                                                 (container-fact (known ek) (list) #f))
+                                                               (known result-kind))))))))))))))))))))
+
+      (builtin-fact
+       (lambda (ins facts value-defs fidx g state)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op args)
+               (let ((first-id
+                      (if (integer>? (list-length args) 0)
+                          (val-id (list-nth args 0))
+                          #none)))
+                 (if (and (boolean-not (none? (dict-get element-read-ops op #none)))
+                          (boolean-not (none? first-id)))
+                     (element-fact (dict-get facts first-id bottom))
+                     (if (and (string=? op "dict-get")
+                              (integer>=? (list-length args) 3))
+                         (dict-get-fact ins (dict-get facts first-id bottom) facts value-defs)
+                         (if (and (boolean-not (none? (dict-get struct-preserving-ops op #none)))
+                                  (boolean-not (none? first-id)))
+                             (let ((receiver (dict-get facts first-id bottom)))
+                               (if (fact-struct? receiver)
+                                   receiver
+                                   any))
+                             (let ((result-kind (dict-get container-result-kind op #none)))
+                               (if (boolean-not (none? result-kind))
+                                   (container-result-fact ins result-kind facts value-defs)
+                                   (let ((sig (dict-get builtin-type-signatures op #none)))
+                                     (if (and (boolean-not (none? sig))
+                                              (boolean-not (none? (list-nth sig 1))))
+                                         (known (list-nth sig 1))
+                                         any))))))))))))))
+
+      (free-var-fact
+       (lambda (ins state g fidx)
+         (let ((parent-idx (g-parent g fidx)))
+           (if (none? parent-idx)
+               bottom
+               (let ((captured (captured-parent-value ins state g fidx)))
+                 (if (none? captured)
+                     bottom
+                     (dict-get (dict-get (dict-get state parent-idx) "value-facts") (val-id captured) bottom)))))))
+
+      (instr-fact
+       (lambda (ins facts param-facts info info-of value-defs fidx g state)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-const)
+                (match payload
+                  ((: const-payload cv) (limit-fact-depth (fact-for-const cv) 0)))
+                (if (enum=? kind k-struct)
+                    (match payload
+                      ((: struct-payload st args) (known-struct st)))
+                    (if (enum=? kind k-enum)
+                        (match payload
+                          ((: enum-payload et variant) (known-enum et)))
+                        (if (enum=? kind k-struct-get-i)
+                            any
+                            (if (enum=? kind k-struct-with-i)
+                                (match payload
+                                  ((: struct-with-payload st index value)
+                                   (let ((receiver (dict-get facts (val-id st) bottom)))
+                                     (if (fact-struct? receiver)
+                                         receiver
+                                         any))))
+                                (if (enum=? kind k-list)
+                                    (match payload
+                                      ((: args-payload args)
+                                       (type-fact
+                                         "list"
+                                         #none
+                                         #none
+                                         (list)
+                                         (container-fact (element-join args facts) (list) #f))))
+                                    (if (enum=? kind k-vector)
+                                        (match payload
+                                          ((: args-payload args)
+                                           (type-fact
+                                             "vector"
+                                             #none
+                                             #none
+                                             (list)
+                                             (container-fact (element-join args facts) (list) #f))))
+                                        (if (enum=? kind k-set)
+                                            (match payload
+                                              ((: args-payload args)
+                                               (type-fact
+                                                 "set"
+                                                 #none
+                                                 #none
+                                                 (list)
+                                                 (container-fact (element-join args facts) (list) #f))))
+                                            (if (enum=? kind k-dict)
+                                                (match payload
+                                                  ((: dict-payload entries)
+                                                   (type-fact
+                                                     "dict"
+                                                     #none
+                                                     #none
+                                                     (list)
+                                                     (dict-container entries facts value-defs))))
+                                                (if (enum=? kind k-phi)
+                                                    (match payload
+                                                      ((: phi-payload incomings) (phi-fact incomings facts)))
+                                                    (if (enum=? kind k-param)
+                                                        (match payload
+                                                          ((: param-payload index name)
+                                                           (if (integer<? index (list-length param-facts))
+                                                               (let ((fact (list-nth param-facts index)))
+                                                                 (if (and (func-is-variadic (dict-get info "func"))
+                                                                          (integer=?
+                                                                            index
+                                                                            (integer-
+                                                                              (func-param-count (dict-get info "func"))
+                                                                              1))
+                                                                          (boolean-not (none? (fact-container fact))))
+                                                                     (known (fact-kind fact))
+                                                                     fact))
+                                                               bottom)))
+                                                        (if (enum=? kind k-freevar)
+                                                            (free-var-fact ins state g fidx)
+                                                            (if (enum=? kind k-call)
+                                                                (match payload
+                                                                  ((: call-payload fn args)
+                                                                   (let ((callees
+                                                                          (dict-get
+                                                                            (dict-get info "callee-of-value")
+                                                                            (val-id fn)
+                                                                            (dict))))
+                                                                     (if (or (integer=? (dict-length callees) 0)
+                                                                             (callee-may-be-unknown info (val-id fn)))
+                                                                         any
+                                                                         (fold-list
+                                                                           (lambda (acc callee-id)
+                                                                             (join
+                                                                               acc
+                                                                               (dict-get
+                                                                                 (dict-get state callee-id)
+                                                                                 "return-fact")
+                                                                               0))
+                                                                           bottom
+                                                                           (dict-keys callees))))))
+                                                                (if (enum=? kind k-apply)
+                                                                    (match payload
+                                                                      ((: apply-payload fn arg-list)
+                                                                       (apply-result-fact fn info state)))
+                                                                    (if (enum=? kind k-builtin)
+                                                                        (builtin-fact ins facts value-defs fidx g state)
+                                                                        bottom)))))))))))))))))))
+
+      ;; ------------------------------------------------------------------
+      ;; Intraprocedural propagation and edge refinement.
+      ;; ------------------------------------------------------------------
+      (set-callee-ids
+       (lambda (state g)
+         (fold-list
+           (lambda (st idx)
+             (let ((info (dict-get st idx)))
+               (dict-with st idx (dict-with info "callee-ids" (all-callee-ids info)))))
+           state
+           (range 0 (g-count g)))))
+
+      ;; Join a dict of value-id -> fact into an accumulator, joining values
+      ;; present in both.
+      (join-facts-into
+       (lambda (acc d)
+         (fold-list
+           (lambda (inner k)
+             (if (dict-has? inner k)
+                 (dict-with inner k (join (dict-get inner k) (dict-get d k) 0))
+                 (dict-with inner k (dict-get d k))))
+           acc
+           (dict-keys d))))
+
+      (entry-facts
+       (lambda (blk param-facts)
+         (fold-list
+           (lambda (acc ins)
+             (match ins
+               ((: instr kind result payload)
+                (if (enum=? kind k-param)
+                    (match payload
+                      ((: param-payload index name)
+                       (if (integer<? index (list-length param-facts))
+                           (dict-with acc (val-id result) (list-nth param-facts index))
+                           acc)))
+                    acc))))
+           (dict)
+           (block-instrs blk))))
+
+      (outgoing-facts
+       (lambda (blk facts)
+         (fold-list
+           (lambda (acc ins)
+             (match ins
+               ((: instr kind result payload)
+                (if (none? result)
+                    acc
+                    (let ((rid (val-id result)))
+                      (if (dict-has? facts rid)
+                          (dict-with acc rid (dict-get facts rid))
+                          acc))))))
+           (dict)
+           (block-instrs blk))))
+
+      (instance-test-refinement
+       (lambda (ins value-defs state g fidx)
+         (if (none? ins)
+             #none
+             (match ins
+               ((: instr kind result payload)
+                (if (enum=? kind k-builtin)
+                    (match payload
+                      ((: builtin-payload op args)
+                       (if (integer=? (list-length args) 2)
+                           (if (string=? op "struct-is-instance?")
+                               (let ((st (struct-type-of-value (val-id (list-nth args 1)) value-defs state g fidx)))
+                                 (if (none? st)
+                                     #none
+                                     (list (val-id (list-nth args 0)) (known-struct st))))
+                               (if (string=? op "enum-is-instance?")
+                                   (let ((et (enum-type-of-value (val-id (list-nth args 1)) value-defs state g fidx)))
+                                     (if (none? et)
+                                         #none
+                                         (list (val-id (list-nth args 0)) (known-enum et))))
+                                   #none))
+                           #none)))
+                    #none))))))
+
+      (phi-true-edge-refinement
+       (lambda (phi value-defs state g fidx)
+         (match phi
+           ((: instr kind result payload)
+            (match payload
+              ((: phi-payload incomings)
+               (let ((walked
+                      (fold-list
+                        (lambda (acc inc)
+                          (if (boolean-not (list-nth acc 0))
+                              acc
+                              (match inc
+                                ((: incoming v pred)
+                                 (let ((candidate
+                                        (instance-test-refinement
+                                          (dict-get value-defs (val-id v) #none)
+                                          value-defs
+                                          state
+                                          g
+                                          fidx)))
+                                   (if (boolean-not (none? candidate))
+                                       (if (boolean-not (none? (list-nth acc 1)))
+                                           (list #f (list-nth acc 1))
+                                           (list #t candidate))
+                                       (if (is-constant-false (dict-get value-defs (val-id v) #none))
+                                           acc
+                                           (list #f (list-nth acc 1)))))))))
+                        (list #t #none)
+                        incomings)))
+                 (if (list-nth walked 0)
+                     (list-nth walked 1)
+                     #none))))))))
+
+      (true-edge-refinement
+       (lambda (pred succ value-defs state g fidx)
+         (let ((tm (block-terminator pred)))
+           (if (none? tm)
+               #none
+               (match tm
+                 ((: term kind payload)
+                  (if (enum=? kind t-branch)
+                      (match payload
+                        ((: branch-payload cond true false)
+                         (if (integer=? true (block-id succ))
+                             (let ((cond-instr (dict-get value-defs (val-id cond) #none)))
+                               (if (none? cond-instr)
+                                   #none
+                                   (match cond-instr
+                                     ((: instr ickind iresult ipayload)
+                                      (if (enum=? ickind k-phi)
+                                          (phi-true-edge-refinement cond-instr value-defs state g fidx)
+                                          (instance-test-refinement cond-instr value-defs state g fidx))))))
+                             #none)))
+                      #none)))))))
+
+      (block-incoming
+       (lambda (blk preds-map facts param-facts value-defs state g fidx by-id)
+         (let ((pred-ids (dict-get preds-map (block-id blk) (list))))
+           (if (list-null? pred-ids)
+               (entry-facts blk param-facts)
+               (fold-list
+                 (lambda (acc pred-id)
+                   (let ((pred (dict-get by-id pred-id #none)))
+                     (if (none? pred)
+                         acc
+                         (let ((pred-facts (outgoing-facts pred facts)))
+                           (let ((refinement (true-edge-refinement pred blk value-defs state g fidx)))
+                             (let ((pred-facts2
+                                    (if (none? refinement)
+                                        pred-facts
+                                        (dict-with pred-facts (list-nth refinement 0) (list-nth refinement 1)))))
+                               (join-facts-into acc pred-facts2)))))))
+                 (dict)
+                 pred-ids)))))
+
+      ;; Compute the type fact of every SSA value in a function.
+      (intra-propagate
+       (lambda (info state g fidx)
+         (let ((func (dict-get info "func")))
+           (let ((value-defs (value-defs-of func))
+                 (blocks (func-blocks func)))
+             (let ((entry-id (block-id (list-first blocks)))
+                   (by-id (blocks-by-id blocks))
+                   (preds-map (predecessors-by-block blocks (block-id (list-first blocks))))
+                   (param-facts (dict-get info "param-facts")))
+               (let ((loop
+                      (lambda (facts)
+                        (let ((r
+                               (fold-list
+                                 (lambda (acc blk)
+                                   (let ((facts-cur (list-nth acc 0))
+                                         (changed (list-nth acc 1)))
+                                     (let ((block-facts
+                                            (dict-merge
+                                              facts-cur
+                                              (block-incoming blk
+                                                              preds-map
+                                                              facts-cur
+                                                              param-facts
+                                                              value-defs
+                                                              state
+                                                              g
+                                                              fidx
+                                                              by-id))))
+                                       (let ((after
+                                              (fold-list
+                                                (lambda (st ins)
+                                                  (match ins
+                                                    ((: instr kind result payload)
+                                                     (if (none? result)
+                                                         st
+                                                         (let ((rid (val-id result)))
+                                                           (let ((new-fact
+                                                                  (limit-fact-depth
+                                                                    (instr-fact
+                                                                      ins
+                                                                      (list-nth st 0)
+                                                                      param-facts
+                                                                      info
+                                                                      state
+                                                                      value-defs
+                                                                      fidx
+                                                                      g
+                                                                      state)
+                                                                    0)))
+                                                             (let ((bf2 (dict-with (list-nth st 0) rid new-fact)))
+                                                               (let ((facts2 (list-nth st 1))
+                                                                     (changed2 (list-nth st 2)))
+                                                                 (if (boolean-not
+                                                                       (and (dict-has? facts2 rid)
+                                                                            (fact-equal?
+                                                                              (dict-get facts2 rid)
+                                                                              new-fact)))
+                                                                     (list bf2 (dict-with facts2 rid new-fact) #t)
+                                                                     (list bf2 facts2 changed2))))))))))
+                                                (list block-facts facts-cur changed)
+                                                (block-instrs blk))))
+                                         (list (list-nth after 1) (list-nth after 2))))))
+                                 (list facts #f)
+                                 blocks)))
+                          (if (list-nth r 1)
+                              (loop (list-nth r 0))
+                              (list-nth r 0))))))
+                 (loop (dict))))))))
+
+      ;; ------------------------------------------------------------------
+      ;; Input signatures, memoised intrapropagation, and the fixed point.
+      ;; ------------------------------------------------------------------
+      (str-join
+       (lambda (xs sep)
+         (fold-list
+           (lambda (acc x)
+             (if (string=? acc "")
+                 x
+                 (string-concat acc sep x)))
+           ""
+           xs)))
+
+      (bool-string
+       (lambda (b)
+         (if b "1" "0")))
+
+      (sorted-id-keys
+       (lambda (s)
+         (sort-list integer<? (dict-keys s))))
+
+      (set-difference-ids
+       (lambda (a b)
+         (sort-list
+           integer<?
+           (filter-list
+             (lambda (k)
+               (boolean-not (dict-has? b k)))
+             (dict-keys a)))))
+
+      ;; Captured parent (value id + fact key) entries, as a canonical string.
+      (parent-facts-string
+       (lambda (info state g fidx)
+         (let ((parent-idx (g-parent g fidx)))
+           (if (none? parent-idx)
+               ""
+               (let ((pfacts (dict-get (dict-get state parent-idx) "value-facts")))
+                 (let ((ids
+                        (fold-list
+                          (lambda (acc blk)
+                            (fold-list
+                              (lambda (inner ins)
+                                (match ins
+                                  ((: instr kind result payload)
+                                   (if (enum=? kind k-freevar)
+                                       (let ((captured (captured-parent-value ins state g fidx)))
+                                         (if (none? captured)
+                                             inner
+                                             (dict-with inner (val-id captured) #t)))
+                                       inner))))
+                              acc
+                              (block-instrs blk)))
+                          (dict)
+                          (func-blocks (dict-get info "func")))))
+                   (str-join
+                     (map-list
+                       (lambda (vid)
+                         (string-concat (integer->string vid) ":" (fact-key (dict-get pfacts vid bottom))))
+                       (sorted-id-keys ids))
+                     ",")))))))
+
+      (input-signature
+       (lambda (info state g fidx)
+         (let ((parent-idx (g-parent g fidx)))
+           (string-concat
+             "P["
+             (str-join (map-list fact-key (dict-get info "param-facts")) ",")
+             "]C["
+             (str-join
+               (map-list
+                 (lambda (callee-id)
+                   (string-concat
+                     (integer->string callee-id)
+                     ":"
+                     (fact-key (dict-get (dict-get state callee-id) "return-fact"))))
+                 (sorted-id-keys (dict-get info "callee-ids")))
+               ",")
+             "]PF["
+             (parent-facts-string info state g fidx)
+             "]PU["
+             (if (none? parent-idx)
+                 ""
+                 (str-join
+                   (map-list integer->string (sorted-id-keys (dict-get (dict-get state parent-idx) "unknown-of-value")))
+                   ","))
+             "]UP["
+             (str-join (map-list bool-string (dict-get info "param-callee-unknown")) "")
+             "]UV["
+             (str-join (map-list integer->string (sorted-id-keys (dict-get info "unknown-of-value"))) ",")
+             "]"))))
+
+      (intra-propagate-memoised
+       (lambda (info state g fidx)
+         (let ((sig (input-signature info state g fidx)))
+           (if (integer? 0)
+               ; placeholder to keep if shape simple
+               (if (and (boolean-not (none? (dict-get info "input-signature")))
+                        (string=? (dict-get info "input-signature") sig))
+                   (list (dict-get info "value-facts") info)
+                   (let ((facts (intra-propagate info state g fidx)))
+                     (let ((info2 (dict-with (dict-with info "input-signature" sig) "value-facts" facts)))
+                       (list facts info2))))
+               (list (dict-get info "value-facts") info)))))
+
+      (is-fact-maps-different
+       (lambda (a b)
+         (boolean-not (fact-maps-equal? a b))))
+
+      ;; Enqueue ids in program order that are not already queued.
+      (enqueue-order
+       (lambda (wl queued ids)
+         (fold-list
+           (lambda (acc id)
+             (if (dict-has? (list-nth acc 1) id)
+                 acc
+                 (list (list-append (list-nth acc 0) id) (dict-with (list-nth acc 1) id #t))))
+           (list wl queued)
+           ids)))
+
+      ;; Process one function in the fixed-point worklist.
+      (pffp-one
+       (lambda (st func-id rest-wl queued moving given-up steps2 budget g scc-of grounded callers-of children-of)
+         (let ((queued2 (dict-without queued func-id)))
+           (let ((info (dict-get st func-id)))
+             (let ((prev-facts (dict-get info "value-facts")))
+               (let ((im (intra-propagate-memoised info st g func-id)))
+                 (let ((facts (list-nth im 0))
+                       (info1 (list-nth im 1)))
+                   (let ((st1 (dict-with st func-id info1)))
+                     (let ((pca (propagate-call-args st1 func-id facts scc-of grounded)))
+                       (let ((st2 (list-nth pca 0))
+                             (callee-changed (list-nth pca 1)))
+                         (let ((prf (propagate-return-fact (dict-get st2 func-id) st2 facts)))
+                           (let ((return-changed (list-nth prf 0))
+                                 (info2 (list-nth prf 1)))
+                             (let ((st3 (dict-with st2 func-id info2)))
+                               (let ((facts-differ (is-fact-maps-different facts prev-facts)))
+                                 (let ((moving2
+                                        (if (or facts-differ
+                                                return-changed)
+                                            (set-add (dict-without moving func-id) func-id)
+                                            (dict-without moving func-id))))
+                                   (let ((e1 (enqueue-order rest-wl queued2 (sorted-id-keys callee-changed))))
+                                     (let ((e2
+                                            (if return-changed
+                                                (enqueue-order
+                                                  (list-nth e1 0)
+                                                  (list-nth e1 1)
+                                                  (sorted-id-keys (dict-get callers-of func-id (dict))))
+                                                e1)))
+                                       (let ((e3
+                                              (if facts-differ
+                                                  (enqueue-order
+                                                    (list-nth e2 0)
+                                                    (list-nth e2 1)
+                                                    (sorted-id-keys (dict-get children-of func-id (dict))))
+                                                  e2)))
+                                         (list
+                                           st3
+                                           (list-nth e3 0)
+                                           (list-nth e3 1)
+                                           moving2
+                                           given-up
+                                           steps2
+                                           budget)))))))))))))))))))
+
+      ;; Iterate interprocedural parameter-fact and return-fact propagation.
+      (propagate-to-fixed-point
+       (lambda (state g scc-of grounded)
+         (let ((deps (dependency-edges g state scc-of)))
+           (let ((callers-of (list-nth deps 0))
+                 (children-of (list-nth deps 1)))
+             (let ((all-ids (range 0 (g-count g)))
+                   (budget0 (integer* max-analysis-steps-per-function (g-count g))))
+               (let ((loop
+                      (lambda (st worklist queued moving given-up steps budget)
+                        (if (list-null? worklist)
+                            st
+                            (let ((steps2 (integer+ steps 1)))
+                              (if (integer>? steps2 budget)
+                                  (let ((candidates (set-difference-ids moving given-up)))
+                                    (if (list-null? candidates)
+                                        (saturate-all st g)
+                                        (let ((sm (saturate-moving st g scc-of candidates)))
+                                          (loop
+                                            (list-nth sm 1)
+                                            all-ids
+                                            (fold-list
+                                              (lambda (d id)
+                                                (dict-with d id #t))
+                                              (dict)
+                                              all-ids)
+                                            (dict)
+                                            (set-union given-up (list-nth sm 0))
+                                            0
+                                            budget0))))
+                                  (let ((r
+                                         (pffp-one
+                                           st
+                                           (list-first worklist)
+                                           (list-rest worklist)
+                                           queued
+                                           moving
+                                           given-up
+                                           steps2
+                                           budget
+                                           g
+                                           scc-of
+                                           grounded
+                                           callers-of
+                                           children-of)))
+                                    (loop
+                                      (list-nth r 0)
+                                      (list-nth r 1)
+                                      (list-nth r 2)
+                                      (list-nth r 3)
+                                      (list-nth r 4)
+                                      (list-nth r 5)
+                                      (list-nth r 6)))))))))
+                 (loop
+                   state
+                   all-ids
+                   (fold-list
+                     (lambda (d id)
+                       (dict-with d id #t))
+                     (dict)
+                     all-ids)
+                   (dict)
+                   (dict)
+                   0
+                   budget0)))))))
+
+      ;; Saturate parameters reached by an unknown external argument.
+      (saturate-unknown-externals
+       (lambda (state g scc-of grounded)
+         (let ((per-func
+                (lambda (cur idx)
+                  (let ((info (dict-get cur idx)))
+                    (let ((pc (func-param-count (dict-get info "func"))))
+                      (let ((r
+                             (fold-list
+                               (lambda (acc index)
+                                 (let ((st (list-nth acc 0))
+                                       (sat (list-nth acc 1)))
+                                   (let ((info2 (dict-get st idx)))
+                                     (let ((ext (dict-get info2 "external-param-facts"))
+                                           (present (dict-get info2 "external-param-present")))
+                                       (let ((bottom-case
+                                              (and (list-nth present index)
+                                                   (fact-bottom? (list-nth ext index)))))
+                                         (let ((info3
+                                                (if bottom-case
+                                                    (dict-with info2 "external-param-facts" (list-with ext index any))
+                                                    info2))
+
+                                               (sat1 (if bottom-case #t sat)))
+                                           (let ((punk (dict-get info3 "param-callee-unknown"))
+                                                 (pcal (dict-get info3 "param-callees")))
+                                             (let ((flag-case
+                                                    (and (list-nth present index)
+                                                         (boolean-not (list-nth punk index))
+                                                         (integer=? (dict-length (list-nth pcal index)) 0))))
+                                               (let ((info4
+                                                      (if flag-case
+                                                          (dict-with
+                                                            info3
+                                                            "param-callee-unknown"
+                                                            (list-with punk index #t))
+                                                          info3))
+
+                                                     (sat2 (if flag-case #t sat1)))
+                                                 (let ((info5
+                                                        (if bottom-case
+                                                            (dict-with
+                                                              info4
+                                                              "param-facts"
+                                                              (effective-param-facts info4 idx scc-of grounded))
+                                                            info4)))
+                                                   (list (dict-with st idx info5) sat2)))))))))))
+                               (list cur #f)
+                               (range 0 pc))))
+                        (list (list-nth r 1) (list-nth r 0))))))))
+           (let ((loop
+                  (lambda (st overall)
+                    (let ((processed
+                           (fold-list
+                             (lambda (acc idx)
+                               (let ((pr (per-func (list-nth acc 0) idx)))
+                                 (list
+                                   (list-nth pr 1)
+                                   (or (list-nth acc 1)
+                                       (list-nth pr 0)))))
+                             (list st #f)
+                             (range 0 (g-count g)))))
+                      (if (list-nth processed 1)
+                          (let ((st2 (propagate-to-fixed-point (list-nth processed 0) g scc-of grounded)))
+                            (loop st2 #t))
+                          (list overall (list-nth processed 0)))))))
+             (loop state #f)))))
+
+      ;; Saturate the parameters of every escaping function.
+      (saturate-escaped
+       (lambda (state g scc-of grounded)
+         (let ((escaping (escaping-functions g state)))
+           (if (integer=? (dict-length escaping) 0)
+               (list #f state)
+               (let ((walked
+                      (fold-list
+                        (lambda (acc idx)
+                          (if (boolean-not (dict-has? escaping idx))
+                              acc
+                              (let ((st (list-nth acc 0))
+                                    (changed (list-nth acc 1))
+                                    (info (dict-get (list-nth acc 0) idx))
+                                    (pc (func-param-count (dict-get (dict-get (list-nth acc 0) idx) "func"))))
+                                (let ((r
+                                       (fold-list
+                                         (lambda (fa index)
+                                           (let ((cur (list-nth fa 0))
+                                                 (fc (list-nth fa 1)))
+                                             (let ((i2 cur))
+                                               (let ((ext (dict-get i2 "external-param-facts"))
+                                                     (present (dict-get i2 "external-param-present"))
+                                                     (punk (dict-get i2 "param-callee-unknown")))
+                                                 (let ((ext-not-any (boolean-not (fact-any? (list-nth ext index)))))
+                                                   (let ((ext2
+                                                          (if ext-not-any
+                                                              (list-with ext index any)
+                                                              ext))
+
+                                                         (present2
+                                                          (if ext-not-any
+                                                              (list-with present index #t)
+                                                              present))
+
+                                                         (punk-flag (list-nth punk index))
+
+                                                         (punk2
+                                                          (if punk-flag
+                                                              punk
+                                                              (list-with punk index #t))))
+                                                     (let ((i3
+                                                            (dict-with
+                                                              (dict-with
+                                                                (dict-with i2 "external-param-facts" ext2)
+                                                                "external-param-present"
+                                                                present2)
+                                                              "param-callee-unknown"
+                                                              punk2)))
+                                                       (list
+                                                         i3
+                                                         (or fc
+                                                             ext-not-any
+                                                             (boolean-not punk-flag))))))))))
+                                         (list info #f)
+                                         (range 0 pc))))
+                                  (let ((info-after (list-nth r 0))
+                                        (func-changed (list-nth r 1)))
+                                    (let ((info5
+                                           (if func-changed
+                                               (dict-with
+                                                 info-after
+                                                 "param-facts"
+                                                 (effective-param-facts info-after idx scc-of grounded))
+                                               info-after)))
+                                      (list
+                                        (dict-with st idx info5)
+                                        (or changed
+                                            func-changed))))))))
+                        (list state #f)
+                        (range 0 (g-count g)))))
+                 (let ((changed (list-nth walked 1))
+                       (st2 (list-nth walked 0)))
+                   (if changed
+                       (list #t (propagate-to-fixed-point st2 g scc-of grounded))
+                       (list #f st2))))))))
+
+      ;; ------------------------------------------------------------------
+      ;; The constant-field domain.
+      ;; ------------------------------------------------------------------
+      (effective-param-fields
+       (lambda (external internal)
+         (if (none? external)
+             (if (none? internal)
+                 any-fields
+                 internal)
+             (if (none? internal)
+                 external
+                 (join-fields external internal)))))
+
+      (refresh-param-fields
+       (lambda (info)
+         (let ((ext (dict-get info "external-param-fields"))
+               (int (dict-get info "internal-param-fields")))
+           (dict-with
+             info
+             "param-fields"
+             (map-list
+               (lambda (i)
+                 (effective-param-fields (list-nth ext i) (list-nth int i)))
+               (range 0 (list-length ext)))))))
+
+      (constant-fields
+       (lambda (args value-defs)
+         (fold-list
+           (lambda (acc i)
+             (let ((definition (dict-get value-defs (val-id (list-nth args i)) #none)))
+               (let ((cv
+                      (if (none? definition)
+                          #none
+                          (const-instr-value definition))))
+                 (if (none? cv)
+                     acc
+                     (dict-with acc i cv)))))
+           (dict)
+           (range 0 (list-length args)))))
+
+      (call-result-fields
+       (lambda (info callee-value state)
+         (let ((callees (dict-get (dict-get info "callee-of-value") (val-id callee-value) (dict))))
+           (if (integer!=? (dict-length callees) 1)
+               any-fields
+               (if (callee-may-be-unknown info (val-id callee-value))
+                   any-fields
+                   (let ((callee-id (list-first (dict-keys callees))))
+                     (if (none? (dict-get state callee-id #none))
+                         any-fields
+                         (dict-get (dict-get state callee-id) "return-fields" any-fields))))))))
+
+      (field-facts-of-definition
+       (lambda (info definition value-defs current state g fidx)
+         (match definition
+           ((: instr kind result payload)
+            (if (enum=? kind k-struct)
+                (match payload
+                  ((: struct-payload st args) (constant-fields args value-defs)))
+                (if (enum=? kind k-phi)
+                    (match payload
+                      ((: phi-payload incomings)
+                       (fold-list
+                         (lambda (acc inc)
+                           (match inc
+                             ((: incoming v pred) (join-fields acc (dict-get current (val-id v) any-fields)))))
+                         any-fields
+                         incomings)))
+                    (if (enum=? kind k-param)
+                        (match payload
+                          ((: param-payload index name)
+                           (let ((pf (dict-get info "param-fields")))
+                             (if (and (integer>=? index 0)
+                                      (integer<? index (list-length pf)))
+                                 (list-nth pf index)
+                                 any-fields))))
+                        (if (enum=? kind k-call)
+                            (match payload
+                              ((: call-payload fn args) (call-result-fields info fn state)))
+                            any-fields))))))))
+
+      (local-field-facts
+       (lambda (info state value-defs g fidx)
+         (let ((initial
+                (fold-list
+                  (lambda (d vid)
+                    (dict-with d vid any-fields))
+                  (dict)
+                  (dict-keys value-defs))))
+           (let ((loop
+                  (lambda (current)
+                    (let ((r
+                           (fold-list
+                             (lambda (acc vid)
+                               (let ((facts
+                                      (field-facts-of-definition
+                                        info
+                                        (dict-get value-defs vid)
+                                        value-defs
+                                        (list-nth acc 0)
+                                        state
+                                        g
+                                        fidx)))
+                                 (if (dict=? facts (dict-get (list-nth acc 0) vid any-fields))
+                                     acc
+                                     (list (dict-with (list-nth acc 0) vid facts) #t))))
+                             (list current #f)
+                             (sorted-id-keys value-defs))))
+                      (if (list-nth r 1)
+                          (loop (list-nth r 0))
+                          (list-nth r 0))))))
+             (loop initial)))))
+
+      (return-fields
+       (lambda (info state value-fields g fidx)
+         (let ((walked
+                (fold-list
+                  (lambda (acc blk)
+                    (let ((tm (block-terminator blk)))
+                      (if (none? tm)
+                          acc
+                          (match tm
+                            ((: term kind payload)
+                             (let ((path
+                                    (if (enum=? kind t-return)
+                                        (match payload
+                                          ((: return-payload value) (dict-get value-fields (val-id value) any-fields)))
+                                        (if (enum=? kind t-tail-call)
+                                            (match payload
+                                              ((: tail-call-payload fn args) (call-result-fields info fn state)))
+                                            (if (enum=? kind t-tail-apply)
+                                                any-fields
+                                                (if (enum=? kind t-self-loop)
+                                                    (dict-get info "return-fields" any-fields)
+                                                    #none))))))
+                               (if (none? path)
+                                   acc
+                                   (if (none? acc)
+                                       path
+                                       (join-fields acc path)))))))))
+                  #none
+                  (func-blocks (dict-get info "func")))))
+           (if (none? walked)
+               any-fields
+               walked))))
+
+      (compute-field-facts
+       (lambda (info state g fidx)
+         (let ((previous-values (dict-get info "field-facts"))
+               (previous-return (dict-get info "return-fields"))
+               (value-defs (value-defs-of (dict-get info "func"))))
+           (let ((new-values (local-field-facts info state value-defs g fidx)))
+             (let ((new-return (return-fields info state new-values g fidx)))
+               (let ((info2 (dict-with (dict-with info "field-facts" new-values) "return-fields" new-return)))
+                 (list
+                   (or (boolean-not (dict=? previous-values new-values))
+                       (boolean-not (dict=? previous-return new-return)))
+                   info2)))))))
+
+      ;; Join each call argument's field facts into the callee's parameters.
+      ;; Returns (list changed-set new-state).
+      (propagate-field-args
+       (lambda (state fidx scc-of)
+         (let ((info (dict-get state fidx))
+               (sites (call-sites (dict-get state fidx) fidx scc-of))
+               (arg-facts (dict-get (dict-get state fidx) "field-facts")))
+           (fold-list
+             (lambda (acc site)
+               (let ((callee-id (list-nth site 0))
+                     (args (list-nth site 1))
+                     (internal (list-nth site 2)))
+                 (if (none? (dict-get (list-nth acc 0) callee-id #none))
+                     acc
+                     (let ((callee-info (dict-get (list-nth acc 0) callee-id))
+                           (key (if internal "internal-param-fields" "external-param-fields")))
+                       (let ((contributions (dict-get callee-info key)))
+                         (let ((r
+                                (fold-list
+                                  (lambda (st index)
+                                    (let ((cur (list-nth st 0))
+                                          (chg (list-nth st 1)))
+                                      (if (integer>=? index (list-length cur))
+                                          (list cur chg)
+                                          (let ((af (dict-get arg-facts (val-id (list-nth args index)) any-fields)))
+                                            (let ((existing (list-nth cur index)))
+                                              (let ((combined
+                                                     (if (none? existing)
+                                                         af
+                                                         (join-fields existing af))))
+                                                (if (and (boolean-not (none? existing))
+                                                         (dict=? combined existing))
+                                                    (list cur chg)
+                                                    (list (list-with cur index combined) #t))))))))
+                                  (list contributions #f)
+                                  (range 0 (list-length args)))))
+                           (if (list-nth r 1)
+                               (list
+                                 (dict-with (list-nth acc 0) callee-id (dict-with callee-info key (list-nth r 0)))
+                                 (set-add (list-nth acc 1) callee-id))
+                               acc)))))))
+             (list state (dict))
+             sites))))
+
+      (propagate-field-facts
+       (lambda (state g scc-of)
+         (let ((callers-of
+                (fold-list
+                  (lambda (acc idx)
+                    (fold-list
+                      (lambda (inner site)
+                        (let ((cid (list-nth site 0)))
+                          (dict-with inner cid (set-add (dict-get inner cid (dict)) idx))))
+                      acc
+                      (call-sites (dict-get state idx) idx scc-of)))
+                  (dict)
+                  (range 0 (g-count g)))))
+           (let ((all-ids (range 0 (g-count g))))
+             (let ((loop
+                    (lambda (st worklist queued)
+                      (if (list-null? worklist)
+                          st
+                          (let ((func-id (list-first worklist))
+                                (rest-wl (list-rest worklist)))
+                            (let ((queued2 (dict-without queued func-id)))
+                              (let ((info (dict-get st func-id)))
+                                (let ((info1 (refresh-param-fields info)))
+                                  (let ((st1 (dict-with st func-id info1)))
+                                    (let ((cf (compute-field-facts info1 st1 g func-id)))
+                                      (let ((st2 (dict-with st1 func-id (list-nth cf 1))))
+                                        (let ((pfa (propagate-field-args st2 func-id scc-of)))
+                                          (let ((st3 (list-nth pfa 0))
+                                                (args-changed (list-nth pfa 1)))
+                                            (let ((e1 (enqueue-order rest-wl queued2 (sorted-id-keys args-changed))))
+                                              (let ((e2
+                                                     (if (list-nth cf 0)
+                                                         (enqueue-order
+                                                           (list-nth e1 0)
+                                                           (list-nth e1 1)
+                                                           (sorted-id-keys (dict-get callers-of func-id (dict))))
+                                                         e1)))
+                                                (loop st3 (list-nth e2 0) (list-nth e2 1)))))))))))))))))
+               (loop
+                 state
+                 all-ids
+                 (fold-list
+                   (lambda (d id)
+                     (dict-with d id #t))
+                   (dict)
+                   all-ids)))))))
+
+      ;; ------------------------------------------------------------------
+      ;; The field-access rewrite and the function-tree rebuild.
+      ;; ------------------------------------------------------------------
+      (resolve-field-index
+       (lambda (ins facts value-defs)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op args)
+               (if (integer<? (list-length args) 2)
+                   #none
+                   (let ((receiver-fact (dict-get facts (val-id (list-nth args 0)) bottom)))
+                     (if (or (boolean-not (fact-struct? receiver-fact))
+                             (none? (fact-struct-type receiver-fact)))
+                         #none
+                         (let ((field-cv (constant-value-of (list-nth args 1) value-defs)))
+                           (if (none? field-cv)
+                               #none
+                               (let ((fname (cv-symbol-name field-cv)))
+                                 (if (none? fname)
+                                     #none
+                                     (struct-field-index (fact-struct-type receiver-fact) fname))))))))))))))
+
+      (foldable-field-constant
+       (lambda (info ins index value-defs)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op args)
+               (if (string!=? op "struct-get")
+                   #none
+                   (let ((receiver (list-nth args 0)))
+                     (let ((def (dict-get value-defs (val-id receiver) #none)))
+                       (if (and (boolean-not (none? def))
+                                (match def
+                                  ((: instr k2 r2 p2) (enum=? k2 k-struct))))
+                           #none
+                           (dict-get
+                             (dict-get (dict-get info "field-facts") (val-id receiver) any-fields)
+                             index
+                             #none)))))))))))
+
+      (remove-dead-consts
+       (lambda (fn candidates)
+         (let ((referenced (referenced-value-ids fn)))
+           (let ((dead
+                  (filter-list
+                    (lambda (id)
+                      (boolean-not (dict-has? referenced id)))
+                    (dict-keys candidates))))
+             (if (list-null? dead)
+                 fn
+                 (let ((dead-set
+                        (fold-list
+                          (lambda (d id)
+                            (dict-with d id #t))
+                          (dict)
+                          dead)))
+                   (func-with-blocks
+                     fn
+                     (map-list
+                       (lambda (blk)
+                         (block-with-instrs
+                           blk
+                           (filter-list
+                             (lambda (ins)
+                               (match ins
+                                 ((: instr kind result payload)
+                                  (boolean-not
+                                    (and (enum=? kind k-const)
+                                         (dict-has? dead-set (val-id result)))))))
+                             (block-instrs blk))))
+                       (func-blocks fn)))))))))
+
+      (rewrite-instr
+       (lambda (st ins block-facts info value-defs)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-builtin)
+                (match payload
+                  ((: builtin-payload op args)
+                   (if (boolean-not (none? (dict-get field-by-symbol-ops op #none)))
+                       (let ((index (resolve-field-index ins block-facts value-defs)))
+                         (if (none? index)
+                             (list (list-append (list-nth st 0) ins) (list-nth st 1) (list-nth st 2))
+                             (let ((constant (foldable-field-constant info ins index value-defs)))
+                               (let ((orphans (set-add (list-nth st 1) (val-id (list-nth args 1)))))
+                                 (if (boolean-not (none? constant))
+                                     (list
+                                       (list-append (list-nth st 0) (instr k-const result (const-payload constant)))
+                                       orphans
+                                       #t)
+                                     (let ((new-ins
+                                            (if (string=? op "struct-get")
+                                                (instr
+                                                  k-struct-get-i
+                                                  result
+                                                  (struct-get-payload (list-nth args 0) index))
+                                                (instr
+                                                  k-struct-with-i
+                                                  result
+                                                  (struct-with-payload (list-nth args 0) index (list-nth args 2))))))
+                                       (list (list-append (list-nth st 0) new-ins) orphans #t)))))))
+                       (list (list-append (list-nth st 0) ins) (list-nth st 1) (list-nth st 2)))))
+                (list (list-append (list-nth st 0) ins) (list-nth st 1) (list-nth st 2)))))))
+
+      (rewrite-field-access
+       (lambda (info facts state g fidx)
+         (let ((func (dict-get info "func")))
+           (let ((value-defs (value-defs-of func)))
+             (let ((blocks (func-blocks func)))
+               (let ((by-id (blocks-by-id blocks))
+                     (preds-map (predecessors-by-block blocks (block-id (list-first blocks)))))
+                 (let ((walked
+                        (fold-list
+                          (lambda (acc blk)
+                            (let ((block-facts
+                                   (dict-merge
+                                     facts
+                                     (block-incoming
+                                       blk
+                                       preds-map
+                                       facts
+                                       (dict-get info "param-facts")
+                                       value-defs
+                                       state
+                                       g
+                                       fidx
+                                       by-id))))
+                              (let ((r
+                                     (fold-list
+                                       (lambda (st ins)
+                                         (rewrite-instr st ins block-facts info value-defs))
+                                       (list (list) (dict) #f)
+                                       (block-instrs blk))))
+                                (list
+                                  (list-append (list-nth acc 0) (list (block-id blk) (list-nth r 0)))
+                                  (dict-merge (list-nth acc 1) (list-nth r 1))
+                                  (or (list-nth acc 2)
+                                      (list-nth r 2))))))
+                          (list (list) (dict) #f)
+                          blocks)))
+                   (let ((pairs (list-nth walked 0))
+                         (orphans (list-nth walked 1))
+                         (changed (list-nth walked 2)))
+                     (if (boolean-not changed)
+                         (list func #f)
+                         (let ((new-blocks
+                                (map-list
+                                  (lambda (pair)
+                                    (block-with-instrs (dict-get by-id (list-nth pair 0)) (list-nth pair 1)))
+                                  pairs)))
+                           (let ((new-func (func-with-blocks func new-blocks)))
+                             (let ((new-func2
+                                    (if (integer>? (dict-length orphans) 0)
+                                        (remove-dead-consts new-func orphans)
+                                        new-func)))
+                               (list new-func2 #t)))))))))))))
+
+      (rebuild-function-tree
+       (lambda (root rewritten)
+         (let ((walk
+                (lambda (fn idx)
+                  (let ((state
+                         (fold-list
+                           (lambda (st blk)
+                             (let ((r
+                                    (fold-list
+                                      (lambda (st2 ins)
+                                        (let ((cur-idx (list-nth st2 0))
+                                              (acc-ins (list-nth st2 1)))
+                                          (match ins
+                                            ((: instr kind result payload)
+                                             (if (enum=? kind k-closure)
+                                                 (match payload
+                                                   ((: closure-payload child-fn caps needs-patching)
+                                                    (let ((cw (walk child-fn cur-idx)))
+                                                      (list
+                                                        (list-nth cw 1)
+                                                        (list-append
+                                                          acc-ins
+                                                          (instr
+                                                            kind
+                                                            result
+                                                            (closure-payload (list-nth cw 0) caps needs-patching)))))))
+                                                 (list cur-idx (list-append acc-ins ins)))))))
+                                      (list (list-nth st 0) (list))
+                                      (block-instrs blk))))
+                               (list
+                                 (list-nth r 0)
+                                 (list-append (list-nth st 1) (block-with-instrs blk (list-nth r 1))))))
+                           (list (integer+ idx 1) (list))
+                           (func-blocks fn))))
+                    (let ((next-idx (list-nth state 0))
+                          (blocks-list (list-nth state 1)))
+                      (let ((rebuilt (func-with-blocks fn blocks-list)))
+                        (list (dict-get rewritten idx rebuilt) next-idx)))))))
+           (list-nth (walk root 0) 0))))
+
+      ;; ------------------------------------------------------------------
+      ;; The whole-program pass.
+      ;; ------------------------------------------------------------------
+      (interproc-type-analysis
+       (lambda (root)
+         (let ((g (build-graph root)))
+           (let ((state0 (make-state g)))
+             (let ((state1 (resolve-all-callees g state0)))
+               (let ((puf (propagate-unknown-flags state1 g)))
+                 (let ((state2 (set-callee-ids (list-nth puf 1) g)))
+                   (let ((scc-of (call-graph-sccs g state2)))
+                     (let ((grounded (externally-grounded-sccs g state2 scc-of)))
+                       (let ((state3 (propagate-to-fixed-point state2 g scc-of grounded)))
+                         (let ((sat-loop
+                                (lambda (st)
+                                  (let ((se (saturate-unknown-externals st g scc-of grounded)))
+                                    (let ((sesh (saturate-escaped (list-nth se 1) g scc-of grounded)))
+                                      (let ((puf2 (propagate-unknown-flags (list-nth sesh 1) g)))
+                                        (if (or (list-nth se 0)
+                                                (list-nth sesh 0)
+                                                (list-nth puf2 0))
+                                            (sat-loop (propagate-to-fixed-point (list-nth puf2 1) g scc-of grounded))
+                                            (list-nth puf2 1))))))))
+                           (let ((state4 (sat-loop state3)))
+                             (let ((state5 (propagate-field-facts state4 g scc-of)))
+                               (let ((walked
+                                      (fold-list
+                                        (lambda (acc idx)
+                                          (let ((st (list-nth acc 0))
+                                                (rewritten (list-nth acc 1))
+                                                (changed (list-nth acc 2))
+                                                (info (dict-get (list-nth acc 0) idx)))
+                                            (let ((im (intra-propagate-memoised info st g idx)))
+                                              (let ((facts (list-nth im 0))
+                                                    (info2 (list-nth im 1)))
+                                                (let ((st1 (dict-with st idx info2)))
+                                                  (let ((rw (rewrite-field-access info2 facts st1 g idx)))
+                                                    (let ((new-func (list-nth rw 0))
+                                                          (fchanged (list-nth rw 1)))
+                                                      (if fchanged
+                                                          (list
+                                                            (dict-with st1 idx (dict-with info2 "func" new-func))
+                                                            (dict-with rewritten idx new-func)
+                                                            #t)
+                                                          (list st1 rewritten changed)))))))))
+                                        (list state5 (dict) #f)
+                                        (range 0 (g-count g)))))
+                                 (if (list-nth walked 2)
+                                     (list #t (rebuild-function-tree root (list-nth walked 1)))
+                                     (list #f root)))))))))))))))))
+
+  (export interproc-type-analysis))

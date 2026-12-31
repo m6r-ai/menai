@@ -159,7 +159,7 @@
                       (fold-list
                         (lambda (st member)
                           (if (container-kind? (fact-kind member))
-                              (list #t (join (list-nth st 1) (element-fact member)))
+                              (list #t (join (list-nth st 1) (element-fact member) 0))
                               st))
                         (list #f bottom-fact)
                         members)))
@@ -182,7 +182,7 @@
                         (fold-list
                           (lambda (st member)
                             (if (string=? (fact-kind member) "dict")
-                                (list #t (join (list-nth st 1) (entry-fact member key)))
+                                (list #t (join (list-nth st 1) (entry-fact member key) 0))
                                 st))
                           (list #f bottom-fact)
                           members)))
@@ -217,7 +217,7 @@
                                   (let ((exact (exact-entry-fact member key default)))
                                     (if (none? exact)
                                         (list #f (list-nth st 1) (list-nth st 2))
-                                        (list #t (join (list-nth st 1) exact) #t)))
+                                        (list #t (join (list-nth st 1) exact 0) #t)))
                                   st)
                               st))
                         (list #t bottom-fact #f)
