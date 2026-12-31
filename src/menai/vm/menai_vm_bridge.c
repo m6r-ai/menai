@@ -1283,7 +1283,7 @@ slow_function_to_fast(MenaiVMState *vs, PyObject *src, ConversionContext *ctx)
 }
 
 static MenaiValue *
-slow_value_to_menai_value(MenaiVMState *vs, PyObject *src, ConversionContext *ctx)
+slow_value_to_menai_value_dispatch(MenaiVMState *vs, PyObject *src, ConversionContext *ctx)
 {
     PyTypeObject *t = Py_TYPE(src);
 
@@ -1353,6 +1353,38 @@ slow_value_to_menai_value(MenaiVMState *vs, PyObject *src, ConversionContext *ct
 
     PyErr_Format(PyExc_TypeError, "slow_value_to_menai_value: unexpected type %R", (PyObject *)t);
     return NULL;
+}
+
+/*
+ * slow_value_to_menai_value — convert one slow value, guaranteeing that a NULL
+ * return carries a Python exception.
+ *
+ * The conversion helpers build fast values with the VM's allocators, which
+ * refuse an allocation that would take the state past its byte budget and
+ * return NULL without setting a Python exception.  Each helper propagates that
+ * NULL unchanged, so the exception is raised once here, at the single point
+ * every conversion passes through.  Without it the NULL reaches the caller of
+ * `execute`, which returns NULL with no exception set and CPython reports a
+ * bare SystemError that names neither the budget nor the stage.
+ */
+static MenaiValue *
+slow_value_to_menai_value(MenaiVMState *vs, PyObject *src, ConversionContext *ctx)
+{
+    MenaiValue *result = slow_value_to_menai_value_dispatch(vs, src, ctx);
+
+    if (result == NULL && !PyErr_Occurred()) {
+        /*
+         * The allocator answers NULL both for a refused budget request and for
+         * a failed malloc, and does not say which, so report the accounting
+         * that would explain either.
+         */
+        PyErr_Format(
+            PyExc_MemoryError,
+            "value conversion ran out of memory (%zu of %zu budgeted bytes in use)",
+            vs->_bytes_in_use, vs->_byte_budget);
+    }
+
+    return result;
 }
 /*
  * menai_value_to_slow_value — convert a fast MenaiValue * to its equivalent
@@ -2235,6 +2267,15 @@ menai_vm_c_execute(PyObject *self, PyObject *args)
     _t0 = perf_counter_ns();
     MenaiCodeObject *native_code = menai_code_object_from_python(vs, code);
     if (!native_code) {
+        /*
+         * The conversion reports its own failures, so no exception here means
+         * a path that returned NULL without one; CPython would then raise a
+         * bare SystemError that says nothing about where the fault is.
+         */
+        if (!PyErr_Occurred()) {
+            PyErr_SetString(PyExc_RuntimeError, "execute: code conversion failed without an exception");
+        }
+
         return NULL;
     }
 
@@ -2275,6 +2316,20 @@ menai_vm_c_execute(PyObject *self, PyObject *args)
             bridge_translate_error(vs, &vs->error);
         }
 
+        if (!PyErr_Occurred()) {
+            /*
+             * A NULL result with neither a Python exception nor a translated
+             * VM error would surface as a bare SystemError.  Name the stage
+             * and the VM's error record instead.
+             */
+            char message[160];
+            snprintf(
+                message, sizeof message,
+                "execute: VM returned no result without an error record (code %d, bytes in use %zu of %zu)",
+                (int)vs->error.code, vs->_bytes_in_use, vs->_byte_budget);
+            PyErr_SetString(PyExc_RuntimeError, message);
+        }
+
         return NULL;
     }
 
@@ -2283,6 +2338,10 @@ menai_vm_c_execute(PyObject *self, PyObject *args)
     vs->_result_time_ns = (uint64_t)(_t1 - _t0);
 
     menai_value_release(vs, result);
+    if (!slow && !PyErr_Occurred()) {
+        PyErr_SetString(PyExc_RuntimeError, "execute: result conversion failed without an exception");
+    }
+
     return slow;
 }
 
@@ -3675,6 +3734,32 @@ menai_vm_c_encode_artifact(PyObject *self, PyObject *args)
 }
 
 /*
+ * menai_vm_c_set_budget — set the state's allocation budget in bytes.
+ *
+ * The ceiling the allocator refuses past, matching menai_vm_state_set_budget in
+ * the C API.  A host sets it to bound the memory one state may use; a test sets
+ * it small so that a refusal can be provoked without allocating gigabytes.
+ */
+static PyObject *
+menai_vm_c_set_budget(PyObject *self, PyObject *args)
+{
+    PyObject *capsule;
+    unsigned long long bytes = 0;
+
+    if (!PyArg_ParseTuple(args, "OK", &capsule, &bytes)) {
+        return NULL;
+    }
+
+    MenaiVMState *vs = (MenaiVMState *)PyCapsule_GetPointer(capsule, "menai_vm_state");
+    if (!vs) {
+        return NULL;
+    }
+
+    vs->_byte_budget = (size_t)bytes;
+    Py_RETURN_NONE;
+}
+
+/*
  * Module definition
  */
 static PyMethodDef menai_vm_c_methods[] = {
@@ -3701,6 +3786,12 @@ static PyMethodDef menai_vm_c_methods[] = {
         menai_vm_c_cancel,
         METH_O,
         "Set the cancellation flag in the VM state to request cancellation."
+    },
+    {
+        "set_budget",
+        menai_vm_c_set_budget,
+        METH_VARARGS,
+        "Set the state's allocation budget in bytes."
     },
     {
         "state_alloc",

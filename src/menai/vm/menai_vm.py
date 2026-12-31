@@ -10,6 +10,7 @@ from menai.vm.menai_vm_errors import _MenaiVMRuntimeError, translate_vm_error
 
 # pylint: disable=no-name-in-module
 from menai.vm.menai_vm_c import execute as _c_vm_execute  # type: ignore[import-not-found]
+from menai.vm.menai_vm_c import set_budget as _c_vm_set_budget  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import state_alloc as _c_vm_state_alloc  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import state_free as _c_vm_state_free  # type: ignore[import-not-found]
 from menai.vm.menai_vm_c import cancel as _c_vm_cancel  # type: ignore[import-not-found]
@@ -72,6 +73,15 @@ class MenaiVM:
         while no evaluation was in flight does not affect the next one.
         """
         _c_vm_clear_cancel(self._state)
+
+    def set_budget(self, bytes_: int) -> None:
+        """
+        Set the allocation budget of this VM state, in bytes.
+
+        The allocator refuses a request that would take the state past this
+        ceiling, so a state cannot grow without bound.  The default is 8 GiB.
+        """
+        _c_vm_set_budget(self._state, bytes_)
 
     def enable_profiling(self) -> None:
         """Reset profiling counters and enable per-opcode profiling."""
