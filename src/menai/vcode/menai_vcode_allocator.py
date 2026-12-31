@@ -389,6 +389,15 @@ def allocate_slots(func: MenaiVCodeFunction) -> SlotMap:
             if reg_id in fixed_reg_id_set:
                 continue
 
+            # A register defined more than once shares one slot across all its
+            # definitions.  Moving that slot to the transient outgoing zone
+            # would place a later definition there too, where a use that needs a
+            # local slot (a branch condition, a switch scrutinee, a callee) is
+            # invalid, and where the outgoing zone would clobber it.  Only a
+            # single-definition register can be safely back-propagated.
+            if len(reg_defs.get(reg_id, [])) >= 2:
+                continue
+
             reg_def = active_definition(reg_defs, reg_id, instr_idx)
             if reg_def is None or def_last_use.get(reg_def, reg_def) != instr_idx:
                 continue
