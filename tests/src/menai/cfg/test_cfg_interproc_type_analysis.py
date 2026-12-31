@@ -1962,3 +1962,41 @@ class TestInputSignatureIsContentBased:
         child.parent.value_facts[value_id] = TypeFact(kind='string')
         after = MenaiCFGInterprocTypeAnalysis._input_signature(child, info_of)
         assert before != after
+
+
+CLOSURE_TABLE_SRC = """
+(let ((table (dict "inc" (lambda (n) (integer+ n 1))
+                   "dec" (lambda (n) (integer- n 1))))
+      (apply-op (lambda (op n)
+                  (let ((f (dict-get table op #none)))
+                    (if (none? f) -1 (f n)))))
+      (dispatch (lambda (g op n) (g op n))))
+  (list (apply-op "inc" 5) (dispatch apply-op "dec" 5) (apply-op "zz" 5)))
+"""
+
+
+class TestClosureValuedDictEntry:
+    """
+    A dict literal holding closures keeps the entry's function fact.
+
+    A make-closure result is a function, so the entry it stores has that fact.
+    Without it the entry's fact is BOTTOM, which is the join identity: a
+    dict-get whose key is unknown then joins out to the default alone, reports
+    a proven #none, and predicate folding deletes the arm that calls the
+    closure.  The lookup is made through a parameter so the key is unknown to
+    the analysis, and through an indirect call so the callee cannot be inlined
+    into a call site that names the key.
+    """
+
+    def test_lookup_through_a_parameter_reaches_the_closure(self, menai):
+        assert menai.evaluate_and_format(CLOSURE_TABLE_SRC) == "(6 4 -1)"
+
+    def test_missing_key_takes_the_default_arm(self, menai):
+        assert menai.evaluate_and_format(
+            """
+            (let ((table (dict "inc" (lambda (n) (integer+ n 1))))
+                  (lookup (lambda (op) (dict-get table op #none))))
+              (if (none? (lookup "zz")) "absent" "present"))
+            """
+        ) == '"absent"'
+

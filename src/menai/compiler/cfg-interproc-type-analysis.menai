@@ -2388,99 +2388,110 @@
                     (if (enum=? kind k-enum)
                         (match payload
                           ((: enum-payload et variant) (known-enum et)))
-                        (if (enum=? kind k-struct-get-i)
-                            any
-                            (if (enum=? kind k-struct-with-i)
-                                (match payload
-                                  ((: struct-with-payload st index value)
-                                   (let ((receiver (dict-get facts (val-id st) bottom)))
-                                     (if (fact-struct? receiver)
-                                         receiver
-                                         any))))
-                                (if (enum=? kind k-list)
+                        (if (enum=? kind k-closure)
+                            (known "function")
+                            (if (enum=? kind k-struct-get-i)
+                                any
+                                (if (enum=? kind k-struct-with-i)
                                     (match payload
-                                      ((: args-payload args)
-                                       (type-fact
-                                         "list"
-                                         #none
-                                         #none
-                                         (list)
-                                         (container-fact (element-join args facts) (list) #f))))
-                                    (if (enum=? kind k-vector)
+                                      ((: struct-with-payload st index value)
+                                       (let ((receiver (dict-get facts (val-id st) bottom)))
+                                         (if (fact-struct? receiver)
+                                             receiver
+                                             any))))
+                                    (if (enum=? kind k-list)
                                         (match payload
                                           ((: args-payload args)
                                            (type-fact
-                                             "vector"
+                                             "list"
                                              #none
                                              #none
                                              (list)
                                              (container-fact (element-join args facts) (list) #f))))
-                                        (if (enum=? kind k-set)
+                                        (if (enum=? kind k-vector)
                                             (match payload
                                               ((: args-payload args)
                                                (type-fact
-                                                 "set"
+                                                 "vector"
                                                  #none
                                                  #none
                                                  (list)
                                                  (container-fact (element-join args facts) (list) #f))))
-                                            (if (enum=? kind k-dict)
+                                            (if (enum=? kind k-set)
                                                 (match payload
-                                                  ((: dict-payload entries)
+                                                  ((: args-payload args)
                                                    (type-fact
-                                                     "dict"
+                                                     "set"
                                                      #none
                                                      #none
                                                      (list)
-                                                     (dict-container entries facts value-defs))))
-                                                (if (enum=? kind k-phi)
+                                                     (container-fact (element-join args facts) (list) #f))))
+                                                (if (enum=? kind k-dict)
                                                     (match payload
-                                                      ((: phi-payload incomings) (phi-fact incomings facts)))
-                                                    (if (enum=? kind k-param)
+                                                      ((: dict-payload entries)
+                                                       (type-fact
+                                                         "dict"
+                                                         #none
+                                                         #none
+                                                         (list)
+                                                         (dict-container entries facts value-defs))))
+                                                    (if (enum=? kind k-phi)
                                                         (match payload
-                                                          ((: param-payload index name)
-                                                           (if (integer<? index (list-length param-facts))
-                                                               (let ((fact (list-nth param-facts index)))
-                                                                 (if (and (func-is-variadic (dict-get info "func"))
-                                                                          (integer=?
-                                                                            index
-                                                                            (integer-
-                                                                              (func-param-count (dict-get info "func"))
-                                                                              1))
-                                                                          (boolean-not (none? (fact-container fact))))
-                                                                     (known (fact-kind fact))
-                                                                     fact))
-                                                               bottom)))
-                                                        (if (enum=? kind k-freevar)
-                                                            (free-var-fact ins state g fidx)
-                                                            (if (enum=? kind k-call)
-                                                                (match payload
-                                                                  ((: call-payload fn args)
-                                                                   (let ((callees
-                                                                          (dict-get
-                                                                            (dict-get info "callee-of-value")
-                                                                            (val-id fn)
-                                                                            (dict))))
-                                                                     (if (or (integer=? (dict-length callees) 0)
-                                                                             (callee-may-be-unknown info (val-id fn)))
-                                                                         any
-                                                                         (fold-list
-                                                                           (lambda (acc callee-id)
-                                                                             (join
-                                                                               acc
-                                                                               (dict-get
-                                                                                 (dict-get state callee-id)
-                                                                                 "return-fact")
-                                                                               0))
-                                                                           bottom
-                                                                           (dict-keys callees))))))
-                                                                (if (enum=? kind k-apply)
+                                                          ((: phi-payload incomings) (phi-fact incomings facts)))
+                                                        (if (enum=? kind k-param)
+                                                            (match payload
+                                                              ((: param-payload index name)
+                                                               (if (integer<? index (list-length param-facts))
+                                                                   (let ((fact (list-nth param-facts index)))
+                                                                     (if (and (func-is-variadic (dict-get info "func"))
+                                                                              (integer=?
+                                                                                index
+                                                                                (integer-
+                                                                                  (func-param-count
+                                                                                    (dict-get info "func"))
+                                                                                  1))
+                                                                              (boolean-not
+                                                                                (none? (fact-container fact))))
+                                                                         (known (fact-kind fact))
+                                                                         fact))
+                                                                   bottom)))
+                                                            (if (enum=? kind k-freevar)
+                                                                (free-var-fact ins state g fidx)
+                                                                (if (enum=? kind k-call)
                                                                     (match payload
-                                                                      ((: apply-payload fn arg-list)
-                                                                       (apply-result-fact fn info state)))
-                                                                    (if (enum=? kind k-builtin)
-                                                                        (builtin-fact ins facts value-defs fidx g state)
-                                                                        bottom)))))))))))))))))))
+                                                                      ((: call-payload fn args)
+                                                                       (let ((callees
+                                                                              (dict-get
+                                                                                (dict-get info "callee-of-value")
+                                                                                (val-id fn)
+                                                                                (dict))))
+                                                                         (if (or (integer=? (dict-length callees) 0)
+                                                                                 (callee-may-be-unknown
+                                                                                   info
+                                                                                   (val-id fn)))
+                                                                             any
+                                                                             (fold-list
+                                                                               (lambda (acc callee-id)
+                                                                                 (join
+                                                                                   acc
+                                                                                   (dict-get
+                                                                                     (dict-get state callee-id)
+                                                                                     "return-fact")
+                                                                                   0))
+                                                                               bottom
+                                                                               (dict-keys callees))))))
+                                                                    (if (enum=? kind k-apply)
+                                                                        (match payload
+                                                                          ((: apply-payload fn arg-list)
+                                                                           (apply-result-fact fn info state)))
+                                                                        (if (enum=? kind k-builtin)
+                                                                            (builtin-fact ins
+                                                                                          facts
+                                                                                          value-defs
+                                                                                          fidx
+                                                                                          g
+                                                                                          state)
+                                                                            bottom))))))))))))))))))))
 
       ;; ------------------------------------------------------------------
       ;; Intraprocedural propagation and edge refinement.

@@ -2230,6 +2230,15 @@ class MenaiCFGInterprocTypeAnalysis(MenaiCFGWholeProgramPass):
         if isinstance(instr, MenaiCFGMakeEnumInstr):
             return TypeFact(kind='enum', enum_type=instr.enum_type)
 
+        if isinstance(instr, MenaiCFGMakeClosureInstr):
+            # A make-closure result is always a function.  Leaving it at BOTTOM
+            # is not just imprecise: BOTTOM is the join identity, so a container
+            # holding a closure loses the entry's fact, and a dict-get whose key
+            # is unknown then joins out to the default alone — which reports a
+            # proven #none and lets predicate folding delete the arm that reads
+            # the closure.
+            return TypeFact(kind='function')
+
         if isinstance(instr, MenaiCFGStructGetIndexedInstr):
             return ANY
 
