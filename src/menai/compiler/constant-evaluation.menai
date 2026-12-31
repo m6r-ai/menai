@@ -1,0 +1,465 @@
+; constant-evaluation — evaluate a builtin call whose operands are all constants.
+;
+; evaluate-constant-builtin : string -> list of const-value -> const-value or #none
+;
+; The port of menai.menai_constant_evaluation, the one evaluator the CFG constant
+; folder (cfg-fold-constants) and the VCode operand folder both use, so that a
+; call folded at one level cannot be folded differently at the other.
+;
+; A builtin is folded only when the Python evaluator folds it: the op is in the
+; AST folder's FOLDABLE_BUILTINS and its registry entry is not may_raise (a
+; raising builtin is refused, because evaluating it would turn a runtime error
+; into a silently folded value), every operand is a constant of the type the
+; builtin requires (a wrong-typed operand is left to raise at run time), and the
+; result is one of the four scalar types an AST literal can carry — integer,
+; float, boolean, string.  A fold whose result is #none, bytes or a list is
+; declined, exactly as ast_to_value declines a node with no literal form.
+;
+; The table below is the foldable-and-not-raising subset.  The eighteen foldable
+; builtins the registry marks may_raise are absent: integer/, integer%,
+; integer-expn, integer-bit-shift-left, integer-bit-shift-right,
+; integer-codepoint->string, float-log, float-log10, float-log2, float-logn,
+; float-sqrt, float-asin, float-acos, float-log1p, string->integer-codepoint,
+; string-nth, string-slice, string->integer and string-hex->bytes.  float-modf
+; and float-frexp are absent because their results are lists, and string->bytes
+; because its result is bytes: none of the three can ever fold here.
+;
+; Three places where the Python folder and the VM disagree, so this module has
+; to choose; it chooses the folder, because the port is compared against it:
+;
+; - float-round.  The folder uses Python's round(), which takes a tie to the
+;   even neighbour; the VM's menai_round takes a tie away from zero.  The test
+;   suite pins the folder's answer ((float-round 2.5) is 2.0), so the port
+;   reproduces ties-to-even.
+; - float% and float//.  The folder uses Python's operators, whose remainder
+;   takes the sign of the divisor and whose floordiv snaps a quotient near an
+;   integer to it; the VM's FLOAT_MOD is fmod (the sign of the dividend) and its
+;   FLOAT_FLOOR_DIV is floor(a / b).  The port reproduces CPython's
+;   _float_div_mod, so a negative operand folds to the folder's answer.
+; - float-floor, float-ceil, float-trunc and float-round of a non-finite value.
+;   Python's math functions raise on an infinity or a NaN, so the folder either
+;   declines or fails outright, while the VM returns the value.  The port
+;   declines, which leaves the call to run and produce the VM's value.
+;
+; Each of those is a fold that can disagree with what the same call computes at
+; run time; they are recorded in the handoff rather than settled here.
+
+(let ((vk (import "value-kind"))
+      (value-kind (:: vk value-kind))
+
+      (vn (import "value-node"))
+      (const-value (:: vn const-value))
+
+      (vk-boolean (value-kind 'boolean))
+      (vk-integer (value-kind 'integer))
+      (vk-float (value-kind 'float))
+      (vk-string (value-kind 'string))
+
+      (wrap-result
+       (lambda (v)
+         (if (boolean? v)
+             (const-value vk-boolean v)
+             (if (integer? v)
+                 (const-value vk-integer v)
+                 (if (float? v)
+                     (const-value vk-float v)
+                     (if (string? v)
+                         (const-value vk-string v)
+                         #none))))))
+
+      (int-at
+       (lambda (cv)
+         (match cv
+           ((: const-value k p)
+            (if (enum=? k vk-integer)
+                p
+                #none)))))
+
+      (float-at
+       (lambda (cv)
+         (match cv
+           ((: const-value k p)
+            (if (enum=? k vk-float)
+                p
+                #none)))))
+
+      (bool-at
+       (lambda (cv)
+         (match cv
+           ((: const-value k p)
+            (if (enum=? k vk-boolean)
+                p
+                #none)))))
+
+      (string-at
+       (lambda (cv)
+         (match cv
+           ((: const-value k p)
+            (if (enum=? k vk-string)
+                p
+                #none)))))
+
+      (typed-values
+       (lambda (args at)
+         (fold-list
+           (lambda (st cv)
+             (if (none? st)
+                 #none
+                 (let ((v (at cv)))
+                   (if (none? v)
+                       #none
+                       (list-append st v)))))
+           (list)
+           args)))
+
+      (bools-of
+       (lambda (args)
+         (typed-values args bool-at)))
+
+      (ints-of
+       (lambda (args)
+         (typed-values args int-at)))
+
+      (floats-of
+       (lambda (args)
+         (typed-values args float-at)))
+
+      (strings-of
+       (lambda (args)
+         (typed-values args string-at)))
+
+      (unary
+       (lambda (args of op)
+         (match (of args)
+           ((: list a) (wrap-result (op a)))
+           (_ #none))))
+
+      (binary
+       (lambda (args of op)
+         (match (of args)
+           ((: list a b) (wrap-result (op a b)))
+           (_ #none))))
+
+      (ternary
+       (lambda (args of op)
+         (match (of args)
+           ((: list a b c) (wrap-result (op a b c)))
+           (_ #none))))
+
+      (folded
+       (lambda (args of op)
+         (let ((xs (of args)))
+           (if (or (none? xs)
+                   (list-null? xs))
+               #none
+               (wrap-result (fold-list op (list-first xs) (list-rest xs)))))))
+
+      (folded-from-two
+       (lambda (args of op)
+         (let ((xs (of args)))
+           (if (or (none? xs)
+                   (integer<? (list-length xs) 2))
+               #none
+               (wrap-result (fold-list op (list-first xs) (list-rest xs)))))))
+
+      (identity-fold
+       (lambda (args of op identity)
+         (let ((xs (of args)))
+           (if (none? xs)
+               #none
+               (wrap-result (fold-list op identity xs))))))
+
+      (all-same
+       (lambda (eq xs)
+         (let ((first (list-first xs)))
+           (all-list?
+             (lambda (x)
+               (eq first x))
+             (list-rest xs)))))
+
+      (all-equal
+       (lambda (args of eq)
+         (let ((xs (of args)))
+           (if (or (none? xs)
+                   (list-null? xs))
+               #none
+               (wrap-result (all-same eq xs))))))
+
+      (not-all-equal
+       (lambda (args of eq)
+         (let ((xs (of args)))
+           (if (or (none? xs)
+                   (list-null? xs))
+               #none
+               (wrap-result (boolean-not (all-same eq xs)))))))
+
+      (finite-unary
+       (lambda (args of op)
+         (match (of args)
+           ((: list a)
+            (if (float-finite? a)
+                (wrap-result (op a))
+                #none))
+           (_ #none))))
+
+      (round-to-even
+       (lambda (x)
+         (let ((t (float-trunc x)))
+           (let ((frac (float- x t)))
+             (if (float>? frac 0.5)
+                 (float+ t 1.0)
+                 (if (float<? frac -0.5)
+                     (float- t 1.0)
+                     (if (float=? (float-abs frac) 0.5)
+                         (if (integer=? (integer% (float->integer t) 2) 0)
+                             t
+                             (if (float>? x 0.0)
+                                 (float+ t 1.0)
+                                 (float- t 1.0)))
+                         t)))))))
+
+      (float-round-even
+       (lambda (args)
+         (match (floats-of args)
+           ((: list a)
+            (if (float-finite? a)
+                (wrap-result (round-to-even a))
+                #none))
+           (_ #none))))
+
+      (float-div
+       (lambda (args)
+         (let ((xs (floats-of args)))
+           (if (or (none? xs)
+                   (list-null? xs))
+               #none
+               (if (any-list?
+                     (lambda (d)
+                       (float=? d 0.0))
+                     (list-rest xs))
+                   #none
+                   (wrap-result (fold-list float/ (list-first xs) (list-rest xs))))))))
+
+      (python-mod
+       (lambda (a b)
+         (let ((m (float% a b)))
+           (if (float=? m 0.0)
+               (float-copysign 0.0 b)
+               (if (boolean=? (float<? b 0.0) (float<? m 0.0))
+                   m
+                   (float+ m b))))))
+
+      (python-floor-div
+       (lambda (a b)
+         (let ((m (python-mod a b)))
+           (let ((div (float/ (float- a m) b)))
+             (if (float=? div 0.0)
+                 (float-copysign 0.0 (float/ a b))
+                 (let ((f (float-floor div)))
+                   (if (float>? (float- div f) 0.5)
+                       (float+ f 1.0)
+                       f)))))))
+
+      (float-mod
+       (lambda (args)
+         (match (floats-of args)
+           ((: list a b)
+            (if (float=? b 0.0)
+                #none
+                (wrap-result (python-mod a b))))
+           (_ #none))))
+
+      (float-floor-div
+       (lambda (args)
+         (match (floats-of args)
+           ((: list a b)
+            (if (float=? b 0.0)
+                #none
+                (wrap-result (python-floor-div a b))))
+           (_ #none))))
+
+      (float-ldexp-fold
+       (lambda (args)
+         (match args
+           ((: list a b)
+            (let ((mantissa (float-at a))
+                  (exponent (int-at b)))
+              (if (or (none? mantissa)
+                      (none? exponent))
+                  #none
+                  (let ((r (float-ldexp mantissa exponent)))
+                    (if (and (float-inf? r)
+                             (float-finite? mantissa)
+                             (float!=? mantissa 0.0))
+                        #none
+                        (wrap-result r))))))
+           (_ #none))))
+
+      (evaluators
+       (dict "boolean=?" (lambda (args)
+                           (all-equal args bools-of boolean=?))
+             "boolean!=?" (lambda (args)
+                            (not-all-equal args bools-of boolean=?))
+             "boolean-not" (lambda (args)
+                             (unary args bools-of boolean-not))
+             "integer=?" (lambda (args)
+                           (all-equal args ints-of integer=?))
+             "integer!=?" (lambda (args)
+                            (not-all-equal args ints-of integer=?))
+             "integer<?" (lambda (args)
+                           (binary args ints-of integer<?))
+             "integer>?" (lambda (args)
+                           (binary args ints-of integer>?))
+             "integer<=?" (lambda (args)
+                            (binary args ints-of integer<=?))
+             "integer>=?" (lambda (args)
+                            (binary args ints-of integer>=?))
+             "integer-abs" (lambda (args)
+                             (unary args ints-of integer-abs))
+             "integer+" (lambda (args)
+                          (identity-fold args ints-of integer+ 0))
+             "integer-" (lambda (args)
+                          (folded args ints-of integer-))
+             "integer*" (lambda (args)
+                          (identity-fold args ints-of integer* 1))
+             "integer-neg" (lambda (args)
+                             (unary args ints-of integer-neg))
+             "integer-bit-or" (lambda (args)
+                                (folded args ints-of integer-bit-or))
+             "integer-bit-and" (lambda (args)
+                                 (folded args ints-of integer-bit-and))
+             "integer-bit-xor" (lambda (args)
+                                 (folded args ints-of integer-bit-xor))
+             "integer-bit-not" (lambda (args)
+                                 (unary args ints-of integer-bit-not))
+             "integer-min" (lambda (args)
+                             (binary args ints-of integer-min))
+             "integer-max" (lambda (args)
+                             (binary args ints-of integer-max))
+             "integer-gcd" (lambda (args)
+                             (binary args ints-of integer-gcd))
+             "integer-lcm" (lambda (args)
+                             (binary args ints-of integer-lcm))
+             "float=?" (lambda (args)
+                         (all-equal args floats-of float=?))
+             "float!=?" (lambda (args)
+                          (not-all-equal args floats-of float=?))
+             "float<?" (lambda (args)
+                         (binary args floats-of float<?))
+             "float>?" (lambda (args)
+                         (binary args floats-of float>?))
+             "float<=?" (lambda (args)
+                          (binary args floats-of float<=?))
+             "float>=?" (lambda (args)
+                          (binary args floats-of float>=?))
+             "float-abs" (lambda (args)
+                           (unary args floats-of float-abs))
+             "float+" (lambda (args)
+                        (identity-fold args floats-of float+ 0.0))
+             "float-" (lambda (args)
+                        (folded args floats-of float-))
+             "float*" (lambda (args)
+                        (identity-fold args floats-of float* 1.0))
+             "float/" (lambda (args)
+                        (float-div args))
+             "float//" (lambda (args)
+                         (float-floor-div args))
+             "float%" (lambda (args)
+                        (float-mod args))
+             "float-neg" (lambda (args)
+                           (unary args floats-of float-neg))
+             "float-exp" (lambda (args)
+                           (unary args floats-of float-exp))
+             "float-expn" (lambda (args)
+                            (folded-from-two args floats-of float-expn))
+             "float-sin" (lambda (args)
+                           (unary args floats-of float-sin))
+             "float-cos" (lambda (args)
+                           (unary args floats-of float-cos))
+             "float-tan" (lambda (args)
+                           (unary args floats-of float-tan))
+             "float-floor" (lambda (args)
+                             (finite-unary args floats-of float-floor))
+             "float-ceil" (lambda (args)
+                            (finite-unary args floats-of float-ceil))
+             "float-round" (lambda (args)
+                             (float-round-even args))
+             "float-trunc" (lambda (args)
+                             (finite-unary args floats-of float-trunc))
+             "float-min" (lambda (args)
+                           (binary args floats-of float-min))
+             "float-max" (lambda (args)
+                           (binary args floats-of float-max))
+             "float-atan2" (lambda (args)
+                             (binary args floats-of float-atan2))
+             "float-cosh" (lambda (args)
+                            (unary args floats-of float-cosh))
+             "float-sinh" (lambda (args)
+                            (unary args floats-of float-sinh))
+             "float-tanh" (lambda (args)
+                            (unary args floats-of float-tanh))
+             "float-atan" (lambda (args)
+                            (unary args floats-of float-atan))
+             "float-hypot" (lambda (args)
+                             (binary args floats-of float-hypot))
+             "float-exp2" (lambda (args)
+                            (unary args floats-of float-exp2))
+             "float-cbrt" (lambda (args)
+                            (unary args floats-of float-cbrt))
+             "float-expm1" (lambda (args)
+                             (unary args floats-of float-expm1))
+             "float-copysign" (lambda (args)
+                                (binary args floats-of float-copysign))
+             "float-nan?" (lambda (args)
+                            (unary args floats-of float-nan?))
+             "float-inf?" (lambda (args)
+                            (unary args floats-of float-inf?))
+             "float-finite?" (lambda (args)
+                               (unary args floats-of float-finite?))
+             "float-ldexp" (lambda (args)
+                             (float-ldexp-fold args))
+             "string=?" (lambda (args)
+                          (all-equal args strings-of string=?))
+             "string!=?" (lambda (args)
+                           (not-all-equal args strings-of string=?))
+             "string-length" (lambda (args)
+                               (unary args strings-of string-length))
+             "string<?" (lambda (args)
+                          (binary args strings-of string<?))
+             "string>?" (lambda (args)
+                          (binary args strings-of string>?))
+             "string<=?" (lambda (args)
+                           (binary args strings-of string<=?))
+             "string>=?" (lambda (args)
+                           (binary args strings-of string>=?))
+             "string-concat" (lambda (args)
+                               (binary args strings-of string-concat))
+             "string-prefix?" (lambda (args)
+                                (binary args strings-of string-prefix?))
+             "string-suffix?" (lambda (args)
+                                (binary args strings-of string-suffix?))
+             "string-index" (lambda (args)
+                              (binary args strings-of string-index))
+             "string-replace" (lambda (args)
+                                (ternary args strings-of string-replace))
+             "string->float" (lambda (args)
+                               (unary args strings-of string->float))
+             "string-upcase" (lambda (args)
+                               (unary args strings-of string-upcase))
+             "string-downcase" (lambda (args)
+                                 (unary args strings-of string-downcase))
+             "string-trim" (lambda (args)
+                             (unary args strings-of string-trim))
+             "string-trim-left" (lambda (args)
+                                  (unary args strings-of string-trim-left))
+             "string-trim-right" (lambda (args)
+                                   (unary args strings-of string-trim-right))))
+
+      (evaluate-constant-builtin
+       (lambda (op args)
+         (let ((step (dict-get evaluators op #none)))
+           (if (none? step)
+               #none
+               (step args))))))
+
+  (export evaluate-constant-builtin))

@@ -1,0 +1,233 @@
+; cfg-fold-constants — fold a builtin call whose operands are all constants,
+; then fold a branch whose condition has become a constant boolean.
+;
+; fold-constants : function -> (list changed function)
+;
+; The production translation of MenaiCFGFoldConstants._optimize_function.  A
+; builtin whose every operand is defined by a const instruction is evaluated by
+; constant-evaluation and replaced by a const instruction carrying the same
+; result value, so its readers need no rewrite; the instructions that defined
+; the operands are left in place, because a later use may still read them.
+;
+; A branch on a constant boolean becomes a jump to the arm it takes, and the
+; branch-rewrite cleanup (remove-unreachable, prune-dead, bypass-empty) removes
+; the arm it did not take.  Only a boolean constant folds a branch: Menai has no
+; truthiness, so a constant of any other type is a type error the pass must not
+; turn into a silently chosen arm.
+;
+; The two folds alternate until neither changes anything: a builtin folded in
+; one round can make a second builtin's operands all constant, and the constant
+; map is built fresh from the function as it stands at the start of each fold,
+; so a chain of folds takes one round each.  One call is one round of each; the
+; fixed point and the descent into nested functions are the pass manager's, as
+; in the other ports.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (vk (import "value-kind"))
+      (value-kind (:: vk value-kind))
+
+      (vn (import "value-node"))
+      (const-value (:: vn const-value))
+
+      (ce (import "constant-evaluation"))
+      (evaluate-constant-builtin (:: ce evaluate-constant-builtin))
+
+      (cleanup (import "cfg-cleanup"))
+      (remove-unreachable (:: cleanup remove-unreachable))
+      (prune-dead (:: cleanup prune-dead))
+
+      (bypass (import "cfg-bypass"))
+      (bypass-empty (:: bypass bypass-empty))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (const-payload (:: cn const-payload))
+      (builtin-payload (:: cn builtin-payload))
+      (branch-payload (:: cn branch-payload))
+      (jump-payload (:: cn jump-payload))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-const (instr-kind 'const))
+      (k-builtin (instr-kind 'builtin))
+      (k-branch (term-kind 'branch))
+      (t-jump (term-kind 'jump))
+      (vk-boolean (value-kind 'boolean))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-with-instrs
+       (lambda (blk instrs)
+         (match blk
+           ((: block id label old-instrs terminator) (block id label instrs terminator)))))
+
+      (block-with-terminator
+       (lambda (blk tm)
+         (match blk
+           ((: block id label instrs old-term) (block id label instrs tm)))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (constant-values
+       (lambda (blocks)
+         (fold-list
+           (lambda (d blk)
+             (fold-list
+               (lambda (d ins)
+                 (match ins
+                   ((: instr kind result payload)
+                    (if (enum=? kind k-const)
+                        (match payload
+                          ((: const-payload value) (dict-with d (val-id result) value)))
+                        d))))
+               d
+               (block-instrs blk)))
+           (dict)
+           blocks)))
+
+      (folded-builtin
+       (lambda (ins constants)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-builtin)
+                (match payload
+                  ((: builtin-payload op args)
+                   (let ((values
+                          (fold-list
+                            (lambda (st arg)
+                              (if (none? st)
+                                  #none
+                                  (let ((v (dict-get constants (val-id arg) #none)))
+                                    (if (none? v)
+                                        #none
+                                        (list-append st v)))))
+                            (list)
+                            args)))
+                     (if (none? values)
+                         #none
+                         (let ((folded (evaluate-constant-builtin op values)))
+                           (if (none? folded)
+                               #none
+                               (instr k-const result (const-payload folded))))))))
+                #none)))))
+
+      (fold-instr
+       (lambda (st ins constants)
+         (let ((replacement (folded-builtin ins constants)))
+           (if (none? replacement)
+               (list (list-append (list-nth st 0) ins) (list-nth st 1))
+               (list (list-append (list-nth st 0) replacement) #t)))))
+
+      (fold-block-builtins
+       (lambda (acc blk constants)
+         (let ((walked
+                (fold-list
+                  (lambda (st ins)
+                    (fold-instr st ins constants))
+                  (list (list) (list-nth acc 1))
+                  (block-instrs blk))))
+           (list (list-append (list-nth acc 0) (block-with-instrs blk (list-nth walked 0))) (list-nth walked 1)))))
+
+      (fold-builtins
+       (lambda (fn)
+         (let ((blocks (function-blocks fn)))
+           (let ((constants (constant-values blocks)))
+             (let ((walked
+                    (fold-list
+                      (lambda (acc blk)
+                        (fold-block-builtins acc blk constants))
+                      (list (list) #f)
+                      blocks)))
+               (if (boolean-not (list-nth walked 1))
+                   (list #f fn)
+                   (list #t (function-with-blocks fn (list-nth walked 0)))))))))
+
+      (folded-branch
+       (lambda (blk constants)
+         (match blk
+           ((: block id label instrs tm)
+            (match tm
+              ((: term kind payload)
+               (if (enum=? kind k-branch)
+                   (match payload
+                     ((: branch-payload cond true false)
+                      (let ((condition (dict-get constants (val-id cond) #none)))
+                        (if (none? condition)
+                            #none
+                            (match condition
+                              ((: const-value ck cp)
+                               (if (enum=? ck vk-boolean)
+                                   (block-with-terminator blk (term t-jump (jump-payload (if cp true false))))
+                                   #none)))))))
+                   #none)))))))
+
+      (fold-block-branches
+       (lambda (acc blk constants)
+         (let ((rewritten (folded-branch blk constants)))
+           (if (none? rewritten)
+               (list (list-append (list-nth acc 0) blk) (list-nth acc 1))
+               (list (list-append (list-nth acc 0) rewritten) #t)))))
+
+      (clean-up
+       (lambda (fn)
+         (let ((unreached (remove-unreachable fn)))
+           (let ((pruned (prune-dead (list-nth unreached 1))))
+             (let ((bypassed (bypass-empty (list-nth pruned 1))))
+               (list-nth bypassed 1))))))
+
+      (fold-branches
+       (lambda (fn)
+         (let ((blocks (function-blocks fn)))
+           (let ((constants (constant-values blocks)))
+             (let ((walked
+                    (fold-list
+                      (lambda (acc blk)
+                        (fold-block-branches acc blk constants))
+                      (list (list) #f)
+                      blocks)))
+               (if (boolean-not (list-nth walked 1))
+                   (list #f fn)
+                   (list #t (clean-up (function-with-blocks fn (list-nth walked 0))))))))))
+
+      (fold-round
+       (lambda (fn)
+         (let ((builtins (fold-builtins fn)))
+           (let ((branches (fold-branches (list-nth builtins 1))))
+             (if (or (list-nth builtins 0)
+                     (list-nth branches 0))
+                 (list #t (list-nth branches 1))
+                 (list #f (list-nth branches 1)))))))
+
+      (fold-constants
+       (lambda (fn)
+         (let ((loop
+                (lambda (current changed)
+                  (let ((r (fold-round current)))
+                    (if (list-nth r 0)
+                        (loop (list-nth r 1) #t)
+                        (list changed current))))))
+           (loop fn #f)))))
+
+  (export fold-constants))
