@@ -1,0 +1,205 @@
+; cfg-predicate-fold — fold a type predicate whose argument's type is proven.
+;
+; predicate-fold : function -> dict -> (list changed function)
+;
+; The production translation of MenaiCFGPredicateFold._optimize_function.  A type
+; predicate builtin (none?, integer?, string?, ...) returns #t exactly when its
+; argument's type is the predicate's type, so when the interprocedural analysis
+; proves the argument's type the result is known without a runtime check: the
+; branch the predicate feeds is re-wired to the arm it takes and the predicate
+; instruction (and whatever only fed it) is swept by the branch-rewrite cleanup
+; (remove-unreachable, prune-dead, bypass-empty), in that order.
+;
+; The dict is the analysis' per-value facts for this function.  The fact is read
+; from those global facts alone — unlike the instance folds, this pass does not
+; merge block-local facts or edge refinements.  The predicate instruction must be
+; in the branch's own block, must produce the branch condition, must take one
+; argument, and its op must be in the type-predicate table (cfg-type-signatures)
+; — the table's keys are what qualify the block, so an op the table omits is not
+; this pass's.  Both struct? and function? are present in the table.
+;
+; A fact that is absent, BOTTOM, ANY or a UNION proves nothing and declines: it
+; can never make a predicate statically true or false.
+;
+; The pass runs to a fixed point within the function, as the Python does: one
+; round re-wires every predicate it can prove, cleans up, and the round repeats
+; until nothing changes.  The descent into nested functions is the pass
+; manager's.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (tf (import "cfg-type-fact"))
+      (fact-kind (:: tf fact-kind))
+      (fact-known? (:: tf fact-known?))
+
+      (sig (import "cfg-type-signatures"))
+      (type-predicates (:: sig type-predicates))
+
+      (cleanup (import "cfg-cleanup"))
+      (remove-unreachable (:: cleanup remove-unreachable))
+      (prune-dead (:: cleanup prune-dead))
+
+      (bypass (import "cfg-bypass"))
+      (bypass-empty (:: bypass bypass-empty))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (builtin-payload (:: cn builtin-payload))
+      (branch-payload (:: cn branch-payload))
+      (jump-payload (:: cn jump-payload))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-builtin (instr-kind 'builtin))
+      (t-branch (term-kind 'branch))
+      (t-jump (term-kind 'jump))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (block-with-terminator
+       (lambda (blk tm)
+         (match blk
+           ((: block id label instrs old-term) (block id label instrs tm)))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old-blocks params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (builtin-op
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op args) op))))))
+
+      (builtin-args
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op args) args))))))
+
+      ;; The type-predicate builtin that produces the branch condition, or #none
+      ;; if the block does not end in a branch on one.  The predicate must be in
+      ;; the branch's own block, take one argument, and name an op in the table.
+      (branch-predicate
+       (lambda (blk tm)
+         (if (none? tm)
+             #none
+             (match tm
+               ((: term kind payload)
+                (if (enum=? kind t-branch)
+                    (match payload
+                      ((: branch-payload cond true false)
+                       (find-list
+                         (lambda (ins)
+                           (match ins
+                             ((: instr ikind iresult ipayload)
+                              (if (enum=? ikind k-builtin)
+                                  (match ipayload
+                                    ((: builtin-payload op args)
+                                     (and (dict-has? type-predicates op)
+                                          (integer=? (list-length args) 1)
+                                          (integer=? (val-id iresult) (val-id cond)))))
+                                  #f))))
+                         (block-instrs blk))))
+                    #none))))))
+
+      ;; #t or #f when the fact proves the predicate's answer, #none when it
+      ;; proves nothing (absent, BOTTOM, ANY or a union).
+      (evaluate-predicate
+       (lambda (op fact)
+         (if (none? fact)
+             #none
+             (if (fact-known? fact)
+                 (string=? (fact-kind fact) (dict-get type-predicates op ""))
+                 #none))))
+
+      (branch-true-target
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: branch-payload cond true false) true))))))
+
+      (branch-false-target
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: branch-payload cond true false) false))))))
+
+      (clean-up
+       (lambda (fn)
+         (let ((unreached (remove-unreachable fn)))
+           (let ((pruned (prune-dead (list-nth unreached 1))))
+             (let ((bypassed (bypass-empty (list-nth pruned 1))))
+               (list-nth bypassed 1))))))
+
+      (fold-round
+       (lambda (fn facts)
+         (let ((walked
+                (fold-list
+                  (lambda (acc blk)
+                    (let ((kept (list-nth acc 0))
+                          (flag (list-nth acc 1)))
+                      (let ((tm (block-terminator blk)))
+                        (let ((pred (branch-predicate blk tm)))
+                          (if (none? pred)
+                              (list (list-append kept blk) flag)
+                              (let ((result
+                                     (evaluate-predicate
+                                       (builtin-op pred)
+                                       (dict-get facts (val-id (list-first (builtin-args pred))) #none))))
+                                (if (none? result)
+                                    (list (list-append kept blk) flag)
+                                    (let ((target
+                                           (if result
+                                               (branch-true-target tm)
+                                               (branch-false-target tm))))
+                                      (list
+                                        (list-append
+                                          kept
+                                          (block-with-terminator blk (term t-jump (jump-payload target))))
+                                        #t)))))))))
+                  (list (list) #f)
+                  (function-blocks fn))))
+           (if (list-nth walked 1)
+               (list #t (clean-up (function-with-blocks fn (list-nth walked 0))))
+               (list #f fn)))))
+
+      (predicate-fold
+       (lambda (fn facts)
+         (let ((loop
+                (lambda (current changed)
+                  (let ((r (fold-round current facts)))
+                    (if (list-nth r 0)
+                        (loop (list-nth r 1) #t)
+                        (list changed current))))))
+           (loop fn #f)))))
+
+  (export predicate-fold))

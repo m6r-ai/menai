@@ -1,0 +1,404 @@
+; cfg-struct-instance-fold — fold a struct-is-instance? test whose receiver's
+; proven struct type is the type tested.
+;
+; struct-instance-fold : function -> dict -> dict -> (list changed function)
+;
+; The production translation of MenaiCFGStructInstanceFold._optimize_function.
+; A struct destructuring pattern lowers to
+;
+;     (and ($struct? tmp) ($struct-is-instance? tmp TypeName))
+;
+; and when the interprocedural type analysis proves the receiver is a struct of
+; exactly the tested type, the test is statically #t: the branch always takes its
+; true edge and the test instruction is redundant.  One round removes every
+; test it can prove and re-wires the branch to a jump on the true edge, then
+; performs the branch-rewrite cleanup (remove-unreachable, prune-dead,
+; bypass-empty) in that order.  The fixed point and the descent into nested
+; functions are the pass manager's, as in the other ports.
+;
+; The first dict is the analysing pass's per-value facts for this function, the
+; second the struct type each struct-is-instance? test's type argument names
+; (its "struct-types" map).  Both come from interproc-type-analysis-with-facts,
+; which resolves a test's type through the enclosing lexical scope as it runs:
+; this pass consumes that resolution rather than re-deriving it, so the two
+; cannot drift.  Passing an empty facts map declines, as the Python does.
+;
+; Soundness: the pass fires only when the receiver's fact is Known('struct', T)
+; with T identical to the tested type.  It does not fire for Known('struct',
+; None) (two struct types joined, identity lost), ANY, BOTTOM or a non-struct
+; kind: the value could then be a struct of another type, so the test is
+; load-bearing.  The receiver's fact is read from the block-local facts — the
+; global per-value facts merged with the predecessor facts and the
+; struct-is-instance? true-edge refinement — because a receiver proven only by
+; that refinement has no definition-site fact.
+;
+; Shapes handled: the test and the branch that consumes it need not be in one
+; block (the test is located through the value-definition map, and its receiver
+; is read at the block that defines the test), and the branch condition is
+; either the test's result directly or a phi joining it with constant #f values,
+; which is the shape the (and ...) guard lowers to.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (vk (import "value-kind"))
+      (value-kind (:: vk value-kind))
+
+      (vn (import "value-node"))
+      (const-value (:: vn const-value))
+
+      (tf (import "cfg-type-fact"))
+      (type-fact (:: tf type-fact))
+      (fact-struct-of? (:: tf fact-struct-of?))
+      (join (:: tf join))
+
+      (cleanup (import "cfg-cleanup"))
+      (blocks-by-id (:: cleanup blocks-by-id))
+      (predecessors-by-block (:: cleanup predecessors-by-block))
+      (remove-unreachable (:: cleanup remove-unreachable))
+      (prune-dead (:: cleanup prune-dead))
+
+      (bypass (import "cfg-bypass"))
+      (bypass-empty (:: bypass bypass-empty))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (const-payload (:: cn const-payload))
+      (builtin-payload (:: cn builtin-payload))
+      (phi-payload (:: cn phi-payload))
+      (incoming (:: cn incoming))
+      (branch-payload (:: cn branch-payload))
+      (jump-payload (:: cn jump-payload))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-const (instr-kind 'const))
+      (k-builtin (instr-kind 'builtin))
+      (k-phi (instr-kind 'phi))
+      (t-branch (term-kind 'branch))
+      (t-jump (term-kind 'jump))
+      (vk-boolean (value-kind 'boolean))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (block-with-terminator
+       (lambda (blk tm)
+         (match blk
+           ((: block id label instrs old-term) (block id label instrs tm)))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old-blocks params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (instr-result-id
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (none? result)
+                #none
+                (val-id result))))))
+
+      (instr-const-value
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-const)
+                (match payload
+                  ((: const-payload cv) cv))
+                #none)))))
+
+      (builtin-args-of
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: builtin-payload op args) args))))))
+
+      (branch-targets
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: branch-payload cond true false) (list true false)))))))
+
+      (value-defs-of
+       (lambda (fn)
+         (fold-list
+           (lambda (acc blk)
+             (fold-list
+               (lambda (inner ins)
+                 (let ((rid (instr-result-id ins)))
+                   (if (none? rid)
+                       inner
+                       (dict-with inner rid ins))))
+               acc
+               (block-instrs blk)))
+           (dict)
+           (function-blocks fn))))
+
+      (def-block-map
+       (lambda (blocks)
+         (fold-list
+           (lambda (acc blk)
+             (fold-list
+               (lambda (inner ins)
+                 (let ((rid (instr-result-id ins)))
+                   (if (none? rid)
+                       inner
+                       (dict-with inner rid (block-id blk)))))
+               acc
+               (block-instrs blk)))
+           (dict)
+           blocks)))
+
+      (instance-test-of-value
+       (lambda (value-defs value-id)
+         (let ((ins (dict-get value-defs value-id #none)))
+           (if (none? ins)
+               #none
+               (match ins
+                 ((: instr kind result payload)
+                  (if (enum=? kind k-builtin)
+                      (match payload
+                        ((: builtin-payload op args)
+                         (if (and (string=? op "struct-is-instance?")
+                                  (integer=? (list-length args) 2))
+                             ins
+                             #none)))
+                      #none)))))))
+
+      (constant-false?
+       (lambda (value-defs value-id)
+         (let ((ins (dict-get value-defs value-id #none)))
+           (if (none? ins)
+               #f
+               (let ((cv (instr-const-value ins)))
+                 (if (none? cv)
+                     #f
+                     (match cv
+                       ((: const-value ck payload)
+                        (if (enum=? ck vk-boolean)
+                            (boolean-not payload)
+                            #f)))))))))
+
+      (instance-test-through-phi
+       (lambda (phi value-defs)
+         (match phi
+           ((: instr kind result payload)
+            (match payload
+              ((: phi-payload incomings)
+               (let ((walked
+                      (fold-list
+                        (lambda (acc inc)
+                          (if (boolean-not (list-nth acc 0))
+                              acc
+                              (match inc
+                                ((: incoming v pred)
+                                 (let ((test (instance-test-of-value value-defs (val-id v))))
+                                   (if (none? test)
+                                       (if (constant-false? value-defs (val-id v))
+                                           acc
+                                           (list #f #none))
+                                       (if (none? (list-nth acc 1))
+                                           (list #t test)
+                                           (list #f #none))))))))
+                        (list #t #none)
+                        incomings)))
+                 (if (list-nth walked 0)
+                     (list-nth walked 1)
+                     #none))))))))
+
+      (branch-instance-test
+       (lambda (tm value-defs)
+         (if (none? tm)
+             #none
+             (match tm
+               ((: term kind payload)
+                (if (enum=? kind t-branch)
+                    (match payload
+                      ((: branch-payload cond true false)
+                       (let ((direct (instance-test-of-value value-defs (val-id cond))))
+                         (if (boolean-not (none? direct))
+                             direct
+                             (let ((cond-instr (dict-get value-defs (val-id cond) #none)))
+                               (if (none? cond-instr)
+                                   #none
+                                   (match cond-instr
+                                     ((: instr ck cr cp)
+                                      (if (enum=? ck k-phi)
+                                          (instance-test-through-phi cond-instr value-defs)
+                                          #none)))))))))
+                    #none))))))
+
+      (outgoing-facts
+       (lambda (blk facts)
+         (fold-list
+           (lambda (acc ins)
+             (let ((rid (instr-result-id ins)))
+               (if (none? rid)
+                   acc
+                   (let ((fact (dict-get facts rid #none)))
+                     (if (none? fact)
+                         acc
+                         (dict-with acc rid fact))))))
+           (dict)
+           (block-instrs blk))))
+
+      (true-edge-refinement
+       (lambda (pred succ value-defs struct-types)
+         (let ((tm (block-terminator pred)))
+           (if (none? tm)
+               #none
+               (match tm
+                 ((: term kind payload)
+                  (if (enum=? kind t-branch)
+                      (match payload
+                        ((: branch-payload cond true false)
+                         (if (integer=? true (block-id succ))
+                             (let ((test (branch-instance-test tm value-defs)))
+                               (if (none? test)
+                                   #none
+                                   (let ((tested
+                                          (dict-get struct-types (val-id (list-nth (builtin-args-of test) 1)) #none)))
+                                     (if (none? tested)
+                                         #none
+                                         (list
+                                           (val-id (list-nth (builtin-args-of test) 0))
+                                           (type-fact "struct" tested #none (list) #none))))))
+                             #none)))
+                      #none)))))))
+
+      (incoming-facts
+       (lambda (blk preds-map facts value-defs struct-types by-id)
+         (let ((pred-ids (dict-get preds-map (block-id blk) (list))))
+           (if (list-null? pred-ids)
+               (dict)
+               (fold-list
+                 (lambda (acc pred-id)
+                   (let ((pred (dict-get by-id pred-id #none)))
+                     (if (none? pred)
+                         acc
+                         (let ((pred-facts (outgoing-facts pred facts))
+                               (refinement (true-edge-refinement pred blk value-defs struct-types)))
+                           (let ((pf
+                                  (if (none? refinement)
+                                      pred-facts
+                                      (dict-with pred-facts (list-nth refinement 0) (list-nth refinement 1)))))
+                             (fold-list
+                               (lambda (inner k)
+                                 (let ((v (dict-get pf k)))
+                                   (if (dict-has? inner k)
+                                       (dict-with inner k (join (dict-get inner k) v 0))
+                                       (dict-with inner k v))))
+                               acc
+                               (dict-keys pf)))))))
+                 (dict)
+                 pred-ids)))))
+
+      (block-local-facts
+       (lambda (blk preds-map facts value-defs struct-types by-id)
+         (dict-merge facts (incoming-facts blk preds-map facts value-defs struct-types by-id))))
+
+      (entry-facts-map
+       (lambda (fn preds-map facts value-defs struct-types by-id)
+         (fold-list
+           (lambda (acc blk)
+             (dict-with acc (block-id blk) (block-local-facts blk preds-map facts value-defs struct-types by-id)))
+           (dict)
+           (function-blocks fn))))
+
+      (proves-test?
+       (lambda (test block-facts struct-types)
+         (let ((args (builtin-args-of test)))
+           (if (integer!=? (list-length args) 2)
+               #f
+               (let ((fact (dict-get block-facts (val-id (list-nth args 0)) #none)))
+                 (if (none? fact)
+                     #f
+                     (let ((tested (dict-get struct-types (val-id (list-nth args 1)) #none)))
+                       (if (none? tested)
+                           #f
+                           (fact-struct-of? fact tested)))))))))
+
+      (fold-terminators
+       (lambda (fn value-defs struct-types entry-facts def-blocks)
+         (fold-list
+           (lambda (acc blk)
+             (let ((tm (block-terminator blk)))
+               (let ((test (branch-instance-test tm value-defs)))
+                 (if (none? test)
+                     acc
+                     (let ((test-block (dict-get def-blocks (instr-result-id test) #none)))
+                       (if (none? test-block)
+                           acc
+                           (if (proves-test? test (dict-get entry-facts test-block (dict)) struct-types)
+                               (list
+                                 (dict-with
+                                   (list-nth acc 0)
+                                   (block-id blk)
+                                   (term t-jump (jump-payload (list-first (branch-targets tm)))))
+                                 #t)
+                               acc)))))))
+           (list (dict) #f)
+           (function-blocks fn))))
+
+      (clean-up
+       (lambda (fn)
+         (let ((unreached (remove-unreachable fn)))
+           (let ((pruned (prune-dead (list-nth unreached 1))))
+             (let ((bypassed (bypass-empty (list-nth pruned 1))))
+               (list-nth bypassed 1))))))
+
+      (struct-instance-fold
+       (lambda (fn facts struct-types)
+         (if (integer=? (dict-length facts) 0)
+             (list #f fn)
+             (let ((blocks (function-blocks fn)))
+               (let ((value-defs (value-defs-of fn))
+                     (def-blocks (def-block-map blocks))
+                     (by-id (blocks-by-id blocks))
+                     (preds-map (predecessors-by-block blocks (block-id (list-first blocks)))))
+                 (let ((entry-facts (entry-facts-map fn preds-map facts value-defs struct-types by-id)))
+                   (let ((walked (fold-terminators fn value-defs struct-types entry-facts def-blocks)))
+                     (if (boolean-not (list-nth walked 1))
+                         (list #f fn)
+                         (let ((terminators (list-nth walked 0)))
+                           (let ((new-blocks
+                                  (map-list
+                                    (lambda (blk)
+                                      (let ((nt (dict-get terminators (block-id blk) #none)))
+                                        (if (none? nt)
+                                            blk
+                                            (block-with-terminator blk nt))))
+                                    blocks)))
+                             (list #t (clean-up (function-with-blocks fn new-blocks))))))))))))))
+
+  (export struct-instance-fold))

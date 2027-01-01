@@ -2,6 +2,7 @@
 ; field-access resolution.
 ;
 ; interproc-type-analysis : function -> (list changed function)
+; interproc-type-analysis-with-facts : function -> (list changed function context)
 ;
 ; A whole-program pass over a function tree (the root and every nested function
 ; reached through make-closure).  It computes a TypeFact for every SSA value in
@@ -21,11 +22,23 @@
 ; bookkeeping, not a CFG node, and threading immutable updates through it is
 ; clearer as a dict than as a struct rebuilt on every write.
 ;
-; The cross-pass context side effects of the Python pass (set_facts,
-; record_struct_type_of_test, record_enum_type_of_test) are not produced here:
-; the pass manager and the CFG context are not ported yet, so this module
-; returns only the rewritten tree and its changed flag.  That choice is
-; recorded in the port handoff.
+; The two cross-pass context maps the Python pass writes are returned by
+; interproc-type-analysis-with-facts, which the fold passes consume:
+;
+;   "facts"        function index -> (dict value id -> type-fact)
+;   "struct-types" function index -> (dict value id -> struct-type)
+;   "enum-types"   function index -> (dict value id -> enum-type)
+;
+; "facts" is the per-value fact map the pass rewrote each function with
+; (Python's set_facts); "struct-types" is the struct type each
+; struct-is-instance? test's type argument names (Python's
+; record_struct_type_of_test) and "enum-types" the enum type each
+; enum-is-instance? test's argument names (record_enum_type_of_test), both
+; resolved through the enclosing lexical scope as the analysis runs, so a
+; consumer reads the resolution the analysis used rather than re-deriving it.
+; The maps are keyed by the function's pre-order index in the tree, which is the
+; only stable identity a function has here.  interproc-type-analysis is the same
+; pass without the maps, for a caller that wants only the rewritten tree.
 
 (let ((kk (import "cfg-kind"))
       (instr-kind (:: kk instr-kind))
@@ -3503,6 +3516,62 @@
                                         new-func)))
                                (list new-func2 #t)))))))))))))
 
+      ;; The struct type each struct-is-instance? test's type argument names, keyed
+      ;; by the argument's value id.  This is the map the Python pass records on
+      ;; the context as record_struct_type_of_test, restricted to the tests in one
+      ;; function and resolved against the settled state.  A test whose argument
+      ;; does not resolve has no entry.
+      (test-struct-types
+       (lambda (fn value-defs state g fidx)
+         (fold-list
+           (lambda (acc blk)
+             (fold-list
+               (lambda (inner ins)
+                 (match ins
+                   ((: instr kind result payload)
+                    (if (enum=? kind k-builtin)
+                        (match payload
+                          ((: builtin-payload op args)
+                           (if (and (string=? op "struct-is-instance?")
+                                    (integer=? (list-length args) 2))
+                               (let ((st (struct-type-of-value (val-id (list-nth args 1)) value-defs state g fidx)))
+                                 (if (none? st)
+                                     inner
+                                     (dict-with inner (val-id (list-nth args 1)) st)))
+                               inner)))
+                        inner))))
+               acc
+               (block-instrs blk)))
+           (dict)
+           (func-blocks fn))))
+
+      ;; The enum type each enum-is-instance? test's type argument names, the
+      ;; enum counterpart of test-struct-types (Python's record_enum_type_of_test).
+      ;; A test whose argument does not resolve has no entry.
+      (test-enum-types
+       (lambda (fn value-defs state g fidx)
+         (fold-list
+           (lambda (acc blk)
+             (fold-list
+               (lambda (inner ins)
+                 (match ins
+                   ((: instr kind result payload)
+                    (if (enum=? kind k-builtin)
+                        (match payload
+                          ((: builtin-payload op args)
+                           (if (and (string=? op "enum-is-instance?")
+                                    (integer=? (list-length args) 2))
+                               (let ((et (enum-type-of-value (val-id (list-nth args 1)) value-defs state g fidx)))
+                                 (if (none? et)
+                                     inner
+                                     (dict-with inner (val-id (list-nth args 1)) et)))
+                               inner)))
+                        inner))))
+               acc
+               (block-instrs blk)))
+           (dict)
+           (func-blocks fn))))
+
       (rebuild-function-tree
        (lambda (root rewritten)
          (let ((walk
@@ -3546,7 +3615,21 @@
       ;; ------------------------------------------------------------------
       ;; The whole-program pass.
       ;; ------------------------------------------------------------------
-      (interproc-type-analysis
+      ;; Returns (list changed root context), where the context carries the three
+      ;; maps the Python pass records on its MenaiCFGContext as it runs, keyed by
+      ;; the function's pre-order index in the tree:
+      ;;
+      ;;   "facts"        function index -> (dict value id -> type-fact)
+      ;;   "struct-types" function index -> (dict value id -> struct-type)
+      ;;   "enum-types"   function index -> (dict value id -> enum-type)
+      ;;
+      ;; "facts" is the intraprocedural fact map the pass rewrote the function
+      ;; with; "struct-types" and "enum-types" are the resolutions of every
+      ;; struct-is-instance? and enum-is-instance? test's type argument.  A
+      ;; consumer reads them through the index of the function it is handed,
+      ;; which is why the index is the key: Menai structs have no identity to
+      ;; key on.
+      (interproc-type-analysis-with-facts
        (lambda (root)
          (let ((g (build-graph root)))
            (let ((state0 (make-state g)))
@@ -3574,6 +3657,9 @@
                                           (let ((st (list-nth acc 0))
                                                 (rewritten (list-nth acc 1))
                                                 (changed (list-nth acc 2))
+                                                (facts-map (list-nth acc 3))
+                                                (struct-types-map (list-nth acc 4))
+                                                (enum-types-map (list-nth acc 5))
                                                 (info (dict-get (list-nth acc 0) idx)))
                                             (let ((im (intra-propagate-memoised info st g idx)))
                                               (let ((facts (list-nth im 0))
@@ -3582,16 +3668,53 @@
                                                   (let ((rw (rewrite-field-access info2 facts st1 g idx)))
                                                     (let ((new-func (list-nth rw 0))
                                                           (fchanged (list-nth rw 1)))
-                                                      (if fchanged
-                                                          (list
-                                                            (dict-with st1 idx (dict-with info2 "func" new-func))
-                                                            (dict-with rewritten idx new-func)
-                                                            #t)
-                                                          (list st1 rewritten changed)))))))))
-                                        (list state5 (dict) #f)
-                                        (range 0 (g-count g)))))
-                                 (if (list-nth walked 2)
-                                     (list #t (rebuild-function-tree root (list-nth walked 1)))
-                                     (list #f root)))))))))))))))))
+                                                      (let ((func-state
+                                                             (if fchanged
+                                                                 (dict-with st1 idx (dict-with info2 "func" new-func))
+                                                                 st1)))
+                                                        (let ((types
+                                                               (test-struct-types
+                                                                 new-func
+                                                                 (value-defs-of new-func)
+                                                                 func-state
+                                                                 g
+                                                                 idx))
 
-  (export interproc-type-analysis))
+                                                              (etypes
+                                                               (test-enum-types
+                                                                 new-func
+                                                                 (value-defs-of new-func)
+                                                                 func-state
+                                                                 g
+                                                                 idx)))
+                                                          (if fchanged
+                                                              (list
+                                                                func-state
+                                                                (dict-with rewritten idx new-func)
+                                                                #t
+                                                                (dict-with facts-map idx facts)
+                                                                (dict-with struct-types-map idx types)
+                                                                (dict-with enum-types-map idx etypes))
+                                                              (list
+                                                                func-state
+                                                                rewritten
+                                                                changed
+                                                                (dict-with facts-map idx facts)
+                                                                (dict-with struct-types-map idx types)
+                                                                (dict-with enum-types-map idx etypes))))))))))))
+                                        (list state5 (dict) #f (dict) (dict) (dict))
+                                        (range 0 (g-count g)))))
+                                 (let ((context
+                                        (dict "facts" (list-nth walked 3)
+                                              "struct-types" (list-nth walked 4)
+                                              "enum-types" (list-nth walked 5))))
+                                   (if (list-nth walked 2)
+                                       (list #t (rebuild-function-tree root (list-nth walked 1)) context)
+                                       (list #f root context)))))))))))))))))
+
+      (interproc-type-analysis
+       (lambda (root)
+         (let ((r (interproc-type-analysis-with-facts root)))
+           (list (list-nth r 0) (list-nth r 1))))))
+
+  (export interproc-type-analysis-with-facts interproc-type-analysis))
