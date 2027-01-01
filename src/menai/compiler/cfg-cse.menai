@@ -1,0 +1,409 @@
+; cfg-cse — eliminate a computation that repeats one already available.
+;
+; cse : function -> (list changed function)
+;
+; The production translation of MenaiCFGCSE._optimize_function.  Two instructions
+; compute the same value when they are the same operation on the same operands
+; and the operation is a pure function of them; the later of the two can be
+; replaced by the earlier one wherever the earlier one's result is already
+; available.  Availability is dominance: the function is walked as a dominator
+; tree from the entry block carrying a map from an expression's key to the value
+; that holds it, so an entry in the map at a block names a value available on
+; every path to that block.
+;
+; The pass is a merge, not a hoist: the redundant instruction is removed and no
+; instruction moves, so the dominance condition is also what makes it sound for
+; an expression that can raise (ADR-0083).
+;
+; Same-block duplicates always merge.  A duplicate in another block merges only
+; when its computation cannot raise: a computation that cannot raise is hoisted
+; out of any loop it sits in by LICM, so an earlier merge only reaches the same
+; code a pass sooner, while a computation that can raise is the one LICM leaves
+; in its block and merging it into a dominating block only lengthens its live
+; range.  A builtin cannot raise when builtin-raising's non-raising-builtins
+; holds its op — that set is the registry's non-raising entries, so an op that is
+; not a registered builtin is treated as raising here too.  The container
+; constructors and the indexed struct read cannot raise, so they merge freely.
+;
+; Operands are compared by canonical id: equal constants are interchangeable, so
+; every constant id maps to the id of the first-seen constant with the same
+; value, and two expressions over equal constants are the same expression.
+; Constants are compared by value except floats, which are compared by bit
+; pattern — 0.0 and -0.0 are equal as values but not interchangeable.
+;
+; Mergeable instructions: builtins, the container constructors (list, vector,
+; set, dict, struct) and struct-get-indexed.  Calls, applies, make-closure,
+; phis, params, free vars and constants define values that are not expressions
+; over other values and are left alone.
+;
+; After the walk every reference to a substituted value is rewritten to the
+; available one, prune-dead sweeps the instructions left with no uses, and
+; bypass-empty removes the block a swept instruction may have emptied — the
+; pass that owns block bypassing runs earlier in the list, so a block emptied
+; here would otherwise reach the VCode builder.  A function with nothing
+; redundant is returned unchanged.  The fixed point and the descent into nested
+; functions are the pass manager's.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+
+      (vk (import "value-kind"))
+      (value-kind (:: vk value-kind))
+
+      (vn (import "value-node"))
+      (const-value (:: vn const-value))
+      (struct-type (:: vn struct-type))
+
+      (br (import "builtin-raising"))
+      (non-raising-builtins (:: br non-raising-builtins))
+
+      (cleanup (import "cfg-cleanup"))
+      (blocks-by-id (:: cleanup blocks-by-id))
+      (dominators (:: cleanup dominators))
+      (prune-dead (:: cleanup prune-dead))
+
+      (bypass (import "cfg-bypass"))
+      (bypass-empty (:: bypass bypass-empty))
+
+      (subst (import "cfg-substitute"))
+      (substitute-value-in-function (:: subst substitute-value-in-function))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (const-payload (:: cn const-payload))
+      (builtin-payload (:: cn builtin-payload))
+      (struct-payload (:: cn struct-payload))
+      (args-payload (:: cn args-payload))
+      (dict-payload (:: cn dict-payload))
+      (struct-get-payload (:: cn struct-get-payload))
+      (entry (:: cn entry))
+      (instr (:: cn instr))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-const (instr-kind 'const))
+      (k-builtin (instr-kind 'builtin))
+      (k-make-list (instr-kind 'make-list))
+      (k-make-vector (instr-kind 'make-vector))
+      (k-make-set (instr-kind 'make-set))
+      (k-make-dict (instr-kind 'make-dict))
+      (k-make-struct (instr-kind 'make-struct))
+      (k-struct-get-indexed (instr-kind 'struct-get-indexed))
+      (k-patch-closure (instr-kind 'patch-closure))
+      (vk-float (value-kind 'float))
+
+      ;; A block id that no block has, for a result id absent from the map of
+      ;; defining blocks: an anchor always has one, so the lookup cannot miss,
+      ;; and a miss must not compare equal to any real block id.
+      (no-block (integer- 0 1))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (result-id-of
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (val-id result)))))
+
+      (constant-of
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-const)
+                (match payload
+                  ((: const-payload value) value))
+                #none)))))
+
+      (type-name
+       (lambda (st)
+         (match st
+           ((: struct-type name tag fields) name))))
+
+      (const-kind
+       (lambda (cv)
+         (match cv
+           ((: const-value kind payload) kind))))
+
+      (const-payload-of
+       (lambda (cv)
+         (match cv
+           ((: const-value kind payload) payload))))
+
+      ;; Floats are compared by bit pattern: 0.0 and -0.0 are equal as values but
+      ;; denote different values, and merging them would give one occurrence the
+      ;; other's sign.  Every other constant is compared structurally.
+      (float-bits
+       (lambda (x)
+         (bytes-append-f64-le (bytes-concat) x)))
+
+      (same-constant?
+       (lambda (a b)
+         (if (and (enum=? (const-kind a) vk-float)
+                  (enum=? (const-kind b) vk-float))
+             (bytes=? (float-bits (const-payload-of a)) (float-bits (const-payload-of b)))
+             (struct=? a b))))
+
+      ;; The canonical id of each constant value: the id of the first-seen
+      ;; constant with the same value, itself for the first-seen of its value.
+      ;; The representatives are scanned in first-seen order, so the anchor is
+      ;; the first-seen member, as the Python's list of representatives is.
+      (canonical-const-ids
+       (lambda (fn)
+         (let ((walked
+                (fold-list
+                  (lambda (st blk)
+                    (fold-list
+                      (lambda (st2 ins)
+                        (let ((value (constant-of ins)))
+                          (if (none? value)
+                              st2
+                              (let ((rid (result-id-of ins))
+                                    (canonical (list-nth st2 0))
+                                    (reps (list-nth st2 1)))
+                                (let ((found
+                                       (find-list
+                                         (lambda (rep)
+                                           (same-constant? (list-first rep) value))
+                                         reps)))
+                                  (if (none? found)
+                                      (list (dict-with canonical rid rid) (list-append reps (list value rid)))
+                                      (list (dict-with canonical rid (list-nth found 1)) reps)))))))
+                      st
+                      (block-instrs blk)))
+                  (list (dict) (list))
+                  (function-blocks fn))))
+           (list-nth walked 0))))
+
+      (cid
+       (lambda (canonical v)
+         (dict-get canonical (val-id v) (val-id v))))
+
+      (ids-key
+       (lambda (canonical vs)
+         (list->string
+           (map-list
+             (lambda (v)
+               (integer->string (cid canonical v)))
+             vs)
+           ",")))
+
+      (entries-key
+       (lambda (canonical entries)
+         (list->string
+           (map-list
+             (lambda (e)
+               (match e
+                 ((: entry k v)
+                  (string-concat (integer->string (cid canonical k)) "," (integer->string (cid canonical v))))))
+             entries)
+           ";")))
+
+      ;; The key of a mergeable instruction, or #none for one that is not
+      ;; mergeable.  The arms are the mergeable kinds, so a kind not listed here
+      ;; is by definition not an expression over other values and needs no arm.
+      (expression-key
+       (lambda (ins canonical)
+         (match ins
+           ((: instr kind result payload)
+            (match kind
+              ((: instr-kind 'builtin)
+               (match payload
+                 ((: builtin-payload op args) (string-concat "b|" op "|" (ids-key canonical args)))))
+              ((: instr-kind 'make-list)
+               (match payload
+                 ((: args-payload args) (string-concat "l|" (ids-key canonical args)))))
+              ((: instr-kind 'make-vector)
+               (match payload
+                 ((: args-payload args) (string-concat "v|" (ids-key canonical args)))))
+              ((: instr-kind 'make-set)
+               (match payload
+                 ((: args-payload args) (string-concat "s|" (ids-key canonical args)))))
+              ((: instr-kind 'make-dict)
+               (match payload
+                 ((: dict-payload entries) (string-concat "d|" (entries-key canonical entries)))))
+              ((: instr-kind 'make-struct)
+               (match payload
+                 ((: struct-payload st args) (string-concat "t|" (ids-key canonical args) "|" (type-name st)))))
+              ((: instr-kind 'struct-get-indexed)
+               (match payload
+                 ((: struct-get-payload struct-value index)
+                  (string-concat "g|" (integer->string (cid canonical struct-value)) "|" (integer->string index)))))
+              (_ #none))))))
+
+      (mergeable-across-blocks?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-builtin)
+                (match payload
+                  ((: builtin-payload op args) (set-member? non-raising-builtins op)))
+                (if (enum=? kind k-make-list)
+                    #t
+                    (if (enum=? kind k-make-vector)
+                        #t
+                        (if (enum=? kind k-make-set)
+                            #t
+                            (if (enum=? kind k-make-dict)
+                                #t
+                                (if (enum=? kind k-make-struct)
+                                    #t
+                                    (enum=? kind k-struct-get-indexed)))))))))))
+
+      (block-of-results
+       (lambda (fn)
+         (fold-list
+           (lambda (d blk)
+             (let ((bid (block-id blk)))
+               (fold-list
+                 (lambda (d2 ins)
+                   (match ins
+                     ((: instr kind result payload)
+                      (if (or (enum=? kind k-patch-closure)
+                              (none? result))
+                          d2
+                          (dict-with d2 (val-id result) bid)))))
+                 d
+                 (block-instrs blk))))
+           (dict)
+           (function-blocks fn))))
+
+      ;; The immediate dominator of a block is its dominator (other than itself)
+      ;; with the largest dominator set: a block's dominators form a chain, so it
+      ;; is the deepest one.  #none for a block with no other dominator, the entry
+      ;; block and any block unreachable from it.
+      (immediate-dominator
+       (lambda (bid dom)
+         (let ((others
+                (filter-list
+                  (lambda (d)
+                    (integer!=? d bid))
+                  (set->list (dict-get dom bid (set))))))
+           (if (list-null? others)
+               #none
+               (let ((best
+                      (fold-list
+                        (lambda (acc d)
+                          (let ((n (set-length (dict-get dom d (set)))))
+                            (if (integer>? n (list-nth acc 1))
+                                (list d n)
+                                acc)))
+                        (list (list-first others) (set-length (dict-get dom (list-first others) (set))))
+                        (list-rest others))))
+                 (list-nth best 0))))))
+
+      (dominator-children
+       (lambda (fn dom)
+         (let ((seed
+                (fold-list
+                  (lambda (d blk)
+                    (dict-with d (block-id blk) (list)))
+                  (dict)
+                  (function-blocks fn))))
+           (fold-list
+             (lambda (children blk)
+               (let ((bid (block-id blk)))
+                 (let ((parent (immediate-dominator bid dom)))
+                   (if (none? parent)
+                       children
+                       (dict-with children parent (list-append (dict-get children parent (list)) bid))))))
+             seed
+             (function-blocks fn)))))
+
+      ;; Walk one block's instructions, extending the available map and recording
+      ;; a substitution for each redundant result.  A key already in the map is a
+      ;; value available on every path into this block; merging into it is always
+      ;; sound, and this pass merges only when the anchor is defined in this same
+      ;; block or the duplicate cannot raise.  The first definition of a key stays
+      ;; the anchor even when a later duplicate is not merged into it: it dominates
+      ;; the most, so it is the best target for any further duplicate.
+      (scan-instrs
+       (lambda (instrs canonical block-of bid available replacements)
+         (fold-list
+           (lambda (st ins)
+             (let ((available (list-nth st 0))
+                   (replacements (list-nth st 1)))
+               (let ((key (expression-key ins canonical)))
+                 (if (none? key)
+                     st
+                     (let ((existing (dict-get available key #none)))
+                       (if (none? existing)
+                           (list (dict-with available key (result-value ins)) replacements)
+                           (if (or (integer=? (dict-get block-of (val-id existing) no-block) bid)
+                                   (mergeable-across-blocks? ins))
+                               (list available (dict-with replacements (result-id-of ins) existing))
+                               st)))))))
+           (list available replacements)
+           instrs)))
+
+      (result-value
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) result))))
+
+      ;; The dominator-tree walk: each stack entry carries a block id and the
+      ;; available-expression map in scope on entry to it.  The map is immutable,
+      ;; so a child shares its parent's map and siblings cannot see each other's
+      ;; definitions.  Unreachable blocks have no immediate dominator and are not
+      ;; walked, as in the Python.
+      (walk
+       (lambda (stack by-id children canonical block-of replacements)
+         (if (list-null? stack)
+             replacements
+             (let ((top (list-first stack))
+                   (rest (list-rest stack)))
+               (let ((bid (list-nth top 0))
+                     (available (list-nth top 1)))
+                 (let ((scanned
+                        (scan-instrs
+                          (block-instrs (dict-get by-id bid #none))
+                          canonical
+                          block-of
+                          bid
+                          available
+                          replacements)))
+                   (walk
+                     (fold-list
+                       (lambda (st child)
+                         (list-prepend st (list child (list-nth scanned 0))))
+                       rest
+                       (dict-get children bid (list)))
+                     by-id
+                     children
+                     canonical
+                     block-of
+                     (list-nth scanned 1))))))))
+
+      (cse
+       (lambda (fn)
+         (let ((dom (dominators fn)))
+           (let ((children (dominator-children fn dom)))
+             (let ((canonical (canonical-const-ids fn)))
+               (let ((block-of (block-of-results fn)))
+                 (let ((by-id (blocks-by-id (function-blocks fn))))
+                   (let ((entry-id (block-id (list-first (function-blocks fn)))))
+                     (let ((replacements (walk (list (list entry-id (dict))) by-id children canonical block-of (dict))))
+                       (if (integer=? (dict-length replacements) 0)
+                           (list #f fn)
+                           (let ((substituted (substitute-value-in-function fn replacements)))
+                             (let ((pruned (prune-dead substituted)))
+                               (let ((bypassed (bypass-empty (list-nth pruned 1))))
+                                 (list #t (list-nth bypassed 1))))))))))))))))
+
+  (export cse))

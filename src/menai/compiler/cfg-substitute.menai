@@ -1,8 +1,9 @@
-; cfg-substitute — replace an SSA value with another throughout a block.
+; cfg-substitute — replace an SSA value with another throughout a block or a function.
 ;
-; substitute-value-in-block  : block -> dict (value id -> cfg-value) -> block
-; substitute-value-in-instr  : instr -> dict (value id -> cfg-value) -> instr
-; substitute-value-in-term   : term -> dict (value id -> cfg-value) -> term
+; substitute-value-in-block    : block -> dict (value id -> cfg-value) -> block
+; substitute-value-in-function : function -> dict (value id -> cfg-value) -> function
+; substitute-value-in-instr    : instr -> dict (value id -> cfg-value) -> instr
+; substitute-value-in-term     : term -> dict (value id -> cfg-value) -> term
 ;
 ; An id present in the replacements dict is replaced by the mapped cfg-value; an
 ; id not present is left alone.  An instruction's own result and a terminator's
@@ -10,7 +11,9 @@
 ; is carried through unchanged.
 ;
 ; `substitute-value-in-block` covers instruction operands and the terminator, so
-; a caller cannot substitute in one place and miss a reference in another.
+; a caller cannot substitute in one place and miss a reference in another, and
+; `substitute-value-in-function` applies it to every block of a function (not to
+; the blocks of a nested function: the pass manager's traversal owns those).
 
 (let ((kk (import "cfg-kind"))
       (instr-kind (:: kk instr-kind))
@@ -43,6 +46,7 @@
       (instr (:: cn instr))
       (term (:: cn term))
       (block (:: cn block))
+      (function (:: cn function))
 
       (val-id
        (lambda (v)
@@ -194,6 +198,22 @@
                 (lambda (ins)
                   (substitute-value-in-instr ins replacements))
                 instrs)
-              (substitute-value-in-term terminator replacements)))))))
+              (substitute-value-in-term terminator replacements))))))
 
-  (export substitute-value-in-block substitute-value-in-instr substitute-value-in-term))
+      (substitute-value-in-function
+       (lambda (fn replacements)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file)
+            (function
+              (map-list
+                (lambda (blk)
+                  (substitute-value-in-block blk replacements))
+                blocks)
+              params
+              free-vars
+              is-variadic
+              binding-name
+              source-line
+              source-file))))))
+
+  (export substitute-value-in-block substitute-value-in-function substitute-value-in-instr substitute-value-in-term))

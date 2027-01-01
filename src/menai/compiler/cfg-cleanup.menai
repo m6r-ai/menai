@@ -5,6 +5,7 @@
 ; successors             : term -> integer -> list of block id
 ; blocks-by-id           : list of block -> dict  block id -> block
 ; predecessors-by-block  : list of block -> integer -> dict  block id -> list of predecessor block id
+; dominators             : function -> dict  block id -> set of block id
 ; value-ids-in-instr     : instr -> list of value id
 ; value-ids-in-term      : term -> list of value id
 ; remap-term             : term -> dict (block id -> block id) -> term
@@ -26,6 +27,14 @@
 ; maps to the empty list.  `remap-term` rewrites the block ids a terminator
 ; names through a redirect dict; an id absent from the dict maps to itself and
 ; a terminator that names no block id is returned unchanged.
+;
+; `dominators` is the standard iterative fixed point over the whole function:
+; every block dominates itself, the entry block is dominated only by itself,
+; and every other block's set starts as all block ids and shrinks to itself
+; plus the intersection of its predecessors' sets.  A block with no
+; predecessor is dominated only by itself.  The result is a pure function of
+; the block list and the terminators, so it cannot go stale while the function
+; is unchanged.
 ;
 ; A value-reference count covers instruction operands and terminator operands,
 ; and a value's defining instruction is not a reference to it.  Counts are per
@@ -530,7 +539,62 @@
                     (if (list-nth r 0)
                         (prune (function-with-blocks current (list-nth r 1)) #t)
                         (list changed current))))))
-           (prune fn #f)))))
+           (prune fn #f))))
+
+      (dom-round
+       (lambda (dom blocks preds entry-id)
+         (fold-list
+           (lambda (st blk)
+             (let ((bid (block-id blk)))
+               (if (integer=? bid entry-id)
+                   st
+                   (let ((ps (dict-get preds bid (list))))
+                     (let ((new-dom
+                            (if (list-null? ps)
+                                (set-with (set) bid)
+                                (set-with
+                                  (fold-list
+                                    (lambda (acc p)
+                                      (set-intersection acc (dict-get dom p (set))))
+                                    (dict-get dom (list-first ps) (set))
+                                    (list-rest ps))
+                                  bid))))
+                       (if (set=? new-dom (dict-get dom bid (set)))
+                           st
+                           (list (dict-with (list-nth st 0) bid new-dom) #t)))))))
+           (list dom #f)
+           blocks)))
+
+      (dominators
+       (lambda (fn)
+         (let ((blocks (function-blocks fn)))
+           (let ((entry-id (block-id (list-first blocks))))
+             (let ((preds (predecessors-by-block blocks entry-id)))
+               (let ((all-ids
+                      (fold-list
+                        (lambda (s blk)
+                          (set-with s (block-id blk)))
+                        (set)
+                        blocks)))
+                 (let ((seed
+                        (fold-list
+                          (lambda (d blk)
+                            (let ((bid (block-id blk)))
+                              (dict-with
+                                d
+                                bid
+                                (if (integer=? bid entry-id)
+                                    (set bid)
+                                    all-ids))))
+                          (dict)
+                          blocks)))
+                   (let ((loop
+                          (lambda (dom changed)
+                            (if changed
+                                (let ((r (dom-round dom blocks preds entry-id)))
+                                  (loop (list-nth r 0) (list-nth r 1)))
+                                dom))))
+                     (loop seed #t))))))))))
 
   (export value-reference-counts
           successors
@@ -541,4 +605,5 @@
           remap-term
           loop-carried-value-ids
           remove-unreachable
-          prune-dead))
+          prune-dead
+          dominators))
