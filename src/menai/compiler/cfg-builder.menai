@@ -32,6 +32,13 @@
 ;                 entry block and its phi values while inside a MenaiIRLoop) and
 ;                 the $letrec sibling-name set and deferred-patch list.
 ;
+; The sibling-name set and the deferred-patch list are the Python builder's
+; instance attributes rather than its per-function state: they are set for the
+; whole of a Phase-2b evaluation, so a child function's state inherits them and
+; hands the caller back the deferred list the child build may have appended to.
+; A lambda nested inside another with sibling captures is therefore intercepted
+; at any depth, as it is in the Python.
+;
 ; Every build function returns (list value block-id scope state): the SSA
 ; value produced, the block that is current after emission, and the updated
 ; scope and state.
@@ -129,17 +136,24 @@
       (draft-block (struct (id label instrs terminator terminated-count)))
 
       (builder-state
-       (struct (blocks params free-vars is-variadic binding-name source-line source-file
-                       value-counter block-counter self-value loop-context
-                       letrec-sibling-names letrec-deferred-patches)))
+       (struct
+         (blocks params
+                 free-vars
+                 is-variadic
+                 binding-name
+                 source-line
+                 source-file
+                 value-counter
+                 block-counter
+                 self-value
+                 loop-context
+                 letrec-sibling-names
+                 letrec-deferred-patches)))
 
       ;; ------------------------------------------------------------ the state
-
       (new-state
-       (let ((empty-state
-              (builder-state (list) (list) (list) #f #none 0 "" 0 0 #none #none #none #none)))
-         (lambda ()
-           empty-state)))
+       (let ((empty-state (builder-state (list) (list) (list) #f #none 0 "" 0 0 #none #none #none #none)))
+         (lambda () empty-state)))
 
       (new-value
        (lambda (st hint)
@@ -150,11 +164,12 @@
        (lambda (st label)
          (let ((id (struct-get st 'block-counter)))
            (let ((draft (draft-block id label (list) #none #none)))
-             (list id
-                   (struct-with
-                     (struct-with st 'blocks (list-append (struct-get st 'blocks) draft))
-                     'block-counter
-                     (integer+ id 1)))))))
+             (list
+               id
+               (struct-with
+                 (struct-with st 'blocks (list-append (struct-get st 'blocks) draft))
+                 'block-counter
+                 (integer+ id 1)))))))
 
       (draft-of
        (lambda (st bid)
@@ -179,9 +194,12 @@
        (lambda (st bid tm)
          (let ((draft (draft-of st bid)))
            (if (none? (struct-get draft 'terminator))
-               (put-draft st (struct-with (struct-with draft 'terminator tm)
-                                          'terminated-count
-                                          (list-length (struct-get draft 'instrs))))
+               (put-draft
+                 st
+                 (struct-with
+                   (struct-with draft 'terminator tm)
+                   'terminated-count
+                   (list-length (struct-get draft 'instrs))))
                st))))
 
       (terminated?
@@ -198,7 +216,9 @@
                         (block
                           (struct-get draft 'id)
                           (struct-get draft 'label)
-                          (if (none? cutoff) instrs (list-slice instrs 0 cutoff))
+                          (if (none? cutoff)
+                              instrs
+                              (list-slice instrs 0 cutoff))
                           (struct-get draft 'terminator)))))
                   (struct-get st 'blocks))))
            (function
@@ -211,7 +231,6 @@
              (struct-get st 'source-file)))))
 
       ;; ------------------------------------------------------------- the scope
-
       (scope-child
        (lambda (scope)
          (list-prepend scope (dict))))
@@ -224,14 +243,14 @@
        (lambda (scope name)
          (let ((frame
                 (find-list
-                  (lambda (f) (dict-has? f name))
+                  (lambda (f)
+                    (dict-has? f name))
                   scope)))
            (if (none? frame)
                #none
                (dict-get frame name)))))
 
       ;; ------------------------------------------------------------ constants
-
       (empty-const
        (lambda (kind)
          (const-value kind (items-const (list)))))
@@ -249,19 +268,1015 @@
       (enum-type-name
        (lambda (et)
          (match et
-           ((: v-enum-type name tag variants) name)))))
+           ((: v-enum-type name tag variants) name))))
 
-  (export new-state new-value new-block draft-of put-draft append-instr terminate terminated?
-          freeze scope-child scope-bind scope-lookup empty-const val-id
-          struct-type-name enum-type-name draft-block builder-state
-          ir-node ir-kind const-value v-struct-type v-enum-type
-          cfg-value const-payload param-payload freevar-payload builtin-payload call-payload
-          apply-payload closure-payload struct-payload enum-payload args-payload dict-payload
-          phi-payload patch-closure-payload jump-payload branch-payload return-payload
-          tail-call-payload tail-apply-payload self-loop-payload raise-payload incoming
-          cfg-entry instr term block function
-          k-const k-param k-freevar k-builtin k-call k-apply k-make-closure k-make-struct
-          k-make-enum k-make-list k-make-vector k-make-set k-make-dict k-phi k-patch-closure
-          t-jump t-branch t-return t-tail-call t-tail-apply t-self-loop t-raise
-          cp-const cp-variable cp-quote cp-error cp-if cp-let cp-letrec cp-lambda cp-call
-          cp-elements cp-pairs cp-struct cp-enum cp-return cp-loop cp-recur ir-binding ir-pair))
+      ;; ------------------------------------------------------------- the walk
+      (empty-scope (list (dict)))
+
+      ;; Emit one instruction defining a fresh SSA value in the current block.
+      ;; Returns (list value state).
+      (with-instr
+       (lambda (st bid hint kind payload)
+         (let ((r (new-value st hint)))
+           (let ((v (list-nth r 0))
+                 (st1 (list-nth r 1)))
+             (list v (append-instr st1 bid (instr kind v payload)))))))
+
+      ;; The parts of a lambda node, or #none for any other node.
+      (lambda-info
+       (struct (params body sibs sib-plans outers outer-plans is-variadic binding-name source-line source-file)))
+
+      (lambda-of
+       (lambda (node)
+         (match node
+           ((: ir-node kind payload)
+            (match kind
+              ((: ir-kind 'lambda)
+               (match payload
+                 ((: cp-lambda
+                     params
+                     body
+                     sibs
+                     sib-plans
+                     outers
+                     outer-plans
+                     param-count
+                     is-variadic
+                     binding-name
+                     source-line
+                     source-file)
+                  (lambda-info params
+                               body
+                               sibs
+                               sib-plans
+                               outers
+                               outer-plans
+                               is-variadic
+                               binding-name
+                               source-line
+                               source-file))))
+              (_ #none))))))
+
+      ;; A lambda's free-var names (sibling first) and the plans that load them,
+      ;; in the capture order of the child function's free_vars list.
+      (lambda-names
+       (lambda (li)
+         (list-concat (struct-get li 'sibs) (struct-get li 'outers))))
+
+      (lambda-plans
+       (lambda (li)
+         (list-concat (struct-get li 'sib-plans) (struct-get li 'outer-plans))))
+
+      ;; Build a list of nodes in order, threading the block and the state.
+      ;; Returns (list block-id state values).
+      (build-values
+       (lambda (plans bid scope state)
+         (fold-list
+           (lambda (acc plan)
+             (let ((r (build-expr plan (list-nth acc 0) scope (list-nth acc 1) #f)))
+               (list (list-nth r 1) (list-nth r 3) (list-append (list-nth acc 2) (list-nth r 0)))))
+           (list bid state (list))
+           plans)))
+
+      ;; A condition of the form (boolean-not x) is branched on x with the two
+      ;; arms swapped, so the negation costs no instruction.  Returns
+      ;; (list inner-plan negate).
+      (if-condition
+       (lambda (node)
+         (match node
+           ((: ir-node kind payload)
+            (match kind
+              ((: ir-kind 'call)
+               (match payload
+                 ((: cp-call func args is-tail-call is-builtin builtin-name)
+                  (if (and is-builtin
+                           (string=? builtin-name "boolean-not")
+                           (integer=? (list-length args) 1))
+                      (list (list-first args) #t)
+                      (list node #f)))))
+              (_ (list node #f)))))))
+
+      ;; Join the two arms of an if: no join block when neither arm falls
+      ;; through, no phi when only one does.
+      (build-if-join
+       (lambda (then-val then-exit else-val else-exit scope st)
+         (let ((then-ft (boolean-not (terminated? st then-exit)))
+               (else-ft (boolean-not (terminated? st else-exit))))
+           (if (and (boolean-not then-ft)
+                    (boolean-not else-ft))
+               (let ((p (new-value st "if_result")))
+                 (list (list-nth p 0) else-exit scope (list-nth p 1)))
+               (let ((jb (new-block st "join")))
+                 (let ((join-id (list-nth jb 0))
+                       (st1 (list-nth jb 1)))
+                   (let ((st2
+                          (if then-ft
+                              (terminate st1 then-exit (term t-jump (jump-payload join-id)))
+                              st1)))
+                     (let ((st3
+                            (if else-ft
+                                (terminate st2 else-exit (term t-jump (jump-payload join-id)))
+                                st2)))
+                       (if (and then-ft
+                                (boolean-not else-ft))
+                           (list then-val join-id scope st3)
+                           (if (and else-ft
+                                    (boolean-not then-ft))
+                               (list else-val join-id scope st3)
+                               (let ((p (new-value st3 "if_result")))
+                                 (let ((res (list-nth p 0))
+                                       (st4 (list-nth p 1)))
+                                   (let ((st5
+                                          (append-instr
+                                            st4
+                                            join-id
+                                            (instr
+                                              k-phi
+                                              res
+                                              (phi-payload
+                                                (list (incoming then-val then-exit) (incoming else-val else-exit)))))))
+                                     (list res join-id scope st5))))))))))))))
+
+      (build-if
+       (lambda (payload bid scope state tail)
+         (match payload
+           ((: cp-if cond-plan then-plan else-plan in-tail-position)
+            (let ((inner (if-condition cond-plan)))
+              (let ((rc (build-expr (list-nth inner 0) bid scope state #f)))
+                (let ((negate (list-nth inner 1))
+                      (cond-val (list-nth rc 0))
+                      (bid1 (list-nth rc 1))
+                      (st1 (list-nth rc 3)))
+                  (let ((tb (new-block st1 "then")))
+                    (let ((then-id (list-nth tb 0))
+                          (st2 (list-nth tb 1)))
+                      (let ((eb (new-block st2 "else")))
+                        (let ((else-id (list-nth eb 0))
+                              (st3 (list-nth eb 1)))
+                          (let ((st4
+                                 (terminate
+                                   st3
+                                   bid1
+                                   (term
+                                     t-branch
+                                     (branch-payload
+                                       cond-val
+                                       (if negate else-id then-id)
+                                       (if negate then-id else-id))))))
+                            (let ((rt (build-expr then-plan then-id scope st4 tail)))
+                              (let ((re (build-expr else-plan else-id scope (list-nth rt 3) tail)))
+                                (build-if-join
+                                  (list-nth rt 0)
+                                  (list-nth rt 1)
+                                  (list-nth re 0)
+                                  (list-nth re 1)
+                                  scope
+                                  (list-nth re 3))))))))))))))))
+
+      (build-let
+       (lambda (payload bid scope state tail)
+         (match payload
+           ((: cp-let bindings body-plan in-tail-position)
+            (let ((acc
+                   (fold-list
+                     (lambda (acc binding)
+                       (match binding
+                         ((: ir-binding name plan)
+                          (let ((r (build-expr plan (list-nth acc 0) (list-nth acc 1) (list-nth acc 2) #f)))
+                            (list (list-nth r 1) (scope-bind (list-nth acc 1) name (list-nth r 0)) (list-nth r 3))))))
+                     (list bid (scope-child scope) state)
+                     bindings)))
+              (let ((rb (build-expr body-plan (list-nth acc 0) (list-nth acc 1) (list-nth acc 2) tail)))
+                (list (list-nth rb 0) (list-nth rb 1) scope (list-nth rb 3))))))))
+
+      ;; Phase 1 of $letrec: build each lambda's child CFG and emit its
+      ;; make-closure with only the outer (non-sibling) captures; a non-lambda
+      ;; binding gets a placeholder value, its real value comes in Phase 2b.
+      ;; Returns (list block-id state name -> closure-value dict).
+      (letrec-phase1
+       (lambda (bindings sibling-names bid scope state)
+         (fold-list
+           (lambda (acc binding)
+             (match binding
+               ((: ir-binding name plan)
+                (let ((bid0 (list-nth acc 0))
+                      (st0 (list-nth acc 1))
+                      (vals (list-nth acc 2)))
+                  (let ((li (lambda-of plan)))
+                    (if (none? li)
+                        (let ((p (new-value st0 name)))
+                          (list bid0 (list-nth p 1) (dict-with vals name (list-nth p 0))))
+                        (let ((cf (build-lambda-function plan st0)))
+                          (let ((child-func (list-nth cf 0))
+                                (st1 (list-nth cf 1)))
+                            (let ((caps
+                                   (fold-list
+                                     (lambda (a pair)
+                                       (let ((fv-plan (list-nth pair 0))
+                                             (fv-name (list-nth pair 1)))
+                                         (if (set-member? sibling-names fv-name)
+                                             a
+                                             (let ((r (build-expr fv-plan (list-nth a 0) scope (list-nth a 1) #f)))
+                                               (list
+                                                 (list-nth r 1)
+                                                 (list-nth r 3)
+                                                 (list-append (list-nth a 2) (list-nth r 0)))))))
+                                     (list bid0 st1 (list))
+                                     (list-zip (lambda-plans li) (lambda-names li)))))
+                              (let ((cv (new-value (list-nth caps 1) name)))
+                                (let ((closure-val (list-nth cv 0))
+                                      (st2 (list-nth cv 1)))
+                                  (let ((st3
+                                         (append-instr
+                                           st2
+                                           (list-nth caps 0)
+                                           (instr
+                                             k-make-closure
+                                             closure-val
+                                             (closure-payload
+                                               child-func
+                                               (list-nth caps 2)
+                                               (boolean-not (list-null? (struct-get li 'sibs))))))))
+                                    (list (list-nth caps 0) st3 (dict-with vals name closure-val))))))))))))))
+           (list bid state (dict))
+           bindings)))
+
+      ;; A non-lambda binding that reads itself, or another non-lambda binding
+      ;; of its own group, has no value to read: neither exists until Phase 2b
+      ;; has computed it.
+      (check-letrec-read
+       (lambda (name read-name non-lambda-names)
+         (if (string=? read-name name)
+             (error (string-concat "Binding '" name "' cannot refer to itself in a let"))
+             (if (set-member? non-lambda-names read-name)
+                 (error (string-concat "Binding '" name "' cannot refer to '" read-name "' in a let"))
+                 #t))))
+
+      ;; Phase 2b of $letrec: evaluate the non-lambda bindings, now that every
+      ;; sibling closure has a value.  Returns (list block-id scope state).
+      (letrec-phase2b
+       (lambda (bindings non-lambda-names bid scope state)
+         (fold-list
+           (lambda (acc binding)
+             (match binding
+               ((: ir-binding name plan)
+                (if (none? (lambda-of plan))
+                    (let ((bid0 (list-nth acc 0))
+                          (sc (list-nth acc 1))
+                          (st (list-nth acc 2)))
+                      (if (all-list?
+                            (lambda (read-name)
+                              (check-letrec-read name read-name non-lambda-names))
+                            (set->list (names-read plan)))
+                          (let ((r (build-expr plan bid0 sc st #f)))
+                            (list (list-nth r 1) (scope-bind sc name (list-nth r 0)) (list-nth r 3)))
+                          acc))
+                    acc))))
+           (list bid scope state)
+           bindings)))
+
+      ;; Emit a patch-closure instruction for every sibling capture of one
+      ;; closure; `fvs` is the lambda's free-var names, sibling ones first.
+      (patch-sibling-captures
+       (lambda (closure-val fvs sibling-names letrec-scope bid state)
+         (fold-list
+           (lambda (st i)
+             (let ((fv-name (list-nth fvs i)))
+               (if (set-member? sibling-names fv-name)
+                   (let ((patch-val (scope-lookup letrec-scope fv-name)))
+                     (if (none? patch-val)
+                         (error (string-concat "MenaiCFGBuilder: sibling free var '" fv-name "' not in letrec scope"))
+                         (append-instr
+                           st
+                           bid
+                           (instr k-patch-closure #none (patch-closure-payload closure-val i patch-val)))))
+                   st)))
+           state
+           (range 0 (list-length fvs)))))
+
+      ;; Phase 3 of $letrec: patch the sibling captures of the lambda bindings.
+      ;; Returns (list block-id state).
+      (letrec-phase3
+       (lambda (bindings sibling-names vals letrec-scope bid state)
+         (fold-list
+           (lambda (acc binding)
+             (match binding
+               ((: ir-binding name plan)
+                (let ((li (lambda-of plan)))
+                  (if (none? li)
+                      acc
+                      (list
+                        (list-nth acc 0)
+                        (patch-sibling-captures
+                          (dict-get vals name)
+                          (lambda-names li)
+                          sibling-names
+                          letrec-scope
+                          (list-nth acc 0)
+                          (list-nth acc 1))))))))
+           (list bid state)
+           bindings)))
+
+      ;; Phase 3b of $letrec: patch the sibling captures of the lambdas that
+      ;; were embedded in a non-lambda binding's value expression.
+      (letrec-phase3b
+       (lambda (deferred sibling-names letrec-scope bid state)
+         (fold-list
+           (lambda (acc entry)
+             (let ((li (lambda-of (list-nth entry 1))))
+               (list
+                 (list-nth acc 0)
+                 (patch-sibling-captures
+                   (list-nth entry 0)
+                   (lambda-names li)
+                   sibling-names
+                   letrec-scope
+                   (list-nth acc 0)
+                   (list-nth acc 1)))))
+           (list bid state)
+           deferred)))
+
+      (build-letrec
+       (lambda (payload bid scope state tail)
+         (match payload
+           ((: cp-letrec bindings body-plan in-tail-position)
+            (let ((sibling-names
+                   (list->set
+                     (map-list
+                       (lambda (binding)
+                         (match binding
+                           ((: ir-binding name plan) name)))
+                       bindings))))
+              (let ((p1 (letrec-phase1 bindings sibling-names bid scope state)))
+                (let ((bid1 (list-nth p1 0))
+                      (st1 (list-nth p1 1))
+                      (vals (list-nth p1 2)))
+                  (let ((letrec-scope
+                         (fold-list
+                           (lambda (sc name)
+                             (scope-bind sc name (dict-get vals name)))
+                           (scope-child scope)
+                           (dict-keys vals))))
+                    (let ((non-lambda-names
+                           (list->set
+                             (fold-list
+                               (lambda (acc binding)
+                                 (match binding
+                                   ((: ir-binding name plan)
+                                    (if (none? (lambda-of plan))
+                                        (list-append acc name)
+                                        acc))))
+                               (list)
+                               bindings))))
+                      (let ((prev-sibling-names (struct-get st1 'letrec-sibling-names))
+                            (prev-deferred (struct-get st1 'letrec-deferred-patches)))
+                        (let ((st2
+                               (struct-with
+                                 (struct-with st1 'letrec-sibling-names sibling-names)
+                                 'letrec-deferred-patches
+                                 (list))))
+                          (let ((p2b (letrec-phase2b bindings non-lambda-names bid1 letrec-scope st2)))
+                            (let ((bid2 (list-nth p2b 0))
+                                  (sc2 (list-nth p2b 1))
+                                  (st3 (list-nth p2b 2)))
+                              (let ((deferred (struct-get st3 'letrec-deferred-patches)))
+                                (let ((st4
+                                       (struct-with
+                                         (struct-with st3 'letrec-sibling-names prev-sibling-names)
+                                         'letrec-deferred-patches
+                                         prev-deferred)))
+                                  (let ((p3 (letrec-phase3 bindings sibling-names vals sc2 bid2 st4)))
+                                    (let ((p3b
+                                           (letrec-phase3b deferred sibling-names sc2 (list-nth p3 0) (list-nth p3 1))))
+                                      (let ((rb (build-expr body-plan (list-nth p3b 0) sc2 (list-nth p3b 1) tail)))
+                                        (list (list-nth rb 0) (list-nth rb 1) scope (list-nth rb 3))))))))))))))))))))
+
+      (build-loop
+       (lambda (payload bid scope state tail)
+         (match payload
+           ((: cp-loop params init-plans body-plan in-tail-position)
+            (let ((av (build-values init-plans bid scope state)))
+              (let ((bid0 (list-nth av 0))
+                    (st0 (list-nth av 1))
+                    (init-vals (list-nth av 2)))
+                (let ((le (new-block st0 "loop_entry")))
+                  (let ((entry-id (list-nth le 0))
+                        (st1 (list-nth le 1)))
+                    (let ((st2 (terminate st1 bid0 (term t-jump (jump-payload entry-id)))))
+                      (let ((ph
+                             (fold-list
+                               (lambda (acc param-name)
+                                 (let ((i (list-nth acc 0))
+                                       (st (list-nth acc 1))
+                                       (sc (list-nth acc 2))
+                                       (pvs (list-nth acc 3)))
+                                   (let ((pv (new-value st param-name)))
+                                     (let ((v (list-nth pv 0))
+                                           (sta (list-nth pv 1)))
+                                       (let ((stb
+                                              (append-instr
+                                                sta
+                                                entry-id
+                                                (instr
+                                                  k-phi
+                                                  v
+                                                  (phi-payload (list (incoming (list-nth init-vals i) bid0)))))))
+                                         (list (integer+ i 1) stb (scope-bind sc param-name v) (list-append pvs v)))))))
+                               (list 0 st2 (scope-child scope) (list))
+                               params)))
+                        (let ((st3 (list-nth ph 1))
+                              (loop-scope (list-nth ph 2))
+                              (param-vals (list-nth ph 3)))
+                          (let ((prev-ctx (struct-get st3 'loop-context)))
+                            (let ((st4 (struct-with st3 'loop-context (list entry-id param-vals))))
+                              (let ((rb (build-expr body-plan entry-id loop-scope st4 tail)))
+                                (let ((st5 (struct-with (list-nth rb 3) 'loop-context prev-ctx)))
+                                  (let ((st6
+                                         (if (and tail
+                                                  (boolean-not (terminated? st5 (list-nth rb 1))))
+                                             (terminate
+                                               st5
+                                               (list-nth rb 1)
+                                               (term t-return (return-payload (list-nth rb 0))))
+                                             st5)))
+                                    (list (list-nth rb 0) (list-nth rb 1) scope st6)))))))))))))))))
+
+      (add-incoming-to-phi
+       (lambda (ins inc)
+         (match ins
+           ((: instr kind result payload)
+            (match payload
+              ((: phi-payload incomings) (instr kind result (phi-payload (list-append incomings inc)))))))))
+
+      ;; Append `inc` to the first phi of block `bid` whose result is the value
+      ;; with id `target-id`: a recur's back edge adds itself to its loop's
+      ;; param phis this way.
+      (add-phi-incoming
+       (lambda (st bid target-id inc)
+         (let ((draft (draft-of st bid)))
+           (let ((walk
+                  (lambda (rest acc done)
+                    (if done
+                        (list-concat acc rest)
+                        (if (list-null? rest)
+                            acc
+                            (if (phi-for? (list-first rest) target-id)
+                                (walk (list-rest rest) (list-append acc (add-incoming-to-phi (list-first rest) inc)) #t)
+                                (walk (list-rest rest) (list-append acc (list-first rest)) #f)))))))
+             (put-draft st (struct-with draft 'instrs (walk (struct-get draft 'instrs) (list) #f)))))))
+
+      ;; Is `ins` the phi instruction whose result is the value id `target-id`?
+      (phi-for?
+       (lambda (ins target-id)
+         (if (struct? ins)
+             (if (struct-is-instance? ins instr)
+                 (match ins
+                   ((: instr kind result payload)
+                    (if (enum=? kind k-phi)
+                        (if (none? result)
+                            #f
+                            (integer=? (val-id result) target-id))
+                        #f)))
+                 #f)
+             #f)))
+
+      (build-recur
+       (lambda (payload bid scope state)
+         (match payload
+           ((: cp-recur args is-tail-call)
+            (let ((ctx (struct-get state 'loop-context)))
+              (if (none? ctx)
+                  (error "MenaiCFGBuilder: MenaiIRRecur encountered outside a MenaiIRLoop")
+                  (let ((entry-id (list-nth ctx 0))
+                        (param-vals (list-nth ctx 1)))
+                    (let ((av (build-values args bid scope state)))
+                      (let ((bid0 (list-nth av 0))
+                            (st0 (list-nth av 1))
+                            (arg-vals (list-nth av 2)))
+                        (let ((st1
+                               (fold-list
+                                 (lambda (st i)
+                                   (add-phi-incoming
+                                     st
+                                     entry-id
+                                     (val-id (list-nth param-vals i))
+                                     (incoming (list-nth arg-vals i) bid0)))
+                                 st0
+                                 (range 0 (list-length param-vals)))))
+                          (let ((st2
+                                 (terminate
+                                   st1
+                                   bid0
+                                   (term t-self-loop (self-loop-payload arg-vals param-vals entry-id #f)))))
+                            (let ((p (new-value st2 "recur")))
+                              (list (list-nth p 0) bid0 scope (list-nth p 1))))))))))))))
+
+      ;; Build a lambda's own function: a fresh state (params, free vars, entry
+      ;; block, param and free-var instructions), its body in tail position, a
+      ;; return when the last block is unterminated, then freeze.  Returns
+      ;; (list function state) — the state it leaves is the caller's with the
+      ;; $letrec deferred-patch list the child build may have appended to.
+      (build-lambda-function
+       (lambda (node state)
+         (let ((li (lambda-of node)))
+           (let ((params (struct-get li 'params))
+                 (sibs (struct-get li 'sibs))
+                 (outers (struct-get li 'outers))
+                 (binding-name (struct-get li 'binding-name)))
+             (let ((st
+                    (builder-state
+                      (list)
+                      params
+                      (list-concat sibs outers)
+                      (struct-get li 'is-variadic)
+                      binding-name
+                      (struct-get li 'source-line)
+                      (struct-get li 'source-file)
+                      0
+                      0
+                      #none
+                      #none
+                      (struct-get state 'letrec-sibling-names)
+                      (struct-get state 'letrec-deferred-patches))))
+               (let ((e (new-block st "entry")))
+                 (let ((entry-id (list-nth e 0))
+                       (st1 (list-nth e 1)))
+                   (let ((pa
+                          (fold-list
+                            (lambda (acc param-name)
+                              (let ((i (list-nth acc 0))
+                                    (stp (list-nth acc 1))
+                                    (sc (list-nth acc 2)))
+                                (let ((pv (new-value stp param-name)))
+                                  (let ((v (list-nth pv 0))
+                                        (stq (list-nth pv 1)))
+                                    (list
+                                      (integer+ i 1)
+                                      (append-instr stq entry-id (instr k-param v (param-payload i param-name)))
+                                      (scope-bind sc param-name v))))))
+                            (list 0 st1 (list (dict)))
+                            params)))
+                     (let ((fa
+                            (fold-list
+                              (lambda (acc fv-name)
+                                (let ((i (list-nth acc 0))
+                                      (stf (list-nth acc 1))
+                                      (sc (list-nth acc 2))
+                                      (sv (list-nth acc 3)))
+                                  (let ((pv (new-value stf fv-name)))
+                                    (let ((v (list-nth pv 0))
+                                          (str (list-nth pv 1)))
+                                      (list
+                                        (integer+ i 1)
+                                        (append-instr str entry-id (instr k-freevar v (freevar-payload i fv-name)))
+                                        (scope-bind sc fv-name v)
+                                        (if (and (boolean-not (none? binding-name))
+                                                 (string=? fv-name binding-name))
+                                            v
+                                            sv))))))
+                              (list 0 (list-nth pa 1) (list-nth pa 2) #none)
+                              (list-concat sibs outers))))
+                       (let ((st2 (struct-with (list-nth fa 1) 'self-value (list-nth fa 3))))
+                         (let ((rb (build-expr (struct-get li 'body) entry-id (list-nth fa 2) st2 #t)))
+                           (let ((st3
+                                  (if (terminated? (list-nth rb 3) (list-nth rb 1))
+                                      (list-nth rb 3)
+                                      (terminate
+                                        (list-nth rb 3)
+                                        (list-nth rb 1)
+                                        (term t-return (return-payload (list-nth rb 0)))))))
+                             (list
+                               (freeze st3)
+                               (struct-with
+                                 state
+                                 'letrec-deferred-patches
+                                 (struct-get st3 'letrec-deferred-patches)))))))))))))))
+
+      (build-lambda-expr
+       (lambda (node bid scope state)
+         (let ((li (lambda-of node)))
+           (let ((sibs (struct-get li 'sibs))
+                 (binding-name (struct-get li 'binding-name)))
+             (let ((hint
+                    (if (none? binding-name)
+                        "lambda"
+                        binding-name)))
+               (let ((cf (build-lambda-function node state)))
+                 (let ((child-func (list-nth cf 0))
+                       (st1 (list-nth cf 1))
+                       (sibling-names (struct-get st1 'letrec-sibling-names)))
+                   (if (and (boolean-not (list-null? sibs))
+                            (boolean-not (none? sibling-names)))
+                       (let ((caps
+                              (fold-list
+                                (lambda (a pair)
+                                  (let ((fv-plan (list-nth pair 0))
+                                        (fv-name (list-nth pair 1)))
+                                    (if (set-member? sibling-names fv-name)
+                                        a
+                                        (let ((r (build-expr fv-plan (list-nth a 0) scope (list-nth a 1) #f)))
+                                          (list
+                                            (list-nth r 1)
+                                            (list-nth r 3)
+                                            (list-append (list-nth a 2) (list-nth r 0)))))))
+                                (list bid st1 (list))
+                                (list-zip (lambda-plans li) (lambda-names li)))))
+                         (let ((cv (new-value (list-nth caps 1) hint)))
+                           (let ((closure-val (list-nth cv 0))
+                                 (st2 (list-nth cv 1)))
+                             (let ((st3
+                                    (append-instr
+                                      st2
+                                      (list-nth caps 0)
+                                      (instr
+                                        k-make-closure
+                                        closure-val
+                                        (closure-payload child-func (list-nth caps 2) #t)))))
+                               (let ((st4
+                                      (struct-with
+                                        st3
+                                        'letrec-deferred-patches
+                                        (list-append
+                                          (struct-get st3 'letrec-deferred-patches)
+                                          (list closure-val node)))))
+                                 (list closure-val (list-nth caps 0) scope st4))))))
+                       (let ((av (build-values (lambda-plans li) bid scope st1)))
+                         (let ((cv (new-value (list-nth av 1) hint)))
+                           (let ((closure-val (list-nth cv 0))
+                                 (st2 (list-nth cv 1)))
+                             (let ((st3
+                                    (append-instr
+                                      st2
+                                      (list-nth av 0)
+                                      (instr
+                                        k-make-closure
+                                        closure-val
+                                        (closure-payload child-func (list-nth av 2) #f)))))
+                               (list closure-val (list-nth av 0) scope st3)))))))))))))
+
+      ;; A tail call to the variable that holds this function's own self capture
+      ;; is a direct self loop.
+      (self-call?
+       (lambda (func-plan func-val state)
+         (let ((sv (struct-get state 'self-value)))
+           (if (none? sv)
+               #f
+               (let ((bn (struct-get state 'binding-name)))
+                 (if (none? bn)
+                     #f
+                     (match func-plan
+                       ((: ir-node kind payload)
+                        (match kind
+                          ((: ir-kind 'variable)
+                           (match payload
+                             ((: cp-variable name)
+                              (and (string=? name bn)
+                                   (integer=? (val-id func-val) (val-id sv))))))
+                          (_ #f))))))))))
+
+      (build-builtin-call
+       (lambda (op args bid scope state tail)
+         (let ((av (build-values args bid scope state)))
+           (let ((bid0 (list-nth av 0))
+                 (st0 (list-nth av 1))
+                 (arg-vals (list-nth av 2)))
+             (if (string=? op "apply")
+                 (if (integer=? (list-length arg-vals) 2)
+                     (if tail
+                         (let ((st1
+                                (terminate
+                                  st0
+                                  bid0
+                                  (term
+                                    t-tail-apply
+                                    (tail-apply-payload (list-nth arg-vals 0) (list-nth arg-vals 1))))))
+                           (let ((p (new-value st1 "tail_apply")))
+                             (list (list-nth p 0) bid0 scope (list-nth p 1))))
+                         (let ((r
+                                (with-instr
+                                  st0
+                                  bid0
+                                  "apply_result"
+                                  k-apply
+                                  (apply-payload (list-nth arg-vals 0) (list-nth arg-vals 1)))))
+                           (list (list-nth r 0) bid0 scope (list-nth r 1))))
+                     (error "MenaiCFGBuilder: apply takes two arguments"))
+                 (let ((r (with-instr st0 bid0 op k-builtin (builtin-payload op arg-vals))))
+                   (list (list-nth r 0) bid0 scope (list-nth r 1))))))))
+
+      (build-call
+       (lambda (payload bid scope state tail)
+         (match payload
+           ((: cp-call func args is-tail-call is-builtin builtin-name)
+            (if is-builtin
+                (build-builtin-call builtin-name args bid scope state tail)
+                (let ((av (build-values args bid scope state)))
+                  (let ((bid0 (list-nth av 0))
+                        (st0 (list-nth av 1))
+                        (arg-vals (list-nth av 2)))
+                    (let ((rv (build-expr func bid0 scope st0 #f)))
+                      (let ((func-val (list-nth rv 0))
+                            (bid1 (list-nth rv 1))
+                            (st1 (list-nth rv 3)))
+                        (if tail
+                            (if (self-call? func func-val st1)
+                                (let ((st2
+                                       (terminate
+                                         st1
+                                         bid1
+                                         (term t-self-loop (self-loop-payload arg-vals #none #none #f)))))
+                                  (let ((p (new-value st2 "self_loop")))
+                                    (list (list-nth p 0) bid1 scope (list-nth p 1))))
+                                (let ((st2
+                                       (terminate st1 bid1 (term t-tail-call (tail-call-payload func-val arg-vals)))))
+                                  (let ((p (new-value st2 "tail_call")))
+                                    (list (list-nth p 0) bid1 scope (list-nth p 1)))))
+                            (let ((r (with-instr st1 bid1 "call_result" k-call (call-payload func-val arg-vals))))
+                              (list (list-nth r 0) bid1 scope (list-nth r 1)))))))))))))
+
+      ;; The set of variable names a plan reads outside any lambda body: a read
+      ;; inside a lambda happens when the lambda is called, by which time every
+      ;; binding of its group has a value.
+      (names-read
+       (lambda (node)
+         (match node
+           ((: ir-node kind payload)
+            (match kind
+              ((: ir-kind 'variable)
+               (match payload
+                 ((: cp-variable name) (set name))))
+              ((: ir-kind 'lambda) (set))
+              ((: ir-kind 'constant) (set))
+              ((: ir-kind 'empty-list) (set))
+              ((: ir-kind 'quote) (set))
+              ((: ir-kind 'call)
+               (match payload
+                 ((: cp-call func args is-tail-call is-builtin builtin-name)
+                  (fold-list
+                    (lambda (acc plan)
+                      (set-union acc (names-read plan)))
+                    (names-read func)
+                    args))))
+              ((: ir-kind 'if)
+               (match payload
+                 ((: cp-if cond then-plan else-plan in-tail-position)
+                  (set-union (set-union (names-read cond) (names-read then-plan)) (names-read else-plan)))))
+              ((: ir-kind 'return)
+               (match payload
+                 ((: cp-return value) (names-read value))))
+              ((: ir-kind 'error)
+               (match payload
+                 ((: cp-error message) (names-read message))))
+              ((: ir-kind 'build-list)
+               (match payload
+                 ((: cp-elements elements)
+                  (fold-list
+                    (lambda (acc plan)
+                      (set-union acc (names-read plan)))
+                    (set)
+                    elements))))
+              ((: ir-kind 'build-set)
+               (match payload
+                 ((: cp-elements elements)
+                  (fold-list
+                    (lambda (acc plan)
+                      (set-union acc (names-read plan)))
+                    (set)
+                    elements))))
+              ((: ir-kind 'build-vector)
+               (match payload
+                 ((: cp-elements elements)
+                  (fold-list
+                    (lambda (acc plan)
+                      (set-union acc (names-read plan)))
+                    (set)
+                    elements))))
+              ((: ir-kind 'build-dict)
+               (match payload
+                 ((: cp-pairs pairs)
+                  (fold-list
+                    (lambda (acc p)
+                      (match p
+                        ((: ir-pair key-plan val-plan)
+                         (set-union acc (set-union (names-read key-plan) (names-read val-plan))))))
+                    (set)
+                    pairs))))
+              ((: ir-kind 'build-struct)
+               (match payload
+                 ((: cp-struct struct-type fields)
+                  (fold-list
+                    (lambda (acc plan)
+                      (set-union acc (names-read plan)))
+                    (set)
+                    fields))))
+              ((: ir-kind 'build-enum) (set))
+              ((: ir-kind 'let)
+               (match payload
+                 ((: cp-let bindings body-plan in-tail-position)
+                  (set-union
+                    (fold-list
+                      (lambda (acc binding)
+                        (match binding
+                          ((: ir-binding name plan) (set-union acc (names-read plan)))))
+                      (set)
+                      bindings)
+                    (names-read body-plan)))))
+              ((: ir-kind 'letrec)
+               (match payload
+                 ((: cp-letrec bindings body-plan in-tail-position)
+                  (set-union
+                    (fold-list
+                      (lambda (acc binding)
+                        (match binding
+                          ((: ir-binding name plan) (set-union acc (names-read plan)))))
+                      (set)
+                      bindings)
+                    (names-read body-plan)))))
+              ((: ir-kind 'loop)
+               (match payload
+                 ((: cp-loop params init-plans body-plan in-tail-position)
+                  (fold-list
+                    (lambda (acc plan)
+                      (set-union acc (names-read plan)))
+                    (set)
+                    init-plans))))
+              ((: ir-kind 'recur)
+               (match payload
+                 ((: cp-recur args is-tail-call)
+                  (fold-list
+                    (lambda (acc plan)
+                      (set-union acc (names-read plan)))
+                    (set)
+                    args))))
+              (_ (error "MenaiCFGBuilder: unhandled IR node in names-read")))))))
+
+      (build-expr
+       (lambda (node bid scope state tail)
+         (match node
+           ((: ir-node kind payload)
+            (match kind
+              ((: ir-kind 'constant)
+               (match payload
+                 ((: cp-const value)
+                  (let ((r (with-instr state bid "const" k-const (const-payload value))))
+                    (list (list-nth r 0) bid scope (list-nth r 1))))))
+              ((: ir-kind 'empty-list)
+               (let ((r (with-instr state bid "empty_list" k-const (const-payload (empty-const (value-kind 'list))))))
+                 (list (list-nth r 0) bid scope (list-nth r 1))))
+              ((: ir-kind 'quote)
+               (match payload
+                 ((: cp-quote quoted)
+                  (let ((r (with-instr state bid "quoted" k-const (const-payload quoted))))
+                    (list (list-nth r 0) bid scope (list-nth r 1))))))
+              ((: ir-kind 'variable)
+               (match payload
+                 ((: cp-variable name)
+                  (let ((val (scope-lookup scope name)))
+                    (if (none? val)
+                        (error (string-concat "MenaiCFGBuilder: unresolved variable '" name "'"))
+                        (list val bid scope state))))))
+              ((: ir-kind 'error)
+               (match payload
+                 ((: cp-error message)
+                  (let ((r (build-expr message bid scope state #f)))
+                    (let ((msg-val (list-nth r 0))
+                          (bid1 (list-nth r 1))
+                          (st1 (list-nth r 3)))
+                      (let ((st2 (terminate st1 bid1 (term t-raise (raise-payload msg-val)))))
+                        (let ((p (new-value st2 "error")))
+                          (list (list-nth p 0) bid1 scope (list-nth p 1)))))))))
+              ((: ir-kind 'if) (build-if payload bid scope state tail))
+              ((: ir-kind 'let) (build-let payload bid scope state tail))
+              ((: ir-kind 'letrec) (build-letrec payload bid scope state tail))
+              ((: ir-kind 'lambda) (build-lambda-expr node bid scope state))
+              ((: ir-kind 'call) (build-call payload bid scope state tail))
+              ((: ir-kind 'build-list)
+               (match payload
+                 ((: cp-elements elements)
+                  (let ((av (build-values elements bid scope state)))
+                    (let ((r
+                           (with-instr
+                             (list-nth av 1)
+                             (list-nth av 0)
+                             "list"
+                             k-make-list
+                             (args-payload (list-nth av 2)))))
+                      (list (list-nth r 0) (list-nth av 0) scope (list-nth r 1)))))))
+              ((: ir-kind 'build-set)
+               (match payload
+                 ((: cp-elements elements)
+                  (let ((av (build-values elements bid scope state)))
+                    (let ((r
+                           (with-instr
+                             (list-nth av 1)
+                             (list-nth av 0)
+                             "set"
+                             k-make-set
+                             (args-payload (list-nth av 2)))))
+                      (list (list-nth r 0) (list-nth av 0) scope (list-nth r 1)))))))
+              ((: ir-kind 'build-vector)
+               (match payload
+                 ((: cp-elements elements)
+                  (if (list-null? elements)
+                      (let ((r
+                             (with-instr
+                               state
+                               bid
+                               "empty_vector"
+                               k-const
+                               (const-payload (empty-const (value-kind 'vector))))))
+                        (list (list-nth r 0) bid scope (list-nth r 1)))
+                      (let ((av (build-values elements bid scope state)))
+                        (let ((r
+                               (with-instr
+                                 (list-nth av 1)
+                                 (list-nth av 0)
+                                 "vector"
+                                 k-make-vector
+                                 (args-payload (list-nth av 2)))))
+                          (list (list-nth r 0) (list-nth av 0) scope (list-nth r 1))))))))
+              ((: ir-kind 'build-dict)
+               (match payload
+                 ((: cp-pairs pairs)
+                  (let ((pv
+                         (fold-list
+                           (lambda (acc p)
+                             (match p
+                               ((: ir-pair key-plan val-plan)
+                                (let ((r1 (build-expr key-plan (list-nth acc 0) scope (list-nth acc 1) #f)))
+                                  (let ((r2 (build-expr val-plan (list-nth r1 1) scope (list-nth r1 3) #f)))
+                                    (list
+                                      (list-nth r2 1)
+                                      (list-nth r2 3)
+                                      (list-append (list-nth acc 2) (cfg-entry (list-nth r1 0) (list-nth r2 0)))))))))
+                           (list bid state (list))
+                           pairs)))
+                    (let ((r
+                           (with-instr
+                             (list-nth pv 1)
+                             (list-nth pv 0)
+                             "dict"
+                             k-make-dict
+                             (dict-payload (list-nth pv 2)))))
+                      (list (list-nth r 0) (list-nth pv 0) scope (list-nth r 1)))))))
+              ((: ir-kind 'build-struct)
+               (match payload
+                 ((: cp-struct st fields)
+                  (let ((av (build-values fields bid scope state)))
+                    (let ((struct-type (const-struct-type st)))
+                      (let ((r
+                             (with-instr
+                               (list-nth av 1)
+                               (list-nth av 0)
+                               (string-concat "struct_" (struct-type-name struct-type))
+                               k-make-struct
+                               (struct-payload struct-type (list-nth av 2)))))
+                        (list (list-nth r 0) (list-nth av 0) scope (list-nth r 1))))))))
+              ((: ir-kind 'build-enum)
+               (match payload
+                 ((: cp-enum et variant-index)
+                  (let ((enum-type (const-enum-type et)))
+                    (let ((r
+                           (with-instr
+                             state
+                             bid
+                             (string-concat "enum_" (enum-type-name enum-type))
+                             k-make-enum
+                             (enum-payload enum-type variant-index))))
+                      (list (list-nth r 0) bid scope (list-nth r 1)))))))
+              ((: ir-kind 'return)
+               (match payload
+                 ((: cp-return value) (build-expr value bid scope state #t))))
+              ((: ir-kind 'loop) (build-loop payload bid scope state tail))
+              ((: ir-kind 'recur) (build-recur payload bid scope state)))))))
+
+      ;; The IR tree's constant records carry the struct-type and enum-type
+      ;; descriptors the make-struct and make-enum payloads take.
+      (const-struct-type
+       (lambda (cv)
+         (match cv
+           ((: const-value kind payload)
+            (match payload
+              ((: v-struct-type name tag fields) payload))))))
+
+      (const-enum-type
+       (lambda (cv)
+         (match cv
+           ((: const-value kind payload)
+            (match payload
+              ((: v-enum-type name tag variants) payload))))))
+
+      (build-cfg
+       (lambda (ir)
+         (let ((st (new-state)))
+           (let ((e (new-block st "entry")))
+             (let ((r (build-expr ir (list-nth e 0) empty-scope (list-nth e 1) #t)))
+               (let ((bid (list-nth r 1))
+                     (st2 (list-nth r 3)))
+                 (let ((st3
+                        (if (terminated? st2 bid)
+                            st2
+                            (terminate st2 bid (term t-return (return-payload (list-nth r 0)))))))
+                   (freeze st3)))))))))
+
+  (export build-cfg))
