@@ -1,0 +1,194 @@
+; cfg-pass-manager — the CFG pass manager: the function-tree walk, the per-pass
+; fixed point and the run over a pass list.
+;
+; optimize-per-function : (function -> integer -> dict -> (list changed function dict))
+;                      -> function -> dict -> (list changed function dict)
+; run-pass              : string -> (function -> dict -> (list changed function dict))
+;                      -> function -> dict -> (list changed function dict)
+; run-passes            : list of (list string PASS) -> function -> dict -> (list function dict)
+; wrap-per-function     : (function -> (list changed function)) -> PASS
+; wrap-facts-pass       : (function -> dict -> (list changed function)) -> PASS
+; wrap-whole-module     : (function -> (list changed function context)) -> PASS
+;
+; A PASS is `function -> dict -> (list changed function dict)`: it takes the
+; root function and the cross-pass context and returns the (possibly new) root,
+; the changed flag and the (possibly new) context.  The context is a plain dict —
+; the same value the interprocedural analysis returns, with keys "facts",
+; "struct-types" and "enum-types" — so a pass that produces facts hands the
+; updated context on and a pass that reads them takes its slice by the
+; function's pre-order index.
+;
+; The two wrappers adapt the ported pass entry points to that shape:
+; wrap-per-function for a pass whose entry is `function -> (list changed
+; function)`, and wrap-facts-pass for one that also takes the function's facts
+; dict.  A pass that reads two context maps (the instance folds) is wrapped in
+; its own module.  wrap-whole-module adapts a whole-module pass — one that
+; walks the function tree itself and returns the context it wrote, as the
+; interprocedural analysis does — to the same shape; it does not descend into
+; nested functions, because the pass owns its traversal.
+;
+; optimize-per-function is MenaiCFGPerFunctionPass.optimize: the pass runs on
+; the root, then every nested function it holds is optimized in pre-order —
+; reached through the make-closure instruction that carries it — and a closure
+; whose child changed is rebuilt around the new child.  The pre-order index is
+; threaded through the walk, because the context's per-function maps are keyed
+; by it: it is the position the interprocedural analysis numbered the functions
+; in when it wrote them (`collect-functions` order).
+;
+; run-pass runs one pass to its own fixed point — each application is followed
+; by the CFG invariant, with the pass's name as the origin — and returns the
+; converged function and the context it left.  run-passes folds that over a
+; list of (name, pass) entries in order, threading the context.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+
+      (invariants (import "cfg-invariants"))
+      (assert-cfg-invariants (:: invariants assert-cfg-invariants))
+
+      (cn (import "cfg-node"))
+      (closure-payload (:: cn closure-payload))
+      (instr (:: cn instr))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-closure (instr-kind 'make-closure))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-with-instrs
+       (lambda (blk instrs)
+         (match blk
+           ((: block id label old-instrs tm) (block id label instrs tm)))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      ;; (list changed function context next-index): the pass on `fn`, then on
+      ;; every nested function it holds, pre-order.
+      (optimize-tree
+       (lambda (run-fn fn idx ctx)
+         (let ((r (run-fn fn idx ctx)))
+           (let ((own-changed (list-nth r 0))
+                 (fn1 (list-nth r 1))
+                 (ctx1 (list-nth r 2)))
+             (let ((walked
+                    (fold-list
+                      (lambda (st blk)
+                        (let ((cur (list-nth st 0))
+                              (acc (list-nth st 1))
+                              (chg (list-nth st 2))
+                              (cx (list-nth st 3)))
+                          (let ((inner
+                                 (fold-list
+                                   (lambda (st2 ins)
+                                     (let ((cur2 (list-nth st2 0))
+                                           (acc2 (list-nth st2 1))
+                                           (chg2 (list-nth st2 2))
+                                           (cx2 (list-nth st2 3)))
+                                       (match ins
+                                         ((: instr kind result payload)
+                                          (if (enum=? kind k-closure)
+                                              (match payload
+                                                ((: closure-payload child caps needs-patching)
+                                                 (let ((cr (optimize-tree run-fn child cur2 cx2)))
+                                                   (list
+                                                     (list-nth cr 3)
+                                                     (list-append
+                                                       acc2
+                                                       (if (list-nth cr 0)
+                                                           (instr
+                                                             k-closure
+                                                             result
+                                                             (closure-payload (list-nth cr 1) caps needs-patching))
+                                                           ins))
+                                                     (or chg2
+                                                         (list-nth cr 0))
+                                                     (list-nth cr 2)))))
+                                              (list cur2 (list-append acc2 ins) chg2 cx2))))))
+                                   (list cur (list) chg cx)
+                                   (block-instrs blk))))
+                            (list
+                              (list-nth inner 0)
+                              (list-append
+                                acc
+                                (if (list-nth inner 2)
+                                    (block-with-instrs blk (list-nth inner 1))
+                                    blk))
+                              (list-nth inner 2)
+                              (list-nth inner 3)))))
+                      (list (integer+ idx 1) (list) own-changed ctx1)
+                      (function-blocks fn1))))
+               (list
+                 (list-nth walked 2)
+                 (if (list-nth walked 2)
+                     (function-with-blocks fn1 (list-nth walked 1))
+                     fn1)
+                 (list-nth walked 3)
+                 (list-nth walked 0)))))))
+
+      (optimize-per-function
+       (lambda (run-fn fn ctx)
+         (let ((r (optimize-tree run-fn fn 0 ctx)))
+           (list (list-nth r 0) (list-nth r 1) (list-nth r 2)))))
+
+      (run-pass
+       (lambda (name pass fn ctx)
+         (let ((loop
+                (lambda (cur cx)
+                  (let ((r (pass cur cx)))
+                    (let ((changed (list-nth r 0))
+                          (next (list-nth r 1))
+                          (cx2 (list-nth r 2)))
+                      (let ((checked (assert-cfg-invariants next name)))
+                        (if changed
+                            (loop next cx2)
+                            (list next cx2))))))))
+           (loop fn ctx))))
+
+      (run-passes
+       (lambda (passes fn ctx)
+         (fold-list
+           (lambda (cur entry)
+             (let ((step (run-pass (list-nth entry 0) (list-nth entry 1) (list-nth cur 0) (list-nth cur 1))))
+               (list (list-nth step 0) (list-nth step 1))))
+           (list fn ctx)
+           passes)))
+
+      (wrap-whole-module
+       (lambda (pass-fn)
+         (lambda (fn ctx)
+           (pass-fn fn))))
+
+      (wrap-per-function
+       (lambda (pass-fn)
+         (lambda (fn ctx)
+           (optimize-per-function
+             (lambda (f i c)
+               (let ((r (pass-fn f)))
+                 (list (list-nth r 0) (list-nth r 1) c)))
+             fn
+             ctx))))
+
+      (wrap-facts-pass
+       (lambda (pass-fn)
+         (lambda (fn ctx)
+           (optimize-per-function
+             (lambda (f i c)
+               (let ((r (pass-fn f (dict-get (dict-get c "facts") i (dict)))))
+                 (list (list-nth r 0) (list-nth r 1) c)))
+             fn
+             ctx)))))
+
+  (export optimize-per-function run-pass run-passes wrap-per-function wrap-facts-pass wrap-whole-module))

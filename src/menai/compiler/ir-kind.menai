@@ -1,0 +1,33 @@
+; ir-kind — the IR layer's node-kind enum.
+;
+; ir-kind names an IR plan node's variant.  An IR node is a `(kind payload)`
+; struct (ir-node), dispatched by match on this enum, as the CFG layer's nodes
+; are dispatched on cfg-kind's.  A dispatch over an IR node therefore carries no
+; `_` arm: a variant added without its arm fails loudly at the first dispatch
+; that reaches it.  The seam decoder in ir-view is the one place a kind arrives
+; from outside the compiler, and there an unknown kind raises a named fault.
+;
+; Enum types are nominal, so this module is the one place the type is declared,
+; and every IR module imports it from here.
+
+(let ((ir-kind
+       (enum
+         (constant variable
+                   quote
+                   error
+                   if
+                   let
+                   letrec
+                   lambda
+                   call
+                   empty-list
+                   build-list
+                   build-dict
+                   build-set
+                   build-vector
+                   build-struct
+                   build-enum
+                   return
+                   loop
+                   recur))))
+  (export ir-kind))

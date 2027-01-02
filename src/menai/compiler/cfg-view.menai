@@ -9,6 +9,8 @@
 ; decode-function  : function view -> function (cfg-node)
 ; encode-function  : function -> function view
 ; round-trip-all   : list of function view -> list of function view
+; decode-const     : tagged list -> const-value (value-node), the constant codec
+; encode-const     : const-value -> tagged list
 ;
 ; A function view is a dict: "entry" (the entry block's id), "blocks", "params",
 ; "free_vars", "is_variadic", "binding_name" (#none when unnamed), "source_line",
@@ -509,4 +511,4 @@
              (encode-function (decode-function v)))
            funcs))))
 
-  (export decode-function encode-function round-trip-all))
+  (export decode-function encode-function round-trip-all decode-const encode-const))

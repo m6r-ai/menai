@@ -1,0 +1,112 @@
+; cfg-invariants — the CFG invariant every pass is held to.
+;
+; assert-cfg-invariants : function -> string -> #t
+;
+; The production translation of assert_cfg_invariants.  It asserts that every
+; phi entry in the function tree names a block that exists: a phi entry records
+; the predecessor its incoming value arrives from, and the VCode builder matches
+; on that block id when it emits the phi-elimination copy, so an entry naming a
+; block that is not in the function describes a path that cannot be taken and no
+; copy is emitted for it.
+;
+; Nothing else fails when one is left behind — the emitted program is normally
+; still correct, because the copy is simply absent — so the check is an
+; assertion rather than a comment: a pass that disconnects blocks must be held
+; to the invariant where it is made.  The origin string names the pass, so a
+; failure points at the rewrite that produced the shape.
+;
+; The check covers the whole function tree: a nested lambda is reached through
+; the make-closure instruction that holds it.  On a violation the call raises an
+; error naming the origin, the block, the missing predecessor block id and the
+; incoming value id; otherwise it returns #t.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (phi-payload (:: cn phi-payload))
+      (closure-payload (:: cn closure-payload))
+      (incoming (:: cn incoming))
+      (instr (:: cn instr))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-phi (instr-kind 'phi))
+      (k-make-closure (instr-kind 'make-closure))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (block-ids
+       (lambda (fn)
+         (list->set (map-list block-id (function-blocks fn)))))
+
+      (phi-message
+       (lambda (origin block-id pred value-id)
+         (string-concat
+           origin
+           " left a phi entry in block "
+           (integer->string block-id)
+           " naming block "
+           (integer->string pred)
+           ", which is not in the function (incoming value "
+           (integer->string value-id)
+           ")")))
+
+      ;; Check every block of `fn` (and every nested function it holds): a
+      ;; phi's every incoming entry must name a block of its own function.
+      (assert-cfg-invariants-into
+       (lambda (origin fn)
+         (let ((ids (block-ids fn)))
+           (fold-list
+             (lambda (ok blk)
+               (fold-list
+                 (lambda (ok2 ins)
+                   (match ins
+                     ((: instr kind result payload)
+                      (if (enum=? kind k-phi)
+                          (match payload
+                            ((: phi-payload incomings)
+                             (fold-list
+                               (lambda (ok3 entry)
+                                 (match entry
+                                   ((: incoming value pred)
+                                    (if (set-member? ids pred)
+                                        ok3
+                                        (error (phi-message origin (block-id blk) pred (val-id value)))))))
+                               ok2
+                               incomings)))
+                          (if (enum=? kind k-make-closure)
+                              (match payload
+                                ((: closure-payload child captures needs-patching)
+                                 (let ((child-ok (assert-cfg-invariants-into origin child)))
+                                   (if child-ok ok2 #f))))
+                              ok2)))))
+                 ok
+                 (block-instrs blk)))
+             #t
+             (function-blocks fn)))))
+
+      (assert-cfg-invariants
+       (lambda (fn origin)
+         (assert-cfg-invariants-into origin fn))))
+
+  (export assert-cfg-invariants))

@@ -1,0 +1,267 @@
+; cfg-builder — the CFG builder: an IR tree in, a CFG function out.
+;
+; build-cfg : ir-node -> function
+;
+; The production translation of MenaiCFGBuilder.build.  It walks the symbolic
+; IR tree (ir-node) and emits a CFG in SSA form (cfg-node): constants, loads,
+; closures, calls, branches, phis and terminators, with a value counter and a
+; block counter per function.
+;
+; The Python builder mutates a draft block, an instance state and a chain of
+; lexical scopes, and aliases all three between the functions of the walk.
+; Here they are threaded instead: every function takes the `builder-state`
+; record and the scope, and returns them with its result.  A draft block lives
+; in the state's `blocks` list and is addressed by its id, which is its index
+; (the block counter starts at 0 and every new block is appended).  `terminate`
+; on a draft records the instruction count at that point, and `freeze` drops
+; the instructions a later append added past it — the Python's
+; `_DraftBlock.terminate` / `_freeze_block` pair, which keeps a raise from
+; being preceded by work that can no longer be observed.
+;
+; The values threaded through the walk are:
+;   ir-node       the node being lowered
+;   block-id      the current draft block
+;   scope         a list of frames, innermost first; a frame is a dict of
+;                 name -> cfg-value.  `child` prepends an empty frame, `bind`
+;                 updates the innermost frame, `lookup` walks the list.
+;   builder-state a record: the draft blocks, the function's params,
+;                 free-vars, is-variadic, binding-name, source-line,
+;                 source-file, the value and block counters, `self-value` (the
+;                 SSA value of a $letrec lambda's own self capture, so a direct
+;                 self tail call becomes a self-loop), `loop-context` (the loop
+;                 entry block and its phi values while inside a MenaiIRLoop) and
+;                 the $letrec sibling-name set and deferred-patch list.
+;
+; Every build function returns (list value block-id scope state): the SSA
+; value produced, the block that is current after emission, and the updated
+; scope and state.
+
+(let ((ik (import "ir-kind"))
+      (ir-kind (:: ik ir-kind))
+
+      (in (import "ir-node"))
+      (ir-node (:: in ir-node))
+      (cp-const (:: in const-payload))
+      (cp-variable (:: in variable-payload))
+      (cp-quote (:: in quote-payload))
+      (cp-error (:: in error-payload))
+      (cp-if (:: in if-payload))
+      (cp-let (:: in let-payload))
+      (cp-letrec (:: in letrec-payload))
+      (cp-lambda (:: in lambda-payload))
+      (cp-call (:: in call-payload))
+      (cp-elements (:: in elements-payload))
+      (cp-pairs (:: in pairs-payload))
+      (cp-struct (:: in build-struct-payload))
+      (cp-enum (:: in build-enum-payload))
+      (cp-return (:: in return-payload))
+      (cp-loop (:: in loop-payload))
+      (cp-recur (:: in recur-payload))
+      (ir-binding (:: in binding))
+      (ir-pair (:: in pair))
+
+      (vn (import "value-node"))
+      (const-value (:: vn const-value))
+      (v-struct-type (:: vn struct-type))
+      (v-enum-type (:: vn enum-type))
+      (items-const (:: vn items-const))
+
+      (vk (import "value-kind"))
+      (value-kind (:: vk value-kind))
+
+      (kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (const-payload (:: cn const-payload))
+      (param-payload (:: cn param-payload))
+      (freevar-payload (:: cn freevar-payload))
+      (builtin-payload (:: cn builtin-payload))
+      (call-payload (:: cn call-payload))
+      (apply-payload (:: cn apply-payload))
+      (closure-payload (:: cn closure-payload))
+      (struct-payload (:: cn struct-payload))
+      (enum-payload (:: cn enum-payload))
+      (args-payload (:: cn args-payload))
+      (dict-payload (:: cn dict-payload))
+      (phi-payload (:: cn phi-payload))
+      (patch-closure-payload (:: cn patch-closure-payload))
+      (jump-payload (:: cn jump-payload))
+      (branch-payload (:: cn branch-payload))
+      (return-payload (:: cn return-payload))
+      (tail-call-payload (:: cn tail-call-payload))
+      (tail-apply-payload (:: cn tail-apply-payload))
+      (self-loop-payload (:: cn self-loop-payload))
+      (raise-payload (:: cn raise-payload))
+      (incoming (:: cn incoming))
+      (cfg-entry (:: cn entry))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-const (instr-kind 'const))
+      (k-param (instr-kind 'param))
+      (k-freevar (instr-kind 'freevar))
+      (k-builtin (instr-kind 'builtin))
+      (k-call (instr-kind 'call))
+      (k-apply (instr-kind 'apply))
+      (k-make-closure (instr-kind 'make-closure))
+      (k-make-struct (instr-kind 'make-struct))
+      (k-make-enum (instr-kind 'make-enum))
+      (k-make-list (instr-kind 'make-list))
+      (k-make-vector (instr-kind 'make-vector))
+      (k-make-set (instr-kind 'make-set))
+      (k-make-dict (instr-kind 'make-dict))
+      (k-phi (instr-kind 'phi))
+      (k-patch-closure (instr-kind 'patch-closure))
+
+      (t-jump (term-kind 'jump))
+      (t-branch (term-kind 'branch))
+      (t-return (term-kind 'return))
+      (t-tail-call (term-kind 'tail-call))
+      (t-tail-apply (term-kind 'tail-apply))
+      (t-self-loop (term-kind 'self-loop))
+      (t-raise (term-kind 'raise))
+
+      (draft-block (struct (id label instrs terminator terminated-count)))
+
+      (builder-state
+       (struct (blocks params free-vars is-variadic binding-name source-line source-file
+                       value-counter block-counter self-value loop-context
+                       letrec-sibling-names letrec-deferred-patches)))
+
+      ;; ------------------------------------------------------------ the state
+
+      (new-state
+       (let ((empty-state
+              (builder-state (list) (list) (list) #f #none 0 "" 0 0 #none #none #none #none)))
+         (lambda ()
+           empty-state)))
+
+      (new-value
+       (lambda (st hint)
+         (let ((v (cfg-value (struct-get st 'value-counter) hint)))
+           (list v (struct-with st 'value-counter (integer+ (struct-get st 'value-counter) 1))))))
+
+      (new-block
+       (lambda (st label)
+         (let ((id (struct-get st 'block-counter)))
+           (let ((draft (draft-block id label (list) #none #none)))
+             (list id
+                   (struct-with
+                     (struct-with st 'blocks (list-append (struct-get st 'blocks) draft))
+                     'block-counter
+                     (integer+ id 1)))))))
+
+      (draft-of
+       (lambda (st bid)
+         (list-nth (struct-get st 'blocks) bid)))
+
+      (put-draft
+       (lambda (st draft)
+         (let ((bid (struct-get draft 'id)))
+           (struct-with st 'blocks (list-with (struct-get st 'blocks) bid draft)))))
+
+      ;; Append an instruction to a block.  An instruction appended after the
+      ;; block was terminated is kept here and dropped by `freeze`, as in the
+      ;; Python, where `block.instrs.append` is unconditional.
+      (append-instr
+       (lambda (st bid ins)
+         (let ((draft (draft-of st bid)))
+           (put-draft st (struct-with draft 'instrs (list-append (struct-get draft 'instrs) ins))))))
+
+      ;; Install a terminator unless the block already has one; the count of
+      ;; instructions at that moment is what `freeze` truncates to.
+      (terminate
+       (lambda (st bid tm)
+         (let ((draft (draft-of st bid)))
+           (if (none? (struct-get draft 'terminator))
+               (put-draft st (struct-with (struct-with draft 'terminator tm)
+                                          'terminated-count
+                                          (list-length (struct-get draft 'instrs))))
+               st))))
+
+      (terminated?
+       (lambda (st bid)
+         (boolean-not (none? (struct-get (draft-of st bid) 'terminator)))))
+
+      (freeze
+       (lambda (st)
+         (let ((frozen
+                (map-list
+                  (lambda (draft)
+                    (let ((cutoff (struct-get draft 'terminated-count)))
+                      (let ((instrs (struct-get draft 'instrs)))
+                        (block
+                          (struct-get draft 'id)
+                          (struct-get draft 'label)
+                          (if (none? cutoff) instrs (list-slice instrs 0 cutoff))
+                          (struct-get draft 'terminator)))))
+                  (struct-get st 'blocks))))
+           (function
+             frozen
+             (struct-get st 'params)
+             (struct-get st 'free-vars)
+             (struct-get st 'is-variadic)
+             (struct-get st 'binding-name)
+             (struct-get st 'source-line)
+             (struct-get st 'source-file)))))
+
+      ;; ------------------------------------------------------------- the scope
+
+      (scope-child
+       (lambda (scope)
+         (list-prepend scope (dict))))
+
+      (scope-bind
+       (lambda (scope name v)
+         (list-with scope 0 (dict-with (list-first scope) name v))))
+
+      (scope-lookup
+       (lambda (scope name)
+         (let ((frame
+                (find-list
+                  (lambda (f) (dict-has? f name))
+                  scope)))
+           (if (none? frame)
+               #none
+               (dict-get frame name)))))
+
+      ;; ------------------------------------------------------------ constants
+
+      (empty-const
+       (lambda (kind)
+         (const-value kind (items-const (list)))))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (struct-type-name
+       (lambda (st)
+         (match st
+           ((: v-struct-type name tag fields) name))))
+
+      (enum-type-name
+       (lambda (et)
+         (match et
+           ((: v-enum-type name tag variants) name)))))
+
+  (export new-state new-value new-block draft-of put-draft append-instr terminate terminated?
+          freeze scope-child scope-bind scope-lookup empty-const val-id
+          struct-type-name enum-type-name draft-block builder-state
+          ir-node ir-kind const-value v-struct-type v-enum-type
+          cfg-value const-payload param-payload freevar-payload builtin-payload call-payload
+          apply-payload closure-payload struct-payload enum-payload args-payload dict-payload
+          phi-payload patch-closure-payload jump-payload branch-payload return-payload
+          tail-call-payload tail-apply-payload self-loop-payload raise-payload incoming
+          cfg-entry instr term block function
+          k-const k-param k-freevar k-builtin k-call k-apply k-make-closure k-make-struct
+          k-make-enum k-make-list k-make-vector k-make-set k-make-dict k-phi k-patch-closure
+          t-jump t-branch t-return t-tail-call t-tail-apply t-self-loop t-raise
+          cp-const cp-variable cp-quote cp-error cp-if cp-let cp-letrec cp-lambda cp-call
+          cp-elements cp-pairs cp-struct cp-enum cp-return cp-loop cp-recur ir-binding ir-pair))

@@ -1,0 +1,98 @@
+; ir-node — the IR layer's node types.
+;
+; The IR is a tree of plan nodes: the CFG builder (cfg-builder) walks it and
+; emits CFG instructions.  Variables are still names here — the IR is the only
+; layer where they are — and scope is lexical.
+;
+; A node is `(ir-node kind payload)`: `kind` is an ir-kind (ir-kind.menai),
+; dispatched by match, and `payload` is the small per-kind struct, destructured
+; by a type pattern in the arm.
+;
+;   kind          payload                 fields
+;   constant      const-payload           (value)            a const-value (value-node)
+;   variable      variable-payload        (name)
+;   quote         quote-payload           (quoted-value)     a const-value
+;   error         error-payload           (message)          a node
+;   if            if-payload              (cond then-plan else-plan in-tail-position)
+;   let           let-payload             (bindings body-plan in-tail-position)
+;   letrec        letrec-payload          (bindings body-plan in-tail-position)
+;   lambda        lambda-payload          (params body-plan sibling-free-vars
+;                                          sibling-free-var-plans outer-free-vars
+;                                          outer-free-var-plans param-count
+;                                          is-variadic binding-name source-line
+;                                          source-file)
+;   call          call-payload            (func args is-tail-call is-builtin builtin-name)
+;   empty-list    (no payload)            the payload is #none
+;   build-list    elements-payload        (elements)         a list of nodes
+;   build-dict    pairs-payload           (pairs)            a list of pair (key value), both nodes
+;   build-set     elements-payload        (elements)
+;   build-vector  elements-payload        (elements)
+;   build-struct  build-struct-payload    (struct-type fields)   a const-value struct-type and a list of nodes
+;   build-enum    build-enum-payload      (enum-type variant-index)  a const-value enum-type and an integer
+;   return        return-payload          (value)            a node
+;   loop          loop-payload            (params init-plans body-plan in-tail-position)
+;   recur         recur-payload           (args is-tail-call)
+;
+; `bindings` is a list of binding (name plan): a name and the node that
+; computes it.  `sibling-free-vars` and `outer-free-vars` are the names a lambda
+; captures, and the matching `...-plans` are the nodes that load them — one per
+; name, in the same order.  `binding-name` is #none for an unnamed lambda.
+;
+; A struct-type or enum-type descriptor is a const-value of that kind
+; (value-node), the same record the CFG's make-struct and make-enum payloads
+; carry, so a type descriptor is one type everywhere.
+
+(let ((const-payload (struct (value)))
+      (variable-payload (struct (name)))
+      (quote-payload (struct (quoted-value)))
+      (error-payload (struct (message)))
+      (if-payload (struct (cond then-plan else-plan in-tail-position)))
+      (let-payload (struct (bindings body-plan in-tail-position)))
+      (letrec-payload (struct (bindings body-plan in-tail-position)))
+
+      (lambda-payload
+       (struct
+         (params body-plan
+                 sibling-free-vars
+                 sibling-free-var-plans
+                 outer-free-vars
+                 outer-free-var-plans
+                 param-count
+                 is-variadic
+                 binding-name
+                 source-line
+                 source-file)))
+
+      (call-payload (struct (func args is-tail-call is-builtin builtin-name)))
+      (elements-payload (struct (elements)))
+      (pairs-payload (struct (pairs)))
+      (build-struct-payload (struct (struct-type fields)))
+      (build-enum-payload (struct (enum-type variant-index)))
+      (return-payload (struct (value)))
+      (loop-payload (struct (params init-plans body-plan in-tail-position)))
+      (recur-payload (struct (args is-tail-call)))
+
+      (binding (struct (name plan)))
+      (pair (struct (key value)))
+
+      (ir-node (struct (kind payload))))
+
+  (export const-payload
+          variable-payload
+          quote-payload
+          error-payload
+          if-payload
+          let-payload
+          letrec-payload
+          lambda-payload
+          call-payload
+          elements-payload
+          pairs-payload
+          build-struct-payload
+          build-enum-payload
+          return-payload
+          loop-payload
+          recur-payload
+          binding
+          pair
+          ir-node))

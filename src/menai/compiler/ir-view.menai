@@ -1,0 +1,343 @@
+; ir-view — the frontage an IR tree crosses the Python seam through.
+;
+; TEMPORARY: this is a port instrument, not a design.  While the layer above the
+; CFG is still Python the two sides cannot share a value, so an IR tree crosses
+; as a dict view and this module is the decoder and encoder for it.  When the
+; IR is Menai too, the view, this module and its probe are deleted and the
+; layers talk in their own nodes.
+;
+; decode-ir : node view -> ir-node (ir-node)
+; encode-ir : ir-node -> node view
+;
+; A node view is a dict: "kind" (an ir-kind value) and the fields of its
+; payload —
+;
+;   kind          fields
+;   constant      "value" (a tagged list, cfg-view's constant codec)
+;   variable      "name"
+;   quote         "quoted_value" (a tagged list)
+;   error         "message" (a node view)
+;   if            "cond", "then", "else" (node views), "in_tail_position"
+;   let, letrec   "bindings" ([[name, node view] ...]), "body" (node view),
+;                 "in_tail_position"
+;   lambda        "params", "body" (node view), "sibling_free_vars",
+;                 "sibling_free_var_plans" (node views), "outer_free_vars",
+;                 "outer_free_var_plans" (node views), "param_count",
+;                 "is_variadic", "binding_name" (#none when unnamed),
+;                 "source_line", "source_file"
+;   call          "func" (node view), "args" (node views), "is_tail_call",
+;                 "is_builtin", "builtin_name" (#none when not a builtin)
+;   empty-list    (no fields)
+;   build-list    "elements" (node views)
+;   build-set     "elements"
+;   build-vector  "elements"
+;   build-dict    "pairs" ([[key view, value view] ...])
+;   build-struct  "struct_type" (a tagged list), "fields" (node views)
+;   build-enum    "enum_type" (a tagged list), "variant_index"
+;   return        "value" (node view)
+;   loop          "params", "init_plans" (node views), "body" (node view),
+;                 "in_tail_position"
+;   recur         "args" (node views), "is_tail_call"
+;
+; An unknown kind raises a named `ir-view: ...` fault, as cfg-view's decoder
+; does; every dispatch on a kind the compiler itself built is exhaustive and
+; carries no fallback arm.
+
+(let ((kk (import "ir-kind"))
+      (ir-kind (:: kk ir-kind))
+
+      (view (import "cfg-view"))
+      (decode-const (:: view decode-const))
+      (encode-const (:: view encode-const))
+
+      (in (import "ir-node"))
+      (const-payload (:: in const-payload))
+      (variable-payload (:: in variable-payload))
+      (quote-payload (:: in quote-payload))
+      (error-payload (:: in error-payload))
+      (if-payload (:: in if-payload))
+      (let-payload (:: in let-payload))
+      (letrec-payload (:: in letrec-payload))
+      (lambda-payload (:: in lambda-payload))
+      (call-payload (:: in call-payload))
+      (elements-payload (:: in elements-payload))
+      (pairs-payload (:: in pairs-payload))
+      (build-struct-payload (:: in build-struct-payload))
+      (build-enum-payload (:: in build-enum-payload))
+      (return-payload (:: in return-payload))
+      (loop-payload (:: in loop-payload))
+      (recur-payload (:: in recur-payload))
+      (binding (:: in binding))
+      (pair (:: in pair))
+      (ir-node (:: in ir-node))
+
+      (fault
+       (lambda (message)
+         (error (string-concat "ir-view: " message))))
+
+      (decode-kind
+       (lambda (name)
+         (match name
+           ("constant" (ir-kind 'constant))
+           ("variable" (ir-kind 'variable))
+           ("quote" (ir-kind 'quote))
+           ("error" (ir-kind 'error))
+           ("if" (ir-kind 'if))
+           ("let" (ir-kind 'let))
+           ("letrec" (ir-kind 'letrec))
+           ("lambda" (ir-kind 'lambda))
+           ("call" (ir-kind 'call))
+           ("empty-list" (ir-kind 'empty-list))
+           ("build-list" (ir-kind 'build-list))
+           ("build-dict" (ir-kind 'build-dict))
+           ("build-set" (ir-kind 'build-set))
+           ("build-vector" (ir-kind 'build-vector))
+           ("build-struct" (ir-kind 'build-struct))
+           ("build-enum" (ir-kind 'build-enum))
+           ("return" (ir-kind 'return))
+           ("loop" (ir-kind 'loop))
+           ("recur" (ir-kind 'recur))
+           (_ (fault (string-concat "unknown ir kind " name))))))
+
+      (kind-name
+       (lambda (kind)
+         (match kind
+           ((: ir-kind 'constant) "constant")
+           ((: ir-kind 'variable) "variable")
+           ((: ir-kind 'quote) "quote")
+           ((: ir-kind 'error) "error")
+           ((: ir-kind 'if) "if")
+           ((: ir-kind 'let) "let")
+           ((: ir-kind 'letrec) "letrec")
+           ((: ir-kind 'lambda) "lambda")
+           ((: ir-kind 'call) "call")
+           ((: ir-kind 'empty-list) "empty-list")
+           ((: ir-kind 'build-list) "build-list")
+           ((: ir-kind 'build-dict) "build-dict")
+           ((: ir-kind 'build-set) "build-set")
+           ((: ir-kind 'build-vector) "build-vector")
+           ((: ir-kind 'build-struct) "build-struct")
+           ((: ir-kind 'build-enum) "build-enum")
+           ((: ir-kind 'return) "return")
+           ((: ir-kind 'loop) "loop")
+           ((: ir-kind 'recur) "recur"))))
+
+      (decode-node-list
+       (lambda (views)
+         (map-list decode-ir views)))
+
+      (decode-bindings
+       (lambda (views)
+         (map-list
+           (lambda (b)
+             (binding (list-nth b 0) (decode-ir (list-nth b 1))))
+           views)))
+
+      (decode-pairs
+       (lambda (views)
+         (map-list
+           (lambda (p)
+             (pair (decode-ir (list-nth p 0)) (decode-ir (list-nth p 1))))
+           views)))
+
+      (decode-ir
+       (lambda (d)
+         (let ((kind (decode-kind (dict-get d "kind"))))
+           (match kind
+             ((: ir-kind 'constant) (ir-node kind (const-payload (decode-const (dict-get d "value")))))
+             ((: ir-kind 'variable) (ir-node kind (variable-payload (dict-get d "name"))))
+             ((: ir-kind 'quote) (ir-node kind (quote-payload (decode-const (dict-get d "quoted_value")))))
+             ((: ir-kind 'error) (ir-node kind (error-payload (decode-ir (dict-get d "message")))))
+             ((: ir-kind 'if)
+              (ir-node
+                kind
+                (if-payload
+                  (decode-ir (dict-get d "cond"))
+                  (decode-ir (dict-get d "then"))
+                  (decode-ir (dict-get d "else"))
+                  (dict-get d "in_tail_position"))))
+             ((: ir-kind 'let)
+              (ir-node
+                kind
+                (let-payload
+                  (decode-bindings (dict-get d "bindings"))
+                  (decode-ir (dict-get d "body"))
+                  (dict-get d "in_tail_position"))))
+             ((: ir-kind 'letrec)
+              (ir-node
+                kind
+                (letrec-payload
+                  (decode-bindings (dict-get d "bindings"))
+                  (decode-ir (dict-get d "body"))
+                  (dict-get d "in_tail_position"))))
+             ((: ir-kind 'lambda)
+              (ir-node
+                kind
+                (lambda-payload
+                  (dict-get d "params")
+                  (decode-ir (dict-get d "body"))
+                  (dict-get d "sibling_free_vars")
+                  (decode-node-list (dict-get d "sibling_free_var_plans"))
+                  (dict-get d "outer_free_vars")
+                  (decode-node-list (dict-get d "outer_free_var_plans"))
+                  (dict-get d "param_count")
+                  (dict-get d "is_variadic")
+                  (dict-get d "binding_name")
+                  (dict-get d "source_line")
+                  (dict-get d "source_file"))))
+             ((: ir-kind 'call)
+              (ir-node
+                kind
+                (call-payload
+                  (decode-ir (dict-get d "func"))
+                  (decode-node-list (dict-get d "args"))
+                  (dict-get d "is_tail_call")
+                  (dict-get d "is_builtin")
+                  (dict-get d "builtin_name"))))
+             ((: ir-kind 'empty-list) (ir-node kind #none))
+             ((: ir-kind 'build-list) (ir-node kind (elements-payload (decode-node-list (dict-get d "elements")))))
+             ((: ir-kind 'build-dict) (ir-node kind (pairs-payload (decode-pairs (dict-get d "pairs")))))
+             ((: ir-kind 'build-set) (ir-node kind (elements-payload (decode-node-list (dict-get d "elements")))))
+             ((: ir-kind 'build-vector) (ir-node kind (elements-payload (decode-node-list (dict-get d "elements")))))
+             ((: ir-kind 'build-struct)
+              (ir-node
+                kind
+                (build-struct-payload
+                  (decode-const (dict-get d "struct_type"))
+                  (decode-node-list (dict-get d "fields")))))
+             ((: ir-kind 'build-enum)
+              (ir-node kind (build-enum-payload (decode-const (dict-get d "enum_type")) (dict-get d "variant_index"))))
+             ((: ir-kind 'return) (ir-node kind (return-payload (decode-ir (dict-get d "value")))))
+             ((: ir-kind 'loop)
+              (ir-node
+                kind
+                (loop-payload
+                  (dict-get d "params")
+                  (decode-node-list (dict-get d "init_plans"))
+                  (decode-ir (dict-get d "body"))
+                  (dict-get d "in_tail_position"))))
+             ((: ir-kind 'recur)
+              (ir-node kind (recur-payload (decode-node-list (dict-get d "args")) (dict-get d "is_tail_call"))))))))
+
+      (encode-ir
+       (lambda (node)
+         (match node
+           ((: ir-node kind payload)
+            (dict-with
+              (match kind
+                ((: ir-kind 'constant)
+                 (match payload
+                   ((: const-payload value) (dict "value" (encode-const value)))))
+                ((: ir-kind 'variable)
+                 (match payload
+                   ((: variable-payload name) (dict "name" name))))
+                ((: ir-kind 'quote)
+                 (match payload
+                   ((: quote-payload quoted) (dict "quoted_value" (encode-const quoted)))))
+                ((: ir-kind 'error)
+                 (match payload
+                   ((: error-payload message) (dict "message" (encode-ir message)))))
+                ((: ir-kind 'if)
+                 (match payload
+                   ((: if-payload cond then-plan else-plan in-tail-position)
+                    (dict "cond" (encode-ir cond)
+                          "then" (encode-ir then-plan)
+                          "else" (encode-ir else-plan)
+                          "in_tail_position" in-tail-position))))
+                ((: ir-kind 'let)
+                 (match payload
+                   ((: let-payload bindings body in-tail-position)
+                    (dict "bindings" (encode-bindings bindings)
+                          "body" (encode-ir body)
+                          "in_tail_position" in-tail-position))))
+                ((: ir-kind 'letrec)
+                 (match payload
+                   ((: letrec-payload bindings body in-tail-position)
+                    (dict "bindings" (encode-bindings bindings)
+                          "body" (encode-ir body)
+                          "in_tail_position" in-tail-position))))
+                ((: ir-kind 'lambda)
+                 (match payload
+                   ((: lambda-payload
+                       params
+                       body
+                       sibling-free-vars
+                       sibling-plans
+                       outer-free-vars
+                       outer-plans
+                       param-count
+                       is-variadic
+                       binding-name
+                       source-line
+                       source-file)
+                    (dict "params" params
+                          "body" (encode-ir body)
+                          "sibling_free_vars" sibling-free-vars
+                          "sibling_free_var_plans" (map-list encode-ir sibling-plans)
+                          "outer_free_vars" outer-free-vars
+                          "outer_free_var_plans" (map-list encode-ir outer-plans)
+                          "param_count" param-count
+                          "is_variadic" is-variadic
+                          "binding_name" binding-name
+                          "source_line" source-line
+                          "source_file" source-file))))
+                ((: ir-kind 'call)
+                 (match payload
+                   ((: call-payload func args is-tail-call is-builtin builtin-name)
+                    (dict "func" (encode-ir func)
+                          "args" (map-list encode-ir args)
+                          "is_tail_call" is-tail-call
+                          "is_builtin" is-builtin
+                          "builtin_name" builtin-name))))
+                ((: ir-kind 'empty-list) (dict))
+                ((: ir-kind 'build-list)
+                 (match payload
+                   ((: elements-payload elements) (dict "elements" (map-list encode-ir elements)))))
+                ((: ir-kind 'build-dict)
+                 (match payload
+                   ((: pairs-payload pairs)
+                    (dict "pairs" (map-list
+                                    (lambda (p)
+                                      (match p
+                                        ((: pair key value) (list (encode-ir key) (encode-ir value)))))
+                                    pairs)))))
+                ((: ir-kind 'build-set)
+                 (match payload
+                   ((: elements-payload elements) (dict "elements" (map-list encode-ir elements)))))
+                ((: ir-kind 'build-vector)
+                 (match payload
+                   ((: elements-payload elements) (dict "elements" (map-list encode-ir elements)))))
+                ((: ir-kind 'build-struct)
+                 (match payload
+                   ((: build-struct-payload struct-type fields)
+                    (dict "struct_type" (encode-const struct-type) "fields" (map-list encode-ir fields)))))
+                ((: ir-kind 'build-enum)
+                 (match payload
+                   ((: build-enum-payload enum-type variant-index)
+                    (dict "enum_type" (encode-const enum-type) "variant_index" variant-index))))
+                ((: ir-kind 'return)
+                 (match payload
+                   ((: return-payload value) (dict "value" (encode-ir value)))))
+                ((: ir-kind 'loop)
+                 (match payload
+                   ((: loop-payload params init-plans body in-tail-position)
+                    (dict "params" params
+                          "init_plans" (map-list encode-ir init-plans)
+                          "body" (encode-ir body)
+                          "in_tail_position" in-tail-position))))
+                ((: ir-kind 'recur)
+                 (match payload
+                   ((: recur-payload args is-tail-call)
+                    (dict "args" (map-list encode-ir args) "is_tail_call" is-tail-call)))))
+              "kind"
+              (kind-name kind))))))
+
+      (encode-bindings
+       (lambda (bindings)
+         (map-list
+           (lambda (b)
+             (match b
+               ((: binding name plan) (list name (encode-ir plan)))))
+           bindings))))
+
+  (export decode-ir encode-ir))
