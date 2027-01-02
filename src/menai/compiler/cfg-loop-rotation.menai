@@ -1,0 +1,1091 @@
+; cfg-loop-rotation — rotate a self-loop so its test is at the bottom.
+;
+; loop-rotation : function -> (list changed function)
+;
+; The production translation of MenaiCFGLoopRotation._optimize_function.  A
+; tail-recursive loop is emitted with its test at the top, so every iteration
+; pays an unconditional back-edge jump plus the test's branch.  Rotation moves
+; the test to the bottom: the back edge lands on a continue block holding a copy
+; of the header's test, which branches straight back into the body, and the
+; peeled test in the header is kept so the loop is still skipped when the entry
+; condition is false.  The self-loop stays a self-loop and is only retargeted:
+; the backend relies on it to update the loop-carried slots.
+;
+; Each back-edge gets its own continue block, so the back edge falls through
+; into its test.  A back-edge that cannot change the test's value gets no copy:
+; its continue block is a plain jump to the arm the header took, and none at all
+; unless that arm holds phis (which would otherwise be short an entry for the
+; new edge).
+;
+; Rotation also exposes the body's loop-invariant head.  The header's test now
+; runs on the first iteration only, so a block between the header and the body
+; runs exactly on the paths that reach the body's reads — the one position from
+; which an invariant read can be computed once per entry without running on the
+; zero-trip path (ADR-0083).  That peel block is created when the body holds a
+; read that can move, and the back edge then enters the rest of the body past
+; it.
+;
+; Applicability is the canonical shape only: every back-edge of the loop lies in
+; the body region (reachable from either arm of the header branch without
+; passing through the header), the header's test instructions are non-empty,
+; every test operand is a param, a free var, a phi or a value defined outside
+; the header, and no test result is read in the body.  Loops are rotated
+; innermost first.  An already-rotated back-edge carries `rotated` on its
+; terminator and is skipped, which is what makes the pass idempotent.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (cleanup (import "cfg-cleanup"))
+      (blocks-by-id (:: cleanup blocks-by-id))
+      (value-ids-in-instr (:: cleanup value-ids-in-instr))
+      (value-ids-in-term (:: cleanup value-ids-in-term))
+      (dominators (:: cleanup dominators))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (builtin-payload (:: cn builtin-payload))
+      (call-payload (:: cn call-payload))
+      (apply-payload (:: cn apply-payload))
+      (closure-payload (:: cn closure-payload))
+      (struct-payload (:: cn struct-payload))
+      (args-payload (:: cn args-payload))
+      (dict-payload (:: cn dict-payload))
+      (struct-get-payload (:: cn struct-get-payload))
+      (struct-with-payload (:: cn struct-with-payload))
+      (phi-payload (:: cn phi-payload))
+      (param-payload (:: cn param-payload))
+      (jump-payload (:: cn jump-payload))
+      (branch-payload (:: cn branch-payload))
+      (switch-integer-payload (:: cn switch-integer-payload))
+      (switch-enum-payload (:: cn switch-enum-payload))
+      (self-loop-payload (:: cn self-loop-payload))
+      (incoming (:: cn incoming))
+      (entry (:: cn entry))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-const (instr-kind 'const))
+      (k-param (instr-kind 'param))
+      (k-freevar (instr-kind 'freevar))
+      (k-builtin (instr-kind 'builtin))
+      (k-call (instr-kind 'call))
+      (k-apply (instr-kind 'apply))
+      (k-make-closure (instr-kind 'make-closure))
+      (k-make-struct (instr-kind 'make-struct))
+      (k-make-enum (instr-kind 'make-enum))
+      (k-make-list (instr-kind 'make-list))
+      (k-make-vector (instr-kind 'make-vector))
+      (k-make-set (instr-kind 'make-set))
+      (k-make-dict (instr-kind 'make-dict))
+      (k-struct-get-indexed (instr-kind 'struct-get-indexed))
+      (k-struct-with-indexed (instr-kind 'struct-with-indexed))
+      (k-patch-closure (instr-kind 'patch-closure))
+      (k-phi (instr-kind 'phi))
+      (t-jump (term-kind 'jump))
+      (t-branch (term-kind 'branch))
+      (t-self-loop (term-kind 'self-loop))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (val-ids
+       (lambda (vs)
+         (map-list val-id vs)))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-label
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) label))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (block-with-id
+       (lambda (blk new-id)
+         (match blk
+           ((: block id label instrs tm) (block new-id label instrs tm)))))
+
+      (block-with-instrs
+       (lambda (blk instrs)
+         (match blk
+           ((: block id label old-instrs tm) (block id label instrs tm)))))
+
+      (block-with-terminator
+       (lambda (blk tm)
+         (match blk
+           ((: block id label instrs old-tm) (block id label instrs tm)))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (instr-kind-of
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) kind))))
+
+      (instr-result
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) result))))
+
+      (instr-result-id
+       (lambda (ins)
+         (let ((res (instr-result ins)))
+           (if (none? res)
+               #none
+               (val-id res)))))
+
+      (instr-is-phi?
+       (lambda (ins)
+         (enum=? (instr-kind-of ins) k-phi)))
+
+      (instr-has-phi?
+       (lambda (blk)
+         (any-list? instr-is-phi? (block-instrs blk))))
+
+      (term-is-branch?
+       (lambda (tm)
+         (if (none? tm)
+             #f
+             (match tm
+               ((: term kind payload) (enum=? kind t-branch))))))
+
+      (term-is-self-loop?
+       (lambda (tm)
+         (if (none? tm)
+             #f
+             (match tm
+               ((: term kind payload) (enum=? kind t-self-loop))))))
+
+      (branch-cond
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: branch-payload cond true false) cond))))))
+
+      (branch-true
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: branch-payload cond true false) true))))))
+
+      (branch-false
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: branch-payload cond true false) false))))))
+
+      (self-loop-target
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: self-loop-payload args param-vals target rotated) target))))))
+
+      (self-loop-rotated?
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: self-loop-payload args param-vals target rotated) rotated))))))
+
+      (self-loop-args
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: self-loop-payload args param-vals target rotated) args))))))
+
+      (self-loop-param-vals
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: self-loop-payload args param-vals target rotated) param-vals))))))
+
+      (term-rotated?
+       (lambda (tm)
+         (if (term-is-self-loop? tm)
+             (self-loop-rotated? tm)
+             #f)))
+
+      ;; The ids of the blocks a terminator transfers to.  A self-loop
+      ;; contributes no successor however it is targeted: an unrotated one names
+      ;; the header the region walk excludes, and a rotated one is never reached
+      ;; by a region walk, which is always derived before the loop that owns it
+      ;; is rotated.
+      (rotation-successors
+       (lambda (tm)
+         (if (none? tm)
+             (list)
+             (match tm
+               ((: term kind payload)
+                (match kind
+                  ((: term-kind 'jump)
+                   (match payload
+                     ((: jump-payload target) (list target))))
+                  ((: term-kind 'branch)
+                   (match payload
+                     ((: branch-payload cond true false) (list true false))))
+                  ((: term-kind 'switch-integer)
+                   (match payload
+                     ((: switch-integer-payload value min targets default)
+                      (list-append
+                        (filter-list
+                          (lambda (t)
+                            (boolean-not (none? t)))
+                          targets)
+                        default))))
+                  ((: term-kind 'switch-enum)
+                   (match payload
+                     ((: switch-enum-payload value targets default)
+                      (if (none? default)
+                          targets
+                          (list-append targets default)))))
+                  ((: term-kind 'self-loop) (list))
+                  ((: term-kind 'return) (list))
+                  ((: term-kind 'tail-call) (list))
+                  ((: term-kind 'tail-apply) (list))
+                  ((: term-kind 'raise) (list))))))))
+
+      ;; Every block reachable from `body-entry-id` without passing through the
+      ;; header.  The self-loop back edge is not followed, which is why a
+      ;; body region is a DAG walk.
+      (body-region
+       (lambda (by-id body-entry-id header-id)
+         (let ((loop
+                (lambda (region stack)
+                  (if (list-null? stack)
+                      region
+                      (let ((bid (list-first stack)))
+                        (if (or (set-member? region bid)
+                                (integer=? bid header-id))
+                            (loop region (list-rest stack))
+                            (let ((blk (dict-get by-id bid #none)))
+                              (loop
+                                (set-with region bid)
+                                (list-concat
+                                  (if (none? blk)
+                                      (list)
+                                      (rotation-successors (block-terminator blk)))
+                                  (list-rest stack))))))))))
+           (loop (set) (list body-entry-id)))))
+
+      (self-loop-header-id
+       (lambda (tm entry-id)
+         (let ((target (self-loop-target tm)))
+           (if (none? target)
+               entry-id
+               target))))
+
+      ;; The function's loops, each as the block ids of its back edges, innermost
+      ;; first.  A rotated back edge is skipped.  A loop's nesting depth counts
+      ;; the other loops whose (false-arm) body region holds its header, and the
+      ;; sort is stable, so loops of equal depth keep their block-list order.
+      (find-loops
+       (lambda (blocks entry-id)
+         (let ((by-id (blocks-by-id blocks)))
+           (let ((groups
+                  (fold-list
+                    (lambda (g blk)
+                      (let ((tm (block-terminator blk)))
+                        (if (and (term-is-self-loop? tm)
+                                 (boolean-not (term-rotated? tm)))
+                            (let ((hid (self-loop-header-id tm entry-id)))
+                              (dict-with g hid (list-append (dict-get g hid (list)) (block-id blk))))
+                            g)))
+                    (dict)
+                    blocks)))
+             (let ((header-ids (dict-keys groups)))
+               (let ((regions
+                      (fold-list
+                        (lambda (d hid)
+                          (let ((tm (block-terminator (dict-get by-id hid #none))))
+                            (if (term-is-branch? tm)
+                                (dict-with d hid (body-region by-id (branch-false tm) hid))
+                                d)))
+                        (dict)
+                        header-ids)))
+                 (let ((pairs
+                        (map-list
+                          (lambda (hid)
+                            (list
+                              hid
+                              (fold-list
+                                (lambda (n other-id)
+                                  (if (and (integer!=? other-id hid)
+                                           (set-member? (dict-get regions other-id (set)) hid))
+                                      (integer+ n 1)
+                                      n))
+                                0
+                                header-ids)))
+                          header-ids)))
+                   (map-list
+                     (lambda (pair)
+                       (dict-get groups (list-nth pair 0)))
+                     (sort-list
+                       (lambda (a b)
+                         (integer>? (list-nth a 1) (list-nth b 1)))
+                       pairs)))))))))
+
+      ;; The header block's test instructions: everything except the param,
+      ;; free-var and phi definitions, which establish slots and must not be
+      ;; re-executed on the back edge.
+      (header-test-instrs
+       (lambda (header)
+         (filter-list
+           (lambda (ins)
+             (let ((kind (instr-kind-of ins)))
+               (boolean-not
+                 (or (enum=? kind k-param)
+                     (enum=? kind k-freevar)
+                     (enum=? kind k-phi)))))
+           (block-instrs header))))
+
+      ;; The function's parameter SSA values, in parameter order.
+      (param-slots
+       (lambda (blocks entry-id)
+         (let ((m
+                (fold-list
+                  (lambda (d ins)
+                    (match ins
+                      ((: instr kind result payload)
+                       (if (enum=? kind k-param)
+                           (match payload
+                             ((: param-payload index name) (dict-with d index result)))
+                           d))))
+                  (dict)
+                  (block-instrs (dict-get (blocks-by-id blocks) entry-id)))))
+           (map-list
+             (lambda (i)
+               (dict-get m i))
+             (sort-list integer<? (dict-keys m))))))
+
+      ;; The ids of the values a back edge rebinds: at each position the arg
+      ;; differs from the slot it is written into.  A function-level back edge
+      ;; writes the params positionally; a MenaiIRLoop back edge writes its
+      ;; param-vals.
+      (rebound-value-ids
+       (lambda (blocks entry-id back-edge-id)
+         (let ((tm (block-terminator (dict-get (blocks-by-id blocks) back-edge-id))))
+           (let ((args (self-loop-args tm))
+                 (param-vals (self-loop-param-vals tm)))
+             (let ((slots
+                    (if (none? param-vals)
+                        (let ((all (param-slots blocks entry-id)))
+                          (list-slice all 0 (integer-min (list-length all) (list-length args))))
+                        param-vals)))
+               (fold-list
+                 (lambda (s i)
+                   (if (integer!=? (val-id (list-nth args i)) (val-id (list-nth slots i)))
+                       (set-with s (val-id (list-nth slots i)))
+                       s))
+                 (set)
+                 (range 0 (integer-min (list-length slots) (list-length args)))))))))
+
+      (is-test-constant-on-back-edge?
+       (lambda (blocks entry-id test-instrs back-edge-id)
+         (let ((rebound (rebound-value-ids blocks entry-id back-edge-id)))
+           (boolean-not
+             (any-list?
+               (lambda (ins)
+                 (any-list?
+                   (lambda (oid)
+                     (set-member? rebound oid))
+                   (value-ids-in-instr ins)))
+               test-instrs)))))
+
+      ;; The values that exist when the loop body starts: anything defined
+      ;; outside the loop, and a constant, free var, param or phi the header
+      ;; defines — unless a back edge rebinds it.
+      (values-available-at-loop-entry
+       (lambda (blocks header-id loop-ids rebound)
+         (fold-list
+           (lambda (available blk)
+             (let ((bid (block-id blk))
+                   (outside (boolean-not (set-member? loop-ids (block-id blk)))))
+               (fold-list
+                 (lambda (av ins)
+                   (let ((rid (instr-result-id ins)))
+                     (if (none? rid)
+                         av
+                         (if (set-member? rebound rid)
+                             av
+                             (if outside
+                                 (set-with av rid)
+                                 (if (integer!=? bid header-id)
+                                     av
+                                     (let ((kind (instr-kind-of ins)))
+                                       (if (or (enum=? kind k-const)
+                                               (enum=? kind k-freevar)
+                                               (enum=? kind k-param)
+                                               (enum=? kind k-phi))
+                                           (set-with av rid)
+                                           av))))))))
+                 available
+                 (block-instrs blk))))
+           (set)
+           blocks)))
+
+      (referenced-value-ids
+       (lambda (blocks)
+         (fold-list
+           (lambda (acc blk)
+             (let ((with-instrs
+                    (fold-list
+                      (lambda (a ins)
+                        (fold-list set-with a (value-ids-in-instr ins)))
+                      acc
+                      (block-instrs blk))))
+               (let ((tm (block-terminator blk)))
+                 (if (none? tm)
+                     with-instrs
+                     (fold-list set-with with-instrs (value-ids-in-term tm))))))
+           (set)
+           blocks)))
+
+      (phi-carried-value-ids
+       (lambda (blk)
+         (fold-list
+           (lambda (s ins)
+             (if (instr-is-phi? ins)
+                 (match ins
+                   ((: instr kind result payload)
+                    (match payload
+                      ((: phi-payload incomings)
+                       (fold-list
+                         (lambda (s2 inc)
+                           (match inc
+                             ((: incoming v pred) (set-with s2 (val-id v)))))
+                         s
+                         incomings)))))
+                 s))
+           (set)
+           (block-instrs blk))))
+
+      (is-movable-read?
+       (lambda (ins available referenced)
+         (let ((kind (instr-kind-of ins)))
+           (if (or (enum=? kind k-builtin)
+                   (enum=? kind k-struct-get-indexed))
+               (let ((rid (instr-result-id ins)))
+                 (if (or (none? rid)
+                         (boolean-not (set-member? referenced rid)))
+                     #f
+                     (all-list?
+                       (lambda (oid)
+                         (set-member? available oid))
+                       (value-ids-in-instr ins))))
+               #f))))
+
+      ;; The last definition of each value id, and the id of the block holding it.
+      (last-def-maps
+       (lambda (blocks)
+         (fold-list
+           (lambda (st blk)
+             (let ((bid (block-id blk)))
+               (fold-list
+                 (lambda (st2 ins)
+                   (let ((rid (instr-result-id ins)))
+                     (if (none? rid)
+                         st2
+                         (list (dict-with (list-nth st2 0) rid ins) (dict-with (list-nth st2 1) rid bid)))))
+                 st
+                 (block-instrs blk))))
+           (list (dict) (dict))
+           blocks)))
+
+      ;; The header test can be re-evaluated at the back edge: every operand is a
+      ;; param, a phi, a free var, a value the test itself defines (which the
+      ;; copy remaps) or a value defined outside the header.
+      (operands-safe-at-back-edge?
+       (lambda (blocks test-instrs header-id)
+         (let ((maps (last-def-maps blocks))
+               (no-block (integer- 0 1)))
+           (let ((def-map (list-nth maps 0))
+                 (def-blocks (list-nth maps 1))
+
+                 (test-results
+                  (list->set
+                    (filter-list
+                      (lambda (x)
+                        (boolean-not (none? x)))
+                      (map-list instr-result-id test-instrs)))))
+             (let ((defining
+                    (lambda (oid)
+                      (let ((d (dict-get def-map oid #none)))
+                        (if (none? d)
+                            #t
+                            (let ((kind (instr-kind-of d)))
+                              (if (or (enum=? kind k-param)
+                                      (enum=? kind k-freevar)
+                                      (enum=? kind k-phi))
+                                  #t
+                                  (if (set-member? test-results oid)
+                                      #t
+                                      (integer!=? (dict-get def-blocks oid no-block) header-id)))))))))
+               (all-list?
+                 (lambda (ins)
+                   (all-list?
+                     (lambda (oid)
+                       (defining oid))
+                     (value-ids-in-instr ins)))
+                 test-instrs))))))
+
+      ;; True when a result the header test computes is read anywhere in the body,
+      ;; including in a back edge's argument list.
+      (test-results-used-by-body?
+       (lambda (blocks test-instrs region back-edge-arg-ids)
+         (let ((test-results
+                (list->set
+                  (filter-list
+                    (lambda (x)
+                      (boolean-not (none? x)))
+                    (map-list instr-result-id test-instrs)))))
+           (if (integer=? (set-length test-results) 0)
+               #f
+               (let ((uses
+                      (fold-list
+                        (lambda (acc blk)
+                          (if (boolean-not (set-member? region (block-id blk)))
+                              acc
+                              (let ((with-instrs
+                                     (fold-list
+                                       (lambda (a ins)
+                                         (fold-list set-with a (value-ids-in-instr ins)))
+                                       acc
+                                       (block-instrs blk))))
+                                (let ((tm (block-terminator blk)))
+                                  (if (none? tm)
+                                      with-instrs
+                                      (fold-list set-with with-instrs (value-ids-in-term tm)))))))
+                        (set)
+                        blocks)))
+                 (let ((all-uses (fold-list set-with uses (set->list back-edge-arg-ids))))
+                   (any-list?
+                     (lambda (vid)
+                       (set-member? all-uses vid))
+                     (set->list test-results))))))))
+
+      (max-value-id
+       (lambda (blocks)
+         (fold-list
+           (lambda (m blk)
+             (let ((with-instrs
+                    (fold-list
+                      (lambda (m2 ins)
+                        (let ((rid (instr-result-id ins)))
+                          (let ((m3
+                                 (if (none? rid)
+                                     m2
+                                     (integer-max m2 rid))))
+                            (fold-list
+                              (lambda (m4 oid)
+                                (integer-max m4 oid))
+                              m3
+                              (value-ids-in-instr ins)))))
+                      m
+                      (block-instrs blk))))
+               (let ((tm (block-terminator blk)))
+                 (if (none? tm)
+                     with-instrs
+                     (match tm
+                       ((: term kind payload)
+                        (if (enum=? kind t-branch)
+                            (match payload
+                              ((: branch-payload cond true false) (integer-max with-instrs (val-id cond))))
+                            (if (enum=? kind t-self-loop)
+                                (match payload
+                                  ((: self-loop-payload args param-vals target rotated)
+                                   (fold-list
+                                     (lambda (m5 a)
+                                       (integer-max m5 (val-id a)))
+                                     with-instrs
+                                     args)))
+                                with-instrs))))))))
+           (integer- 0 1)
+           blocks)))
+
+      (next-block-id
+       (lambda (blocks)
+         (integer+
+           1
+           (fold-list
+             (lambda (m blk)
+               (integer-max m (block-id blk)))
+             0
+             blocks))))
+
+      ;; A clone of an instruction with its result and operands remapped.  A kind
+      ;; that cannot be cloned raises, as the Python's TypeError does: a param,
+      ;; free-var, enum constructor or closure patch is never part of a header
+      ;; test.
+      (clone-with-remap
+       (lambda (ins remap)
+         (match ins
+           ((: instr kind result payload)
+            (let ((rv
+                   (lambda (v)
+                     (dict-get remap (val-id v) v))))
+              (let ((rvs
+                     (lambda (vs)
+                       (map-list
+                         (lambda (v)
+                           (dict-get remap (val-id v) v))
+                         vs))))
+                (match kind
+                  ((: instr-kind 'const) (instr k-const (rv result) payload))
+                  ((: instr-kind 'builtin)
+                   (match payload
+                     ((: builtin-payload op args) (instr k-builtin (rv result) (builtin-payload op (rvs args))))))
+                  ((: instr-kind 'call)
+                   (match payload
+                     ((: call-payload fn args) (instr k-call (rv result) (call-payload (rv fn) (rvs args))))))
+                  ((: instr-kind 'apply)
+                   (match payload
+                     ((: apply-payload fn arg-list) (instr k-apply (rv result) (apply-payload (rv fn) (rv arg-list))))))
+                  ((: instr-kind 'make-closure)
+                   (match payload
+                     ((: closure-payload fn captures needs-patching)
+                      (instr k-make-closure (rv result) (closure-payload fn (rvs captures) needs-patching)))))
+                  ((: instr-kind 'make-struct)
+                   (match payload
+                     ((: struct-payload st args) (instr k-make-struct (rv result) (struct-payload st (rvs args))))))
+                  ((: instr-kind 'make-list)
+                   (match payload
+                     ((: args-payload args) (instr k-make-list (rv result) (args-payload (rvs args))))))
+                  ((: instr-kind 'make-vector)
+                   (match payload
+                     ((: args-payload args) (instr k-make-vector (rv result) (args-payload (rvs args))))))
+                  ((: instr-kind 'make-set)
+                   (match payload
+                     ((: args-payload args) (instr k-make-set (rv result) (args-payload (rvs args))))))
+                  ((: instr-kind 'make-dict)
+                   (match payload
+                     ((: dict-payload entries)
+                      (instr
+                        k-make-dict
+                        (rv result)
+                        (dict-payload
+                          (map-list
+                            (lambda (e)
+                              (match e
+                                ((: entry k v) (entry (rv k) (rv v)))))
+                            entries))))))
+                  ((: instr-kind 'struct-get-indexed)
+                   (match payload
+                     ((: struct-get-payload sv index)
+                      (instr k-struct-get-indexed (rv result) (struct-get-payload (rv sv) index)))))
+                  ((: instr-kind 'struct-with-indexed)
+                   (match payload
+                     ((: struct-with-payload sv index v)
+                      (instr k-struct-with-indexed (rv result) (struct-with-payload (rv sv) index (rv v))))))
+                  ((: instr-kind 'phi)
+                   (match payload
+                     ((: phi-payload incomings)
+                      (instr
+                        k-phi
+                        (rv result)
+                        (phi-payload
+                          (map-list
+                            (lambda (inc)
+                              (match inc
+                                ((: incoming v pred) (incoming (rv v) pred))))
+                            incomings))))))
+                  ((: instr-kind 'param) (error "loop-rotation: cannot clone a param instruction"))
+                  ((: instr-kind 'freevar) (error "loop-rotation: cannot clone a freevar instruction"))
+                  ((: instr-kind 'make-enum) (error "loop-rotation: cannot clone a make-enum instruction"))
+                  ((: instr-kind 'patch-closure)
+                   (error "loop-rotation: cannot clone a patch-closure instruction")))))))))
+
+      ;; Rewrite every phi entry naming one predecessor to name another.
+      (remap-phi-preds
+       (lambda (blk old-pred new-pred)
+         (block-with-instrs
+           blk
+           (map-list
+             (lambda (ins)
+               (if (instr-is-phi? ins)
+                   (match ins
+                     ((: instr kind result payload)
+                      (match payload
+                        ((: phi-payload incomings)
+                         (instr
+                           kind
+                           result
+                           (phi-payload
+                             (map-list
+                               (lambda (inc)
+                                 (match inc
+                                   ((: incoming v pred)
+                                    (incoming
+                                      v
+                                      (if (integer=? pred old-pred)
+                                          new-pred
+                                          pred)))))
+                               incomings)))))))
+                   ins))
+             (block-instrs blk)))))
+
+      ;; The arm of the header branch a decided back edge runs on: the successor
+      ;; of the header that dominates the back edge's block.  Exactly one
+      ;; successor can, since a path through one arm never visits the other.
+      (decided-successor
+       (lambda (dom blocks header-id back-edge-block-id)
+         (let ((found
+                (find-list
+                  (lambda (succ)
+                    (set-member? (dict-get dom back-edge-block-id (set)) succ))
+                  (rotation-successors (block-terminator (dict-get (blocks-by-id blocks) header-id))))))
+           (if (none? found)
+               (error "loop-rotation: no successor of the loop header dominates a back-edge")
+               found))))
+
+      ;; Peel the body's loop-invariant head into a first-iteration block.
+      ;; Returns #none when nothing can move, else (list rest-id blocks moved),
+      ;; where `moved` maps an old block id to the block that replaced it.
+      (peel-first-iteration
+       (lambda (blocks entry-id header-id body-id back-edge-ids rest-id)
+         (let ((by-id (blocks-by-id blocks)))
+           (let ((body (dict-get by-id body-id)))
+             (let ((loop-ids (set-with (body-region by-id body-id header-id) header-id))
+
+                   (rebound
+                    (fold-list
+                      (lambda (s bid)
+                        (set-union s (rebound-value-ids blocks entry-id bid)))
+                      (set)
+                      back-edge-ids)))
+               (let ((available (values-available-at-loop-entry blocks header-id loop-ids rebound))
+                     (referenced (referenced-value-ids blocks))
+                     (carried (phi-carried-value-ids body)))
+                 (let ((walked
+                        (fold-list
+                          (lambda (st ins)
+                            (let ((peeled (list-nth st 0))
+                                  (remaining (list-nth st 1))
+                                  (blocked (list-nth st 2))
+                                  (avail (list-nth st 3)))
+                              (let ((rid (instr-result-id ins)))
+                                (if (and (boolean-not blocked)
+                                         (boolean-not (none? rid))
+                                         (boolean-not (set-member? carried rid))
+                                         (is-movable-read? ins avail referenced))
+                                    (list (list-append peeled ins) remaining blocked (set-with avail rid))
+                                    (list
+                                      peeled
+                                      (list-append remaining ins)
+                                      (boolean-not
+                                        (or (enum=? (instr-kind-of ins) k-const)
+                                            (enum=? (instr-kind-of ins) k-phi)))
+                                      avail)))))
+                          (list (list) (list) #f available)
+                          (block-instrs body))))
+                   (let ((peeled-instrs (list-nth walked 0))
+                         (remaining-instrs (list-nth walked 1)))
+                     (if (or (list-null? peeled-instrs)
+                             (list-null? remaining-instrs))
+                         #none
+                         (let ((rest
+                                (block-with-instrs
+                                  (block-with-id body rest-id)
+                                  (block-instrs
+                                    (remap-phi-preds
+                                      (block-with-instrs (block-with-id body rest-id) remaining-instrs)
+                                      header-id
+                                      body-id)))))
+                           (let ((peeled-block
+                                  (block
+                                    body-id
+                                    (block-label body)
+                                    peeled-instrs
+                                    (term t-jump (jump-payload rest-id)))))
+                             (let ((new-blocks
+                                    (list-append
+                                      (map-list
+                                        (lambda (blk)
+                                          (if (integer=? (block-id blk) body-id)
+                                              peeled-block
+                                              (remap-phi-preds blk body-id rest-id)))
+                                        blocks)
+                                      rest)))
+                               (list rest-id new-blocks (dict body-id rest-id))))))))))))))
+
+      ;; Zip a list of back-edge block ids with the decided flags in the same
+      ;; order, as a list of (list block-id decided).
+      (pair-up
+       (lambda (ids flags)
+         (if (list-null? ids)
+             (list)
+             (list-prepend (pair-up (list-rest ids) (list-rest flags)) (list (list-first ids) (list-first flags))))))
+
+      ;; Rotate one loop, given the block ids of its back edges.
+      (rotate-loop
+       (lambda (fn back-edge-ids)
+         (let ((blocks (function-blocks fn)))
+           (let ((entry-id (block-id (list-first blocks)))
+                 (by-id (blocks-by-id (function-blocks fn))))
+             (let ((header-id
+                    (self-loop-header-id
+                      (block-terminator (dict-get by-id (list-first back-edge-ids)))
+                      (block-id (list-first (function-blocks fn))))))
+               (let ((header (dict-get by-id header-id))
+                     (no-block (integer- 0 1)))
+                 (if (boolean-not (term-is-branch? (block-terminator header)))
+                     (list #f fn)
+                     (let ((branch (block-terminator header))
+                           (body-id (branch-false (block-terminator header))))
+                       (let ((region
+                              (set-union
+                                (body-region by-id body-id header-id)
+                                (body-region by-id (branch-true branch) header-id))))
+                         (if (boolean-not
+                               (all-list?
+                                 (lambda (bid)
+                                   (set-member? region bid))
+                                 back-edge-ids))
+                             (list #f fn)
+                             (let ((test-instrs (header-test-instrs header)))
+                               (if (list-null? test-instrs)
+                                   (list #f fn)
+                                   (if (boolean-not (operands-safe-at-back-edge? blocks test-instrs header-id))
+                                       (list #f fn)
+                                       (let ((back-edge-arg-ids
+                                              (fold-list
+                                                (lambda (s bid)
+                                                  (fold-list
+                                                    set-with
+                                                    s
+                                                    (val-ids (self-loop-args (block-terminator (dict-get by-id bid))))))
+                                                (set)
+                                                back-edge-ids)))
+                                         (if (test-results-used-by-body? blocks test-instrs region back-edge-arg-ids)
+                                             (list #f fn)
+                                             (let ((rotatable
+                                                    (filter-list
+                                                      (lambda (bid)
+                                                        (boolean-not
+                                                          (term-rotated? (block-terminator (dict-get by-id bid)))))
+                                                      back-edge-ids)))
+                                               (if (list-null? rotatable)
+                                                   (list #f fn)
+                                                   (let ((dom (dominators fn)))
+                                                     (let ((decided
+                                                            (map-list
+                                                              (lambda (bid)
+                                                                (is-test-constant-on-back-edge? blocks
+                                                                                                entry-id
+                                                                                                test-instrs
+                                                                                                bid))
+                                                              rotatable)))
+                                                       (let ((peeled
+                                                              (if (any-list?
+                                                                    (lambda (d)
+                                                                      (boolean-not d))
+                                                                    decided)
+                                                                  (peel-first-iteration
+                                                                    blocks
+                                                                    entry-id
+                                                                    header-id
+                                                                    body-id
+                                                                    back-edge-ids
+                                                                    (next-block-id blocks))
+                                                                  #none)))
+                                                         (let ((next-id (integer+ 1 (max-value-id blocks)))
+
+                                                               (next-bid
+                                                                (if (none? peeled)
+                                                                    (next-block-id blocks)
+                                                                    (integer+ 1 (next-block-id blocks))))
+
+                                                               (body-entry-id
+                                                                (if (none? peeled)
+                                                                    body-id
+                                                                    (list-nth peeled 0)))
+
+                                                               (base-blocks
+                                                                (if (none? peeled)
+                                                                    blocks
+                                                                    (list-nth peeled 1)))
+
+                                                               (moved
+                                                                (if (none? peeled)
+                                                                    (dict)
+                                                                    (list-nth peeled 2))))
+                                                           (let ((walked
+                                                                  (fold-list
+                                                                    (lambda (st pair)
+                                                                      (let ((bid (list-nth pair 0))
+                                                                            (dec (list-nth pair 1))
+                                                                            (retarget (list-nth st 0))
+                                                                            (acc (list-nth st 1))
+                                                                            (nbid (list-nth st 2))
+                                                                            (nvid (list-nth st 3))
+
+                                                                            (enter-id
+                                                                             (dict-get
+                                                                               moved
+                                                                               (list-nth pair 0)
+                                                                               (list-nth pair 0))))
+                                                                        (if dec
+                                                                            (let ((arm-id
+                                                                                   (decided-successor dom
+                                                                                                      blocks
+                                                                                                      header-id
+                                                                                                      bid)))
+                                                                              (let ((target
+                                                                                     (if (integer=? arm-id body-id)
+                                                                                         body-entry-id
+                                                                                         arm-id)))
+                                                                                (if (boolean-not
+                                                                                      (instr-has-phi?
+                                                                                        (dict-get by-id arm-id)))
+                                                                                    (list
+                                                                                      (dict-with retarget
+                                                                                                 enter-id
+                                                                                                 target)
+                                                                                      acc
+                                                                                      nbid
+                                                                                      nvid)
+                                                                                    (list
+                                                                                      (dict-with retarget enter-id nbid)
+                                                                                      (list-append
+                                                                                        acc
+                                                                                        (block
+                                                                                          nbid
+                                                                                          "loop_continue"
+                                                                                          (list)
+                                                                                          (term
+                                                                                            t-jump
+                                                                                            (jump-payload target))))
+                                                                                      (integer+ nbid 1)
+                                                                                      nvid))))
+                                                                            (let ((remap-walk
+                                                                                   (fold-list
+                                                                                     (lambda (rs ins)
+                                                                                       (let ((rid
+                                                                                              (instr-result-id ins)))
+                                                                                         (if (none? rid)
+                                                                                             rs
+                                                                                             (let ((hint
+                                                                                                    (match (instr-result
+                                                                                                             ins)
+                                                                                                      ((: cfg-value
+                                                                                                          vid
+                                                                                                          h) h))))
+                                                                                               (list
+                                                                                                 (dict-with
+                                                                                                   (list-nth rs 0)
+                                                                                                   rid
+                                                                                                   (cfg-value
+                                                                                                     (list-nth rs 1)
+                                                                                                     hint))
+                                                                                                 (integer+
+                                                                                                   (list-nth rs 1)
+                                                                                                   1))))))
+                                                                                     (list (dict) nvid)
+                                                                                     test-instrs)))
+                                                                              (let ((remap (list-nth remap-walk 0))
+                                                                                    (nvid2 (list-nth remap-walk 1)))
+                                                                                (let ((new-instrs
+                                                                                       (map-list
+                                                                                         (lambda (ins)
+                                                                                           (clone-with-remap ins remap))
+                                                                                         test-instrs))
+
+                                                                                      (new-cond
+                                                                                       (dict-get
+                                                                                         remap
+                                                                                         (val-id (branch-cond branch))
+                                                                                         (branch-cond branch))))
+                                                                                  (list
+                                                                                    (dict-with retarget enter-id nbid)
+                                                                                    (list-append
+                                                                                      acc
+                                                                                      (block
+                                                                                        nbid
+                                                                                        "loop_continue"
+                                                                                        new-instrs
+                                                                                        (term
+                                                                                          t-branch
+                                                                                          (branch-payload
+                                                                                            new-cond
+                                                                                            (branch-true branch)
+                                                                                            body-entry-id))))
+                                                                                    (integer+ nbid 1)
+                                                                                    nvid2)))))))
+                                                                    (list (dict) (list) next-bid next-id)
+                                                                    (pair-up rotatable decided))))
+                                                             (let ((retarget (list-nth walked 0))
+                                                                   (appended (list-nth walked 1)))
+                                                               (let ((rebuilt
+                                                                      (map-list
+                                                                        (lambda (blk)
+                                                                          (let ((target
+                                                                                 (dict-get
+                                                                                   retarget
+                                                                                   (block-id blk)
+                                                                                   #none)))
+                                                                            (if (none? target)
+                                                                                blk
+                                                                                (block-with-terminator
+                                                                                  blk
+                                                                                  (term
+                                                                                    t-self-loop
+                                                                                    (self-loop-payload
+                                                                                      (self-loop-args
+                                                                                        (block-terminator blk))
+                                                                                      (self-loop-param-vals
+                                                                                        (block-terminator blk))
+                                                                                      target
+                                                                                      #t))))))
+                                                                        (list-concat base-blocks appended))))
+                                                                 (list
+                                                                   #t
+                                                                   (function-with-blocks fn
+                                                                                         rebuilt))))))))))))))))))))))))))
+
+      (loop-rotation
+       (lambda (fn)
+         (let ((stepped
+                (fold-list
+                  (lambda (st loop)
+                    (let ((r (rotate-loop (list-nth st 1) loop)))
+                      (list
+                        (or (list-nth st 0)
+                            (list-nth r 0))
+                        (list-nth r 1))))
+                  (list #f fn)
+                  (find-loops (function-blocks fn) (block-id (list-first (function-blocks fn)))))))
+           (list (list-nth stepped 0) (list-nth stepped 1))))))
+
+  (export loop-rotation))

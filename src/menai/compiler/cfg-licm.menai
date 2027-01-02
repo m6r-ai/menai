@@ -1,0 +1,906 @@
+; cfg-licm — hoist loop-invariant instructions out of a loop into its preamble.
+;
+; licm : function -> dict -> (list changed function)
+;
+; The production translation of MenaiCFGLICM._optimize_function.  The dict is the
+; analysis' per-value type facts, which decide whether a raising instruction may
+; move.  A function may hold several loops (nested or sequential); self-loops are
+; grouped by the header they target and each group is one loop, optimised
+; innermost first.  Hoisting out of an inner loop only moves instructions into
+; that loop's own pre-header, which lies inside the enclosing loop, so it cannot
+; invalidate the region an enclosing loop's analysis was derived from.
+;
+; A loop's region is its header plus every block that can reach one of its
+; back-edge blocks without passing through the header, walked backwards from the
+; back edges.  That is not forward reachability from the header and not the
+; header's dominated set: both over-include, a nested loop's header being
+; reachable from the enclosing loop's later blocks and a top-of-function loop's
+; header dominating everything after it.
+;
+; An instruction is hoisted when it is a pure value instruction whose result is
+; loop-invariant, every operand is defined in a block dominating the hoist
+; target, and — when it can raise — it executes where it is read (its block
+; dominates the hoist target, or its result feeds the header's exit test).  A
+; raise is observable (there are no handlers), so hoisting a raising instruction
+; out of a block that does not run on every path reaching the preamble would make
+; a program raise where it previously completed (ADR-0083).  Dominance of the
+; back edges is not the condition: it leaves the zero-trip path uncovered.
+;
+; A builtin may raise when the registry says so (builtin-raising's
+; raising-builtins — an unregistered op does not raise), or when it reads an
+; operand whose analysis fact is not the type the type-signature table declares.
+; The analysis fact decides that, not the fact at the read: a branch refinement
+; proved at the read does not hold at a hoist target outside the branch.  The
+; indexed struct read and update check their receiver's type and their field
+; index in the VM, so each is total only where the fact proves the receiver is a
+; struct of a type whose field count covers the index.
+;
+; When something is hoisted, the hoist target depends on whether the loop header
+; is the function entry:
+;
+;   - header is the entry block: the entry block is split into a preamble
+;     (param and free-var definitions, then the hoisted instructions) ending in a
+;     jump to a new loop-entry block holding the remaining instructions and the
+;     original terminator, and this loop's back edges are retargeted to it.  A
+;     successor's phi that named the entry block now names the loop entry.
+;   - header is a distinct loop-entry block: the header already has a pre-header
+;     that dominates it, so the hoisted instructions are appended to that
+;     pre-header and the back edges are left alone.  Splitting the entry block
+;     here would orphan the header's phis.
+;
+; Either split is declined when hoisting would leave the block the back edges
+; name with nothing but its terminator: an instruction may not be kept behind to
+; fill it (it would then read a value the hoist moved ahead of it), and the block
+; may not be empty (empty-block bypass declines any block a back edge names), so
+; the hoist is declined instead.
+;
+; After all the loops, when anything changed, empty-block bypass runs: a loop
+; body block whose only content was invariant is left a pure indirection, and
+; bypass-empty declines a block a back edge names, which is what makes it safe.
+; The fixed point and the descent into nested functions are the pass manager's.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (cleanup (import "cfg-cleanup"))
+      (blocks-by-id (:: cleanup blocks-by-id))
+      (successors (:: cleanup successors))
+      (value-ids-in-instr (:: cleanup value-ids-in-instr))
+      (dominators (:: cleanup dominators))
+
+      (bypass (import "cfg-bypass"))
+      (bypass-empty (:: bypass bypass-empty))
+
+      (tf (import "cfg-type-fact"))
+      (fact-kind (:: tf fact-kind))
+      (fact-struct-type (:: tf fact-struct-type))
+      (bottom-fact (:: tf bottom-fact))
+
+      (sigs (import "cfg-type-signatures"))
+      (builtin-type-signatures (:: sigs builtin-type-signatures))
+
+      (br (import "builtin-raising"))
+      (raising-builtins (:: br raising-builtins))
+
+      (vn (import "value-node"))
+      (struct-type (:: vn struct-type))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (param-payload (:: cn param-payload))
+      (builtin-payload (:: cn builtin-payload))
+      (struct-get-payload (:: cn struct-get-payload))
+      (struct-with-payload (:: cn struct-with-payload))
+      (phi-payload (:: cn phi-payload))
+      (jump-payload (:: cn jump-payload))
+      (branch-payload (:: cn branch-payload))
+      (switch-integer-payload (:: cn switch-integer-payload))
+      (switch-enum-payload (:: cn switch-enum-payload))
+      (return-payload (:: cn return-payload))
+      (self-loop-payload (:: cn self-loop-payload))
+      (incoming (:: cn incoming))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-const (instr-kind 'const))
+      (k-param (instr-kind 'param))
+      (k-freevar (instr-kind 'freevar))
+      (k-builtin (instr-kind 'builtin))
+      (k-call (instr-kind 'call))
+      (k-apply (instr-kind 'apply))
+      (k-struct-get-indexed (instr-kind 'struct-get-indexed))
+      (k-struct-with-indexed (instr-kind 'struct-with-indexed))
+      (k-patch-closure (instr-kind 'patch-closure))
+      (k-phi (instr-kind 'phi))
+      (t-jump (term-kind 'jump))
+      (t-self-loop (term-kind 'self-loop))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (val-ids
+       (lambda (vs)
+         (map-list val-id vs)))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-label
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) label))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (block-with-instrs
+       (lambda (blk instrs)
+         (match blk
+           ((: block id label old-instrs tm) (block id label instrs tm)))))
+
+      (block-with-terminator
+       (lambda (blk tm)
+         (match blk
+           ((: block id label instrs old-tm) (block id label instrs tm)))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (instr-result-id
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (none? result)
+                #none
+                (val-id result))))))
+
+      ;; Every instruction kind that defines a pure value: all but the four that
+      ;; bind a slot, patch a closure or merge paths.
+      (pure-value-instr?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (boolean-not
+              (or (enum=? kind k-param)
+                  (enum=? kind k-freevar)
+                  (enum=? kind k-patch-closure)
+                  (enum=? kind k-phi)))))))
+
+      (def-instr?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (or (enum=? kind k-param)
+                (enum=? kind k-freevar))))))
+
+      ;; The ids of the blocks a terminator transfers to.  A self-loop with no
+      ;; target contributes no edge here; the module-level successor relation
+      ;; (cfg-cleanup's `successors`) is what resolves that edge to the entry.
+      (licm-successor-ids
+       (lambda (tm)
+         (if (none? tm)
+             (list)
+             (match tm
+               ((: term kind payload)
+                (match kind
+                  ((: term-kind 'jump)
+                   (match payload
+                     ((: jump-payload target) (list target))))
+                  ((: term-kind 'branch)
+                   (match payload
+                     ((: branch-payload cond true false) (list true false))))
+                  ((: term-kind 'switch-integer)
+                   (match payload
+                     ((: switch-integer-payload value min targets default)
+                      (list-append
+                        (filter-list
+                          (lambda (t)
+                            (boolean-not (none? t)))
+                          targets)
+                        default))))
+                  ((: term-kind 'switch-enum)
+                   (match payload
+                     ((: switch-enum-payload value targets default)
+                      (if (none? default)
+                          targets
+                          (list-append targets default)))))
+                  ((: term-kind 'self-loop)
+                   (match payload
+                     ((: self-loop-payload args param-vals target rotated)
+                      (if (none? target)
+                          (list)
+                          (list target)))))
+                  ((: term-kind 'return) (list))
+                  ((: term-kind 'tail-call) (list))
+                  ((: term-kind 'tail-apply) (list))
+                  ((: term-kind 'raise) (list))))))))
+
+      (licm-predecessor-ids
+       (lambda (blocks bid)
+         (filter-list
+           (lambda (other-id)
+             (list-member? (licm-successor-ids (block-terminator (dict-get (blocks-by-id blocks) other-id))) bid))
+           (map-list block-id blocks))))
+
+      ;; The predecessors a header's pre-header is chosen from: cfg-cleanup's
+      ;; `successors`, which resolves a self-loop with no target to the entry
+      ;; block.  Each candidate block appears once however many edges it has to
+      ;; the block, which is what the Python's `predecessors` counts.
+      (module-predecessor-ids
+       (lambda (blocks bid)
+         (let ((entry-id (block-id (list-first blocks))))
+           (filter-list
+             (lambda (other-id)
+               (list-member? (successors (block-terminator (dict-get (blocks-by-id blocks) other-id)) entry-id) bid))
+             (map-list block-id blocks)))))
+
+      ;; The header a self-loop targets (the entry block when it names none), or
+      ;; #none when the terminator is not a self-loop.
+      (self-loop-header-id
+       (lambda (tm entry-id)
+         (if (none? tm)
+             #none
+             (match tm
+               ((: term kind payload)
+                (if (enum=? kind t-self-loop)
+                    (match payload
+                      ((: self-loop-payload args param-vals target rotated)
+                       (if (none? target)
+                           entry-id
+                           target)))
+                    #none))))))
+
+      (self-loop-args
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: self-loop-payload args param-vals target rotated) args))))))
+
+      (self-loop-param-vals
+       (lambda (tm)
+         (match tm
+           ((: term kind payload)
+            (match payload
+              ((: self-loop-payload args param-vals target rotated) param-vals))))))
+
+      ;; The region: the header plus every block that reaches a back edge
+      ;; without passing through the header.
+      (loop-region
+       (lambda (blocks header-id back-edge-ids)
+         (let ((loop
+                (lambda (region stack)
+                  (if (list-null? stack)
+                      region
+                      (let ((bid (list-first stack)))
+                        (if (set-member? region bid)
+                            (loop region (list-rest stack))
+                            (let ((region2 (set-with region bid)))
+                              (let ((preds
+                                     (filter-list
+                                       (lambda (p)
+                                         (boolean-not (set-member? region2 p)))
+                                       (licm-predecessor-ids blocks bid))))
+                                (loop region2 (list-concat preds (list-rest stack)))))))))))
+           (loop (set header-id) back-edge-ids))))
+
+      ;; The function's loops, each as the block ids of its back edges, innermost
+      ;; first.  A loop's nesting depth is the number of other loops whose region
+      ;; contains its header; the sort is stable, so loops of equal depth keep
+      ;; their block-list order.
+      (find-loops
+       (lambda (blocks)
+         (let ((entry-id (block-id (list-first blocks)))
+
+               (groups
+                (fold-list
+                  (lambda (g blk)
+                    (let ((header-id (self-loop-header-id (block-terminator blk) entry-id)))
+                      (if (none? header-id)
+                          g
+                          (dict-with g header-id (list-append (dict-get g header-id (list)) (block-id blk))))))
+                  (dict)
+                  blocks)))
+           (let ((header-ids (dict-keys groups)))
+             (let ((regions
+                    (fold-list
+                      (lambda (d hid)
+                        (dict-with d hid (loop-region blocks hid (dict-get groups hid))))
+                      (dict)
+                      header-ids)))
+               (let ((pairs
+                      (map-list
+                        (lambda (hid)
+                          (list
+                            hid
+                            (fold-list
+                              (lambda (n other-id)
+                                (if (and (integer!=? other-id hid)
+                                         (set-member? (dict-get regions other-id (set)) hid))
+                                    (integer+ n 1)
+                                    n))
+                              0
+                              header-ids)))
+                        header-ids)))
+                 (map-list
+                   (lambda (pair)
+                     (dict-get groups (list-nth pair 0)))
+                   (sort-list
+                     (lambda (a b)
+                       (integer>? (list-nth a 1) (list-nth b 1)))
+                     pairs))))))))
+
+      (param-ids-by-index
+       (lambda (entry-blk)
+         (fold-list
+           (lambda (d ins)
+             (match ins
+               ((: instr kind result payload)
+                (if (enum=? kind k-param)
+                    (match payload
+                      ((: param-payload index name) (dict-with d index (val-id result))))
+                    d))))
+           (dict)
+           (block-instrs entry-blk))))
+
+      ;; A param is loop-invariant when no back edge reassigns it: its index is
+      ;; beyond the back edge's arity, or every back edge passes the param
+      ;; itself.  A back edge that carries param-vals updates loop-carried phi
+      ;; values instead, so it reassigns none of the function's params.
+      (unchanged-param-ids
+       (lambda (back-edge-terms param-ids)
+         (if (boolean-not (none? (self-loop-param-vals (list-first back-edge-terms))))
+             (list->set (dict-values param-ids))
+             (let ((n-args (list-length (self-loop-args (list-first back-edge-terms)))))
+               (fold-list
+                 (lambda (s index)
+                   (let ((param-id (dict-get param-ids index)))
+                     (if (integer>=? index n-args)
+                         (set-with s param-id)
+                         (if (all-list?
+                               (lambda (tm)
+                                 (integer=? (val-id (list-nth (self-loop-args tm) index)) param-id))
+                               back-edge-terms)
+                             (set-with s param-id)
+                             s))))
+                 (set)
+                 (dict-keys param-ids))))))
+
+      (build-def-map
+       (lambda (blocks)
+         (fold-list
+           (lambda (d blk)
+             (fold-list
+               (lambda (d2 ins)
+                 (let ((rid (instr-result-id ins)))
+                   (if (none? rid)
+                       d2
+                       (dict-with d2 rid ins))))
+               d
+               (block-instrs blk)))
+           (dict)
+           blocks)))
+
+      (defining-block-ids
+       (lambda (blocks)
+         (fold-list
+           (lambda (d blk)
+             (let ((bid (block-id blk)))
+               (fold-list
+                 (lambda (d2 ins)
+                   (let ((rid (instr-result-id ins)))
+                     (if (none? rid)
+                         d2
+                         (dict-with d2 rid bid))))
+                 d
+                 (block-instrs blk))))
+           (dict)
+           blocks)))
+
+      ;; The loop-invariant value ids: constants, free vars, unreassigned params,
+      ;; and then, to a fixed point, any pure value instruction whose operands are
+      ;; all invariant.
+      (invariant-values
+       (lambda (blocks unchanged-param-ids)
+         (let ((seed
+                (fold-list
+                  (lambda (s blk)
+                    (fold-list
+                      (lambda (s2 ins)
+                        (match ins
+                          ((: instr kind result payload)
+                           (if (none? result)
+                               s2
+                               (if (or (enum=? kind k-const)
+                                       (enum=? kind k-freevar)
+                                       (and (enum=? kind k-param)
+                                            (set-member? unchanged-param-ids (val-id result))))
+                                   (set-with s2 (val-id result))
+                                   s2)))))
+                      s
+                      (block-instrs blk)))
+                  (set)
+                  blocks)))
+
+           (let ((loop
+                  (lambda (inv)
+                    (let ((stepped
+                           (fold-list
+                             (lambda (s blk)
+                               (fold-list
+                                 (lambda (s2 ins)
+                                   (let ((rid (instr-result-id ins)))
+                                     (if (if (none? rid)
+                                             #f
+                                             (and (pure-value-instr? ins)
+                                                  (boolean-not (set-member? s2 rid))
+                                                  (all-list?
+                                                    (lambda (oid)
+                                                      (set-member? s2 oid))
+                                                    (value-ids-in-instr ins))))
+                                         (set-with s2 rid)
+                                         s2)))
+                                 s
+                                 (block-instrs blk)))
+                             inv
+                             blocks)))
+                      (if (integer=? (set-length stepped) (set-length inv))
+                          inv
+                          (loop stepped))))))
+             (loop seed)))))
+
+      (defined-before-target?
+       (lambda (vid dom def-block-ids hoist-target-id)
+         (let ((dbid (dict-get def-block-ids vid #none)))
+           (if (none? dbid)
+               #f
+               (set-member? (dict-get dom hoist-target-id (set)) dbid)))))
+
+      ;; The values a loop header's terminator reads.  Only the terminators a
+      ;; header can end in are covered: a switch reads its operand and is left
+      ;; out, which keeps a computation feeding it in the loop body.
+      (term-read-value-ids
+       (lambda (tm)
+         (if (none? tm)
+             (list)
+             (match tm
+               ((: term kind payload)
+                (match kind
+                  ((: term-kind 'branch)
+                   (match payload
+                     ((: branch-payload cond true false) (list (val-id cond)))))
+                  ((: term-kind 'self-loop)
+                   (match payload
+                     ((: self-loop-payload args param-vals target rotated) (val-ids args))))
+                  ((: term-kind 'return)
+                   (match payload
+                     ((: return-payload value) (list (val-id value)))))
+                  ((: term-kind 'jump) (list))
+                  ((: term-kind 'switch-integer) (list))
+                  ((: term-kind 'switch-enum) (list))
+                  ((: term-kind 'tail-call) (list))
+                  ((: term-kind 'tail-apply) (list))
+                  ((: term-kind 'raise) (list))))))))
+
+      ;; The values the header's exit test reads: its terminator's operands, and
+      ;; the operands of any hoistable instruction that computes one of them,
+      ;; closed over pure value instructions.
+      (values-read-by-exit-test
+       (lambda (def-map tm)
+         (let ((loop
+                (lambda (found pending)
+                  (if (list-null? pending)
+                      found
+                      (let ((vid (list-first pending)))
+                        (if (set-member? found vid)
+                            (loop found (list-rest pending))
+                            (let ((found2 (set-with found vid)))
+                              (let ((ins (dict-get def-map vid #none)))
+                                (if (and (boolean-not (none? ins))
+                                         (pure-value-instr? ins))
+                                    (loop found2 (list-concat (value-ids-in-instr ins) (list-rest pending)))
+                                    (loop found2 (list-rest pending)))))))))))
+           (loop (set) (term-read-value-ids tm)))))
+
+      ;; The reads the exit test admits into the preamble: a read feeding the exit
+      ;; test runs wherever the preamble runs, so it may be hoisted even out of a
+      ;; block that does not dominate the hoist target — provided every operand it
+      ;; uses is invariant and already exists at the target (or is admitted too).
+      (admitted-by-exit-test
+       (lambda (def-map reads invariant dom def-block-ids hoist-target-id)
+         (let ((loop
+                (lambda (admitted)
+                  (let ((stepped
+                         (fold-list
+                           (lambda (adm vid)
+                             (if (or (boolean-not (set-member? reads vid))
+                                     (set-member? adm vid))
+                                 adm
+                                 (let ((ins (dict-get def-map vid #none)))
+                                   (if (or (none? ins)
+                                           (boolean-not (pure-value-instr? ins))
+                                           (boolean-not (set-member? invariant vid)))
+                                       adm
+                                       (if (all-list?
+                                             (lambda (oid)
+                                               (or (set-member? adm oid)
+                                                   (and (set-member? invariant oid)
+                                                        (defined-before-target? oid
+                                                                                dom
+                                                                                def-block-ids
+                                                                                hoist-target-id))))
+                                             (value-ids-in-instr ins))
+                                           (set-with adm vid)
+                                           adm)))))
+                           admitted
+                           (dict-keys def-map))))
+                    (if (integer=? (set-length stepped) (set-length admitted))
+                        admitted
+                        (loop stepped))))))
+           (loop (set)))))
+
+      ;; A typed positional argument whose analysis fact is not the type the
+      ;; signature declares.  A position past the actual arguments is skipped.
+      (typed-argument-unproven?
+       (lambda (expected-types args types)
+         (let ((n (integer-min (list-length expected-types) (list-length args))))
+           (any-list?
+             (lambda (position)
+               (let ((expected (list-nth expected-types position)))
+                 (if (or (none? expected)
+                         (string=? expected "any"))
+                     #f
+                     (string!=? (fact-kind (dict-get types (val-id (list-nth args position)) bottom-fact)) expected))))
+             (range 0 n)))))
+
+      (builtin-may-raise?
+       (lambda (op args types)
+         (let ((sig (dict-get builtin-type-signatures op #none)))
+           (if (none? sig)
+               (set-member? raising-builtins op)
+               (if (typed-argument-unproven? (list-nth sig 0) args types)
+                   #t
+                   (set-member? raising-builtins op))))))
+
+      (struct-read-may-raise?
+       (lambda (struct-value index types)
+         (let ((fact (dict-get types (val-id struct-value) bottom-fact)))
+           (if (string=? (fact-kind fact) "struct")
+               (let ((st (fact-struct-type fact)))
+                 (if (none? st)
+                     #t
+                     (boolean-not
+                       (and (integer>=? index 0)
+                            (integer<?
+                              index
+                              (list-length
+                                (match st
+                                  ((: struct-type name tag fields) fields))))))))
+               #t))))
+
+      (instruction-may-raise?
+       (lambda (ins types)
+         (match ins
+           ((: instr kind result payload)
+            (if (or (enum=? kind k-call)
+                    (enum=? kind k-apply))
+                #t
+                (if (enum=? kind k-struct-get-indexed)
+                    (match payload
+                      ((: struct-get-payload struct-value index) (struct-read-may-raise? struct-value index types)))
+                    (if (enum=? kind k-struct-with-indexed)
+                        (match payload
+                          ((: struct-with-payload struct-value index value)
+                           (struct-read-may-raise? struct-value index types)))
+                        (if (enum=? kind k-builtin)
+                            (match payload
+                              ((: builtin-payload op args) (builtin-may-raise? op args types)))
+                            #f))))))))
+
+      (executes-where-read?
+       (lambda (ins block-id hoist-target-id dom admitted-reads)
+         (if (set-member? (dict-get dom hoist-target-id (set)) block-id)
+             #t
+             (let ((rid (instr-result-id ins)))
+               (if (none? rid)
+                   #f
+                   (set-member? admitted-reads rid))))))
+
+      (hoistable?
+       (lambda (ins invariant block-id hoist-target-id dom def-block-ids admitted-reads types)
+         (if (boolean-not (pure-value-instr? ins))
+             #f
+             (if (and (instruction-may-raise? ins types)
+                      (boolean-not (executes-where-read? ins block-id hoist-target-id dom admitted-reads)))
+                 #f
+                 (let ((rid (instr-result-id ins)))
+                   (if (none? rid)
+                       #f
+                       (if (boolean-not (set-member? invariant rid))
+                           #f
+                           (all-list?
+                             (lambda (oid)
+                               (defined-before-target? oid dom def-block-ids hoist-target-id))
+                             (value-ids-in-instr ins)))))))))
+
+      ;; The header's pre-header: its unique predecessor that is not a back-edge
+      ;; block, which has one successor and dominates the header.  #none when
+      ;; there is no such block.
+      (pre-header-of
+       (lambda (blocks header-id back-edge-ids dom)
+         (let ((candidates
+                (filter-list
+                  (lambda (pid)
+                    (boolean-not (set-member? (list->set back-edge-ids) pid)))
+                  (module-predecessor-ids blocks header-id))))
+           (if (integer!=? (list-length candidates) 1)
+               #none
+               (let ((candidate (list-first candidates)))
+                 (if (integer!=?
+                       (list-length (licm-successor-ids (block-terminator (dict-get (blocks-by-id blocks) candidate))))
+                       1)
+                     #none
+                     (if (set-member? (dict-get dom header-id (set)) candidate)
+                         candidate
+                         #none)))))))
+
+      (next-block-id
+       (lambda (blocks)
+         (integer+
+           1
+           (fold-list
+             (lambda (m blk)
+               (integer-max m (block-id blk)))
+             0
+             blocks))))
+
+      (retarget-self-loop
+       (lambda (blk new-target)
+         (let ((tm (block-terminator blk)))
+           (if (none? tm)
+               blk
+               (match tm
+                 ((: term kind payload)
+                  (if (enum=? kind t-self-loop)
+                      (match payload
+                        ((: self-loop-payload args param-vals target rotated)
+                         (block-with-terminator
+                           blk
+                           (term t-self-loop (self-loop-payload args param-vals new-target rotated)))))
+                      blk)))))))
+
+      (retarget-phi-incoming
+       (lambda (blk old-pred new-pred)
+         (let ((walk
+                (fold-list
+                  (lambda (st ins)
+                    (match ins
+                      ((: instr kind result payload)
+                       (if (enum=? kind k-phi)
+                           (match payload
+                             ((: phi-payload incomings)
+                              (if (any-list?
+                                    (lambda (inc)
+                                      (match inc
+                                        ((: incoming v pred) (integer=? pred old-pred))))
+                                    incomings)
+                                  (list
+                                    #t
+                                    (list-append
+                                      (list-nth st 1)
+                                      (instr
+                                        k-phi
+                                        result
+                                        (phi-payload
+                                          (map-list
+                                            (lambda (inc)
+                                              (match inc
+                                                ((: incoming v pred)
+                                                 (incoming
+                                                   v
+                                                   (if (integer=? pred old-pred)
+                                                       new-pred
+                                                       pred)))))
+                                            incomings)))))
+                                  (list (list-nth st 0) (list-append (list-nth st 1) ins)))))
+                           (list (list-nth st 0) (list-append (list-nth st 1) ins))))))
+                  (list #f (list))
+                  (block-instrs blk))))
+           (if (list-nth walk 0)
+               (block-with-instrs blk (list-nth walk 1))
+               blk))))
+
+      (optimize-loop
+       (lambda (fn back-edge-ids types)
+         (let ((blocks (function-blocks fn))
+               (entry (list-first (function-blocks fn)))
+               (entry-id (block-id (list-first (function-blocks fn))))
+               (by-id (blocks-by-id (function-blocks fn)))
+
+               (header-id
+                (self-loop-header-id
+                  (block-terminator (dict-get by-id (list-first back-edge-ids)))
+                  (block-id (list-first (function-blocks fn)))))
+
+               (function-loop? (integer=? header-id (block-id (list-first (function-blocks fn)))))
+               (dom (dominators fn))
+
+               (pre-header-id
+                (if (integer=? header-id (block-id (list-first (function-blocks fn))))
+                    #none
+                    (pre-header-of blocks header-id back-edge-ids dom))))
+           (if (and (boolean-not function-loop?)
+                    (none? pre-header-id))
+               (list #f fn)
+               (let ((back-edge-terms
+                      (map-list
+                        (lambda (bid)
+                          (block-terminator (dict-get by-id bid)))
+                        back-edge-ids))
+
+                     (unchanged (unchanged-param-ids back-edge-terms (param-ids-by-index entry)))
+                     (def-map (build-def-map blocks))
+                     (invariant (invariant-values blocks unchanged))
+                     (loop-block-ids (loop-region blocks header-id back-edge-ids))
+
+                     (hoist-target-id
+                      (if (none? pre-header-id)
+                          entry-id
+                          pre-header-id))
+
+                     (def-block-ids (defining-block-ids blocks))
+
+                     (admitted
+                      (admitted-by-exit-test
+                        def-map
+                        (values-read-by-exit-test def-map (block-terminator (dict-get by-id header-id)))
+                        invariant
+                        dom
+                        def-block-ids
+                        hoist-target-id))
+
+                     (walk
+                      (fold-list
+                        (lambda (st blk)
+                          (if (boolean-not (set-member? loop-block-ids (block-id blk)))
+                              (list (list-nth st 0) (list-append (list-nth st 1) blk))
+                              (let ((inner
+                                     (fold-list
+                                       (lambda (st2 ins)
+                                         (if (hoistable?
+                                               ins
+                                               invariant
+                                               (block-id blk)
+                                               hoist-target-id
+                                               dom
+                                               def-block-ids
+                                               admitted
+                                               types)
+                                             (list (list-append (list-nth st2 0) ins) (list-nth st2 1))
+                                             (list (list-nth st2 0) (list-append (list-nth st2 1) ins))))
+                                       (list (list-nth st 0) (list))
+                                       (block-instrs blk))))
+                                (list
+                                  (list-nth inner 0)
+                                  (list-append (list-nth st 1) (block-with-instrs blk (list-nth inner 1)))))))
+                        (list (list) (list))
+                        blocks))
+
+                     (preamble-instrs (list-nth walk 0))
+                     (new-blocks (list-nth walk 1)))
+                 (if (list-null? preamble-instrs)
+                     (list #f fn)
+                     (if (boolean-not function-loop?)
+                         (let ((rebuilt
+                                (map-list
+                                  (lambda (b)
+                                    (if (integer=? (block-id b) pre-header-id)
+                                        (block-with-instrs b (list-concat (block-instrs b) preamble-instrs))
+                                        b))
+                                  new-blocks)))
+                           (let ((header-after
+                                  (find-list
+                                    (lambda (b)
+                                      (integer=? (block-id b) header-id))
+                                    rebuilt)))
+                             (if (and (boolean-not (list-null? (block-instrs (dict-get by-id header-id))))
+                                      (list-null? (block-instrs header-after)))
+                                 (list #f fn)
+                                 (list #t (function-with-blocks fn rebuilt)))))
+                         (let ((entry-after
+                                (find-list
+                                  (lambda (b)
+                                    (integer=? (block-id b) entry-id))
+                                  new-blocks)))
+                           (let ((def-instrs (filter-list def-instr? (block-instrs entry-after)))
+
+                                 (loop-instrs
+                                  (filter-list
+                                    (lambda (i)
+                                      (boolean-not (def-instr? i)))
+                                    (block-instrs entry-after))))
+                             (if (list-null? loop-instrs)
+                                 (list #f fn)
+                                 (let ((loop-entry-id (next-block-id blocks)))
+                                   (let ((new-entry
+                                          (block
+                                            entry-id
+                                            (block-label entry-after)
+                                            (list-concat def-instrs preamble-instrs)
+                                            (term t-jump (jump-payload loop-entry-id))))
+
+                                         (loop-entry
+                                          (block
+                                            loop-entry-id
+                                            "loop_entry"
+                                            loop-instrs
+                                            (block-terminator entry-after))))
+                                     (let ((rebuilt
+                                            (map-list
+                                              (lambda (b)
+                                                (if (set-member? (list->set back-edge-ids) (block-id b))
+                                                    (retarget-self-loop b loop-entry-id)
+                                                    b))
+                                              new-blocks)))
+                                       (let ((rebuilt2
+                                              (map-list
+                                                (lambda (b)
+                                                  (if (integer=? (block-id b) entry-id)
+                                                      new-entry
+                                                      b))
+                                                rebuilt)))
+                                         (let ((successors
+                                                (list->set (licm-successor-ids (block-terminator loop-entry)))))
+                                           (let ((rebuilt3
+                                                  (map-list
+                                                    (lambda (b)
+                                                      (if (set-member? successors (block-id b))
+                                                          (retarget-phi-incoming b entry-id loop-entry-id)
+                                                          b))
+                                                    rebuilt2)))
+                                             (list
+                                               #t
+                                               (function-with-blocks
+                                                 fn
+                                                 (list-append rebuilt3 loop-entry)))))))))))))))))))
+
+      (licm
+       (lambda (fn types)
+         (let ((stepped
+                (fold-list
+                  (lambda (st loop)
+                    (let ((r (optimize-loop (list-nth st 1) loop types)))
+                      (list
+                        (or (list-nth st 0)
+                            (list-nth r 0))
+                        (list-nth r 1))))
+                  (list #f fn)
+                  (find-loops (function-blocks fn)))))
+           (if (boolean-not (list-nth stepped 0))
+               (list #f fn)
+               (let ((bypassed (bypass-empty (list-nth stepped 1))))
+                 (list #t (list-nth bypassed 1))))))))
+
+  (export licm))

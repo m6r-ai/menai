@@ -1,17 +1,25 @@
-; builtin-raising — the registered builtin ops that cannot raise.
+; builtin-raising — the registered builtin ops, split by whether they can raise.
 ;
 ; non-raising-builtins : set of op name
+; raising-builtins     : set of op name
 ;
-; Generated from menai/menai_builtin_registry.py: every BUILTINS entry whose
-; may_raise is False, as a set of the builtin's surface name.  A pass that must
-; know whether an expression can raise consults this (ADR-0083): an op absent
-; from the set is either may_raise or not a registered builtin, and both are
-; treated as raising.
+; Both are generated from menai/menai_builtin_registry.py: the first is every
+; BUILTINS entry whose may_raise is False, the second every entry whose
+; may_raise is True.  The two are separate sets rather than one set and its
+; complement because a name that is not a registered builtin is in neither, and
+; the two consumers read the question differently:
+;
+;   - a pass that must know whether an expression can raise (LICM, ADR-0083)
+;     asks `raising-builtins`, since an unregistered op does not raise — the
+;     registry's `builtin_may_raise` answers False for it;
+;   - a pass that may merge an expression across blocks only when it cannot
+;     raise (CSE) asks `non-raising-builtins`, treating an op that is absent
+;     from it as raising — the conservative answer for a merge.
 ;
 ; may_raise is True when a builtin can raise for some argument values even when
 ; every argument has the type the builtin requires; a builtin that raises only
-; on a wrong-typed argument is not classified as raising.  Keep this set in step
-; with the registry.
+; on a wrong-typed argument is not classified as raising.  Keep both sets in
+; step with the registry.
 
 (let ((non-raising-builtins
        (set "function?"
@@ -193,5 +201,122 @@
             "vector-member?"
             "vector-index"
             "vector->list"
-            "list->vector")))
-  (export non-raising-builtins))
+            "list->vector"))
+
+      (raising-builtins
+       (set "bytes->string"
+            "bytes-append-f32-be"
+            "bytes-append-f32-le"
+            "bytes-append-f64-be"
+            "bytes-append-f64-le"
+            "bytes-append-i16-be"
+            "bytes-append-i16-le"
+            "bytes-append-i24-be"
+            "bytes-append-i24-le"
+            "bytes-append-i32-be"
+            "bytes-append-i32-le"
+            "bytes-append-i64-be"
+            "bytes-append-i64-le"
+            "bytes-append-i8"
+            "bytes-append-u16-be"
+            "bytes-append-u16-le"
+            "bytes-append-u24-be"
+            "bytes-append-u24-le"
+            "bytes-append-u32-be"
+            "bytes-append-u32-le"
+            "bytes-append-u64-be"
+            "bytes-append-u64-le"
+            "bytes-append-u8"
+            "bytes-nth"
+            "bytes-nth-f32-be"
+            "bytes-nth-f32-le"
+            "bytes-nth-f64-be"
+            "bytes-nth-f64-le"
+            "bytes-nth-i16-be"
+            "bytes-nth-i16-le"
+            "bytes-nth-i24-be"
+            "bytes-nth-i24-le"
+            "bytes-nth-i32-be"
+            "bytes-nth-i32-le"
+            "bytes-nth-i64-be"
+            "bytes-nth-i64-le"
+            "bytes-nth-i8"
+            "bytes-nth-sleb128"
+            "bytes-nth-u16-be"
+            "bytes-nth-u16-le"
+            "bytes-nth-u24-be"
+            "bytes-nth-u24-le"
+            "bytes-nth-u32-be"
+            "bytes-nth-u32-le"
+            "bytes-nth-u64-be"
+            "bytes-nth-u64-le"
+            "bytes-nth-uleb128"
+            "bytes-slice"
+            "bytes-with-f32-be"
+            "bytes-with-f32-le"
+            "bytes-with-f64-be"
+            "bytes-with-f64-le"
+            "bytes-with-i16-be"
+            "bytes-with-i16-le"
+            "bytes-with-i24-be"
+            "bytes-with-i24-le"
+            "bytes-with-i32-be"
+            "bytes-with-i32-le"
+            "bytes-with-i64-be"
+            "bytes-with-i64-le"
+            "bytes-with-i8"
+            "bytes-with-u16-be"
+            "bytes-with-u16-le"
+            "bytes-with-u24-be"
+            "bytes-with-u24-le"
+            "bytes-with-u32-be"
+            "bytes-with-u32-le"
+            "bytes-with-u64-be"
+            "bytes-with-u64-le"
+            "bytes-with-u8"
+            "dict-get"
+            "dict-merge"
+            "dict-with"
+            "dict-without"
+            "float-acos"
+            "float-asin"
+            "float-log"
+            "float-log10"
+            "float-log1p"
+            "float-log2"
+            "float-logn"
+            "float-sqrt"
+            "integer%"
+            "integer-bit-shift-left"
+            "integer-bit-shift-right"
+            "integer-codepoint->string"
+            "integer-expn"
+            "integer/"
+            "list->bytes"
+            "list->set"
+            "list->string"
+            "list-first"
+            "list-last"
+            "list-nth"
+            "list-slice"
+            "list-with"
+            "range"
+            "set-difference"
+            "set-intersection"
+            "set-union"
+            "set-with"
+            "set-without"
+            "string->integer"
+            "string->integer-codepoint"
+            "string-hex->bytes"
+            "string-index-any"
+            "string-nth"
+            "string-slice"
+            "string-with"
+            "struct-get"
+            "struct-with"
+            "vector-fill"
+            "vector-nth"
+            "vector-slice"
+            "vector-with")))
+  (export non-raising-builtins raising-builtins))

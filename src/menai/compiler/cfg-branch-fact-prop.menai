@@ -1,0 +1,217 @@
+; cfg-branch-fact-prop — fold a conditional branch whose condition's truth is already established.
+;
+; branch-fact-prop : function -> (list changed function)
+;
+; The production translation of MenaiCFGBranchFactProp._optimize_function.  A
+; conditional branch establishes a fact on each of its outgoing edges: its
+; condition is true on the true edge and false on the false edge.  When a later
+; branch tests the same SSA value and every path reaching it carries the same
+; fact, only one direction of that branch is possible and it is replaced by a
+; jump to the arm it takes.
+;
+; The facts are propagated by a forward dataflow whose join is intersection: a
+; block's entry facts are the facts every reachable path to it agrees on, and
+; an unreachable block has none.  A value is in SSA form, so a fact about it
+; stays true wherever it is read and no kill step is needed.  A branch whose
+; condition's truth is already known carries only the edge still possible, so
+; the arm it could not have taken goes unreachable.
+;
+; The pass runs after cse, which is what makes two syntactically identical tests
+; refer to one SSA value — a caller's test and the copy inlined from a callee —
+; and that shared value is the shape this pass folds.
+;
+; A fold disconnects the arm the branch could not have taken, so each round is
+; followed by the branch-rewrite cleanup (remove-unreachable, then prune-dead,
+; then bypass-empty, in that order), and the pass runs to a fixed point within
+; the function.  The descent into nested functions is the pass manager's.
+
+(let ((kk (import "cfg-kind"))
+      (term-kind (:: kk term-kind))
+
+      (cleanup (import "cfg-cleanup"))
+      (blocks-by-id (:: cleanup blocks-by-id))
+      (successors (:: cleanup successors))
+      (remove-unreachable (:: cleanup remove-unreachable))
+      (prune-dead (:: cleanup prune-dead))
+
+      (bypass (import "cfg-bypass"))
+      (bypass-empty (:: bypass bypass-empty))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (branch-payload (:: cn branch-payload))
+      (jump-payload (:: cn jump-payload))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (t-branch (term-kind 'branch))
+      (t-jump (term-kind 'jump))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (block-with-terminator
+       (lambda (blk tm)
+         (match blk
+           ((: block id label instrs old-term) (block id label instrs tm)))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      ;; The facts carried on the edges leaving a block.  A branch whose
+      ;; condition's truth is already known carries only the edge still
+      ;; possible, and a branch on an unknown value adds its condition's truth
+      ;; to each of the two edges.  Every other terminator carries the incoming
+      ;; facts unchanged to every successor.
+      (edge-facts
+       (lambda (tm facts entry-id)
+         (let ((branch (branch-edge-facts tm facts)))
+           (if (none? branch)
+               (map-list
+                 (lambda (succ-id)
+                   (list succ-id facts))
+                 (successors tm entry-id))
+               branch))))
+
+      ;; #none when the terminator is not a branch.
+      (branch-edge-facts
+       (lambda (tm facts)
+         (if (none? tm)
+             #none
+             (match tm
+               ((: term kind payload)
+                (if (enum=? kind t-branch)
+                    (match payload
+                      ((: branch-payload cond true false)
+                       (let ((known (dict-get facts (val-id cond) #none)))
+                         (if (boolean? known)
+                             (if known
+                                 (list (list true facts))
+                                 (list (list false facts)))
+                             (list
+                               (list true (dict-with facts (val-id cond) #t))
+                               (list false (dict-with facts (val-id cond) #f)))))))
+                    #none))))))
+
+      (join-facts
+       (lambda (existing successor-facts)
+         (fold-list
+           (lambda (acc value-id)
+             (if (and (dict-has? successor-facts value-id)
+                      (boolean=? (dict-get successor-facts value-id) (dict-get existing value-id)))
+                 (dict-with acc value-id (dict-get existing value-id))
+                 acc))
+           (dict)
+           (dict-keys existing))))
+
+      ;; The facts known at each block's entry: a dict of block id -> (dict
+      ;; value id -> boolean), with #none for an unreachable block.  That
+      ;; _propagate_facts: a worklist fixed point whose join is `join-facts`.
+      (propagate-facts
+       (lambda (blocks)
+         (let ((entry-id (block-id (list-first blocks)))
+               (by-id (blocks-by-id blocks))
+
+               (seeded
+                (fold-list
+                  (lambda (d blk)
+                    (dict-with d (block-id blk) #none))
+                  (dict)
+                  blocks)))
+
+           (let ((step
+                  (lambda (acc edge)
+                    (let ((in-facts (list-nth acc 0))
+                          (worklist (list-nth acc 1))
+                          (succ-id (list-nth edge 0))
+                          (succ-facts (list-nth edge 1)))
+                      (if (boolean-not (dict-has? in-facts succ-id))
+                          acc
+                          (let ((existing (dict-get in-facts succ-id)))
+                            (if (none? existing)
+                                (list (dict-with in-facts succ-id succ-facts) (list-prepend worklist succ-id))
+                                (let ((joined (join-facts existing succ-facts)))
+                                  (if (integer=? (dict-length joined) (dict-length existing))
+                                      acc
+                                      (list (dict-with in-facts succ-id joined) (list-prepend worklist succ-id))))))))))
+
+                 (loop
+                  (lambda (worklist in-facts)
+                    (if (list-null? worklist)
+                        in-facts
+                        (let ((bid (list-first worklist)))
+                          (let ((facts (dict-get in-facts bid))
+                                (tm (block-terminator (dict-get by-id bid))))
+                            (let ((edges (edge-facts tm facts entry-id)))
+                              (let ((stepped (fold-list step (list in-facts (list-rest worklist)) edges)))
+                                (loop (list-nth stepped 1) (list-nth stepped 0))))))))))
+             (loop (list entry-id) (dict-with seeded entry-id (dict)))))))
+
+      ;; The block a branch's condition makes certain, or #none when the
+      ;; terminator is not a branch or its condition's truth is not known.
+      (certain-target
+       (lambda (tm facts)
+         (if (or (none? facts)
+                 (none? tm))
+             #none
+             (match tm
+               ((: term kind payload)
+                (if (enum=? kind t-branch)
+                    (match payload
+                      ((: branch-payload cond true false)
+                       (let ((known (dict-get facts (val-id cond) #none)))
+                         (if (boolean? known)
+                             (if known true false)
+                             #none))))
+                    #none))))))
+
+      (fold-block
+       (lambda (acc blk in-facts)
+         (let ((target (certain-target (block-terminator blk) (dict-get in-facts (block-id blk) #none))))
+           (if (none? target)
+               (list (list-nth acc 0) (list-append (list-nth acc 1) blk))
+               (list
+                 #t
+                 (list-append (list-nth acc 1) (block-with-terminator blk (term t-jump (jump-payload target)))))))))
+
+      (branch-fact-prop
+       (lambda (fn)
+         (let ((loop
+                (lambda (current changed)
+                  (let ((in-facts (propagate-facts (function-blocks current))))
+                    (let ((walked
+                           (fold-list
+                             (lambda (acc blk)
+                               (fold-block acc blk in-facts))
+                             (list #f (list))
+                             (function-blocks current))))
+                      (if (boolean-not (list-nth walked 0))
+                          (list changed current)
+                          (let ((unreached (remove-unreachable (function-with-blocks current (list-nth walked 1)))))
+                            (let ((pruned (prune-dead (list-nth unreached 1))))
+                              (let ((bypassed (bypass-empty (list-nth pruned 1))))
+                                (loop (list-nth bypassed 1) #t))))))))))
+           (loop fn #f)))))
+
+  (export branch-fact-prop))
