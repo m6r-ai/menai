@@ -1,0 +1,161 @@
+; cfg-enum-switch-fold — fold an enum switch whose scrutinee is a constructed enum.
+;
+; enum-switch-fold : function -> (list changed function)
+;
+; The production translation of MenaiCFGEnumSwitchFold._optimize_function.  A
+; switch-enum terminator is a dense jump table over a variant index.  When its
+; scrutinee is defined by a make-enum instruction, the variant index is known at
+; compile time, so the table's answer for that value is known too: the switch is
+; replaced by an unconditional jump to the arm for that variant, and the
+; branch-rewrite cleanup (remove-unreachable, prune-dead, bypass-empty) deletes
+; the arms it made unreachable and sweeps the enum construction the switch left
+; unread.
+;
+; The fold matches on the variant index alone, without checking that the
+; scrutinee's enum type is the type the switch's arms test: a switch-enum term
+; carries a dense variant table and no enum type.  It is correct because a match
+; puts an enum-is-instance? test in front of the enum=? chain, and
+; enum-switch-dispatch fuses only the enum=? tests, so the type test stays a
+; branch dominating the switch: on every path that reaches the switch the
+; scrutinee has the table's enum type.  The fold replaces the terminator without
+; adding a path, so it cannot make an arm reachable that was not.
+;
+; A variant index outside the table declines the fold (the table and the
+; scrutinee disagree about the type, and the runtime should dispatch).  Only an
+; enum switch is folded: an integer=? chain becomes a switch-integer term, which
+; this pass exists not to touch.
+;
+; The pass runs last in the CFG list, which is where the fold costs nothing:
+; run earlier it perturbs the passes that follow and they lose sharing where it
+; is dearest (the type analysis stops sharing a guarded builtin between two
+; arms, the schedule duplicates a loop).  The descent into nested functions and
+; the fixed point are the pass manager's.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (cleanup (import "cfg-cleanup"))
+      (remove-unreachable (:: cleanup remove-unreachable))
+      (prune-dead (:: cleanup prune-dead))
+
+      (bypass (import "cfg-bypass"))
+      (bypass-empty (:: bypass bypass-empty))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (enum-payload (:: cn enum-payload))
+      (jump-payload (:: cn jump-payload))
+      (switch-enum-payload (:: cn switch-enum-payload))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-make-enum (instr-kind 'make-enum))
+      (t-jump (term-kind 'jump))
+      (t-switch-enum (term-kind 'switch-enum))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (block-with-terminator
+       (lambda (blk tm)
+         (match blk
+           ((: block id label instrs old-tm) (block id label instrs tm)))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      ;; Each SSA value defined by a make-enum, mapped to its variant index.
+      (known-variants
+       (lambda (fn)
+         (fold-list
+           (lambda (variants blk)
+             (fold-list
+               (lambda (v ins)
+                 (match ins
+                   ((: instr kind result payload)
+                    (if (enum=? kind k-make-enum)
+                        (match payload
+                          ((: enum-payload enum-type variant) (dict-with v (val-id result) variant)))
+                        v))))
+               variants
+               (block-instrs blk)))
+           (dict)
+           (function-blocks fn))))
+
+      ;; The block a switch-enum terminator jumps to for its known scrutinee, or
+      ;; #none when the scrutinee is not a constructed enum or the variant index
+      ;; is outside the table.
+      (selected-arm
+       (lambda (payload variants)
+         (match payload
+           ((: switch-enum-payload value targets default)
+            (let ((variant-index (dict-get variants (val-id value) #none)))
+              (if (none? variant-index)
+                  #none
+                  (if (if (integer<=? 0 variant-index)
+                          (integer<? variant-index (list-length targets))
+                          #f)
+                      (list-nth targets variant-index)
+                      #none)))))))
+
+      ;; The branch-rewrite cleanup, in the order the Python performs it.
+      (clean-up
+       (lambda (fn)
+         (let ((r1 (remove-unreachable fn)))
+           (let ((r2 (prune-dead (list-nth r1 1))))
+             (list-nth (bypass-empty (list-nth r2 1)) 1)))))
+
+      (enum-switch-fold
+       (lambda (fn)
+         (let ((variants (known-variants fn)))
+           (if (integer=? (dict-length variants) 0)
+               (list #f fn)
+               (let ((stepped
+                      (fold-list
+                        (lambda (st blk)
+                          (let ((tm (block-terminator blk)))
+                            (let ((target
+                                   (if (none? tm)
+                                       #none
+                                       (match tm
+                                         ((: term kind payload)
+                                          (if (enum=? kind t-switch-enum)
+                                              (selected-arm payload variants)
+                                              #none))))))
+                              (if (none? target)
+                                  (list (list-nth st 0) (list-append (list-nth st 1) blk))
+                                  (list
+                                    #t
+                                    (list-append
+                                      (list-nth st 1)
+                                      (block-with-terminator blk (term t-jump (jump-payload target)))))))))
+                        (list #f (list))
+                        (function-blocks fn))))
+                 (if (boolean-not (list-nth stepped 0))
+                     (list #f fn)
+                     (list #t (clean-up (function-with-blocks fn (list-nth stepped 1)))))))))))
+
+  (export enum-switch-fold))

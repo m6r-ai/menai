@@ -1,0 +1,586 @@
+; cfg-merge-exit-blocks — merge a block into an earlier identical exit block.
+;
+; merge-exit-blocks : function -> (list changed function)
+;
+; The production translation of MenaiCFGMergeExitBlocks._optimize_function.  A
+; match lowers one copy of its else arm per edge that can fall through to it, so
+; the else arm is built twice — once for a type guard's false edge and once as
+; the equality chain's fallthrough.  The two copies are identical whenever the
+; arm reads nothing the guard proved, and only one of them can run.
+;
+; A block merges into an earlier block when both are exits (a terminator with no
+; successors), neither holds a make-closure, the block's own values are not
+; referenced outside itself, no terminator has edges to both, and the two
+; compute the same thing from the same inputs.  Equivalence is structural over
+; SSA values: the earlier block's result ids stand in for the later one's as the
+; instructions are compared, so a duplicate that threads an intermediate value
+; through several instructions is still recognised.
+;
+; Restricting the pass to exits keeps the rewrite local: a block with successors
+; would need the phi incoming entries of those successors rewritten too, whereas
+; dropping an exit only rewrites the terminators of its predecessors, through
+; cfg-cleanup's remap-term.  A block holding a closure construction or a closure
+; patch is never merged: a closure is a unique object and a patch is an
+; assignment.  The entry block is never a candidate, and two blocks that are both
+; successors of one terminator are never merged, because that would turn a
+; branch into one whose arms coincide — a shape the passes that reason about arm
+; structure are written against.
+;
+; One merge is made per round and the round repeats until nothing merges, so the
+; predecessor relation and the reference counts are consistent with the current
+; block list at each decision.  Removing a block preserves the order of the
+; others, so the exception-block partition order-exception-blocks established
+; still holds afterwards.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (cleanup (import "cfg-cleanup"))
+      (value-reference-counts (:: cleanup value-reference-counts))
+      (value-ids-in-instr (:: cleanup value-ids-in-instr))
+      (value-ids-in-term (:: cleanup value-ids-in-term))
+      (successors (:: cleanup successors))
+      (remap-term (:: cleanup remap-term))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (const-payload (:: cn const-payload))
+      (param-payload (:: cn param-payload))
+      (freevar-payload (:: cn freevar-payload))
+      (builtin-payload (:: cn builtin-payload))
+      (call-payload (:: cn call-payload))
+      (apply-payload (:: cn apply-payload))
+      (closure-payload (:: cn closure-payload))
+      (struct-payload (:: cn struct-payload))
+      (enum-payload (:: cn enum-payload))
+      (args-payload (:: cn args-payload))
+      (dict-payload (:: cn dict-payload))
+      (struct-get-payload (:: cn struct-get-payload))
+      (struct-with-payload (:: cn struct-with-payload))
+      (patch-closure-payload (:: cn patch-closure-payload))
+      (phi-payload (:: cn phi-payload))
+      (jump-payload (:: cn jump-payload))
+      (branch-payload (:: cn branch-payload))
+      (switch-integer-payload (:: cn switch-integer-payload))
+      (switch-enum-payload (:: cn switch-enum-payload))
+      (return-payload (:: cn return-payload))
+      (tail-call-payload (:: cn tail-call-payload))
+      (tail-apply-payload (:: cn tail-apply-payload))
+      (self-loop-payload (:: cn self-loop-payload))
+      (raise-payload (:: cn raise-payload))
+      (incoming (:: cn incoming))
+      (cfg-entry (:: cn entry))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-const (instr-kind 'const))
+      (k-param (instr-kind 'param))
+      (k-freevar (instr-kind 'freevar))
+      (k-builtin (instr-kind 'builtin))
+      (k-call (instr-kind 'call))
+      (k-apply (instr-kind 'apply))
+      (k-make-closure (instr-kind 'make-closure))
+      (k-make-struct (instr-kind 'make-struct))
+      (k-make-enum (instr-kind 'make-enum))
+      (k-make-list (instr-kind 'make-list))
+      (k-make-vector (instr-kind 'make-vector))
+      (k-make-set (instr-kind 'make-set))
+      (k-make-dict (instr-kind 'make-dict))
+      (k-struct-get-indexed (instr-kind 'struct-get-indexed))
+      (k-struct-with-indexed (instr-kind 'struct-with-indexed))
+      (k-patch-closure (instr-kind 'patch-closure))
+      (k-phi (instr-kind 'phi))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (block-with-terminator
+       (lambda (blk tm)
+         (match blk
+           ((: block id label instrs old-tm) (block id label instrs tm)))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (instr-result-id
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (none? result)
+                #none
+                (val-id result))))))
+
+      ;; The Python's `successor_ids` resolves a self-loop with no target to the
+      ;; entry block's id, which it takes to be 0; `successors` takes that id as
+      ;; its argument.
+      (successors-of
+       (lambda (tm)
+         (successors tm 0)))
+
+      (make-closure-instr?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (enum=? kind k-make-closure)))))
+
+      ;; ---------------------------------------------------------------- values
+      ;; A value the second block defines locally resolves through the mapping to
+      ;; the first block's; any other value is the same value in both blocks.
+      (value-matches?
+       (lambda (first second mapping)
+         (integer=? (dict-get mapping (val-id second) (val-id second)) (val-id first))))
+
+      (values-match?
+       (lambda (firsts seconds mapping)
+         (if (integer=? (list-length firsts) (list-length seconds))
+             (all-list?
+               (lambda (i)
+                 (value-matches? (list-nth firsts i) (list-nth seconds i) mapping))
+               (range 0 (list-length firsts)))
+             #f)))
+
+      (optional-values-match?
+       (lambda (firsts seconds mapping)
+         (if (none? firsts)
+             (none? seconds)
+             (if (none? seconds)
+                 #f
+                 (values-match? firsts seconds mapping)))))
+
+      (incomings-match?
+       (lambda (firsts seconds mapping)
+         (if (integer=? (list-length firsts) (list-length seconds))
+             (all-list?
+               (lambda (i)
+                 (match (list-nth firsts i)
+                   ((: incoming first-value first-block)
+                    (match (list-nth seconds i)
+                      ((: incoming second-value second-block)
+                       (and (value-matches? first-value second-value mapping)
+                            (integer=? first-block second-block)))))))
+               (range 0 (list-length firsts)))
+             #f)))
+
+      (entries-match?
+       (lambda (firsts seconds mapping)
+         (if (integer=? (list-length firsts) (list-length seconds))
+             (all-list?
+               (lambda (i)
+                 (match (list-nth firsts i)
+                   ((: cfg-entry first-key first-value)
+                    (match (list-nth seconds i)
+                      ((: cfg-entry second-key second-value)
+                       (and (value-matches? first-key second-key mapping)
+                            (value-matches? first-value second-value mapping)))))))
+               (range 0 (list-length firsts)))
+             #f)))
+
+      (optional-integer-matches?
+       (lambda (first second)
+         (if (none? first)
+             (none? second)
+             (if (none? second)
+                 #f
+                 (integer=? first second)))))
+
+      (integers-match?
+       (lambda (firsts seconds)
+         (if (integer=? (list-length firsts) (list-length seconds))
+             (all-list?
+               (lambda (i)
+                 (optional-integer-matches? (list-nth firsts i) (list-nth seconds i)))
+               (range 0 (list-length firsts)))
+             #f)))
+
+      ;; ----------------------------------------------------------------- payloads
+      (instr-payload-matches?
+       (lambda (kind first second mapping)
+         (match kind
+           ((: instr-kind 'const)
+            (match first
+              ((: const-payload a)
+               (match second
+                 ((: const-payload b) (struct=? a b))))))
+           ((: instr-kind 'param)
+            (match first
+              ((: param-payload a-index a-name)
+               (match second
+                 ((: param-payload b-index b-name)
+                  (and (integer=? a-index b-index)
+                       (string=? a-name b-name)))))))
+           ((: instr-kind 'freevar)
+            (match first
+              ((: freevar-payload a-index a-name)
+               (match second
+                 ((: freevar-payload b-index b-name)
+                  (and (integer=? a-index b-index)
+                       (string=? a-name b-name)))))))
+           ((: instr-kind 'builtin)
+            (match first
+              ((: builtin-payload a-op a-args)
+               (match second
+                 ((: builtin-payload b-op b-args)
+                  (and (string=? a-op b-op)
+                       (values-match? a-args b-args mapping)))))))
+           ((: instr-kind 'call)
+            (match first
+              ((: call-payload a-func a-args)
+               (match second
+                 ((: call-payload b-func b-args)
+                  (and (value-matches? a-func b-func mapping)
+                       (values-match? a-args b-args mapping)))))))
+           ((: instr-kind 'apply)
+            (match first
+              ((: apply-payload a-func a-arg-list)
+               (match second
+                 ((: apply-payload b-func b-arg-list)
+                  (and (value-matches? a-func b-func mapping)
+                       (value-matches? a-arg-list b-arg-list mapping)))))))
+           ((: instr-kind 'make-closure)
+            (match first
+              ((: closure-payload a-function a-captures a-needs-patching)
+               (match second
+                 ((: closure-payload b-function b-captures b-needs-patching)
+                  (and (struct=? a-function b-function)
+                       (values-match? a-captures b-captures mapping)
+                       (boolean=? a-needs-patching b-needs-patching)))))))
+           ((: instr-kind 'make-struct)
+            (match first
+              ((: struct-payload a-struct-type a-args)
+               (match second
+                 ((: struct-payload b-struct-type b-args)
+                  (and (struct=? a-struct-type b-struct-type)
+                       (values-match? a-args b-args mapping)))))))
+           ((: instr-kind 'make-enum)
+            (match first
+              ((: enum-payload a-enum-type a-variant)
+               (match second
+                 ((: enum-payload b-enum-type b-variant)
+                  (and (struct=? a-enum-type b-enum-type)
+                       (integer=? a-variant b-variant)))))))
+           ((: instr-kind 'make-list)
+            (match first
+              ((: args-payload a-args)
+               (match second
+                 ((: args-payload b-args) (values-match? a-args b-args mapping))))))
+           ((: instr-kind 'make-vector)
+            (match first
+              ((: args-payload a-args)
+               (match second
+                 ((: args-payload b-args) (values-match? a-args b-args mapping))))))
+           ((: instr-kind 'make-set)
+            (match first
+              ((: args-payload a-args)
+               (match second
+                 ((: args-payload b-args) (values-match? a-args b-args mapping))))))
+           ((: instr-kind 'make-dict)
+            (match first
+              ((: dict-payload a-entries)
+               (match second
+                 ((: dict-payload b-entries) (entries-match? a-entries b-entries mapping))))))
+           ((: instr-kind 'struct-get-indexed)
+            (match first
+              ((: struct-get-payload a-struct-value a-index)
+               (match second
+                 ((: struct-get-payload b-struct-value b-index)
+                  (and (value-matches? a-struct-value b-struct-value mapping)
+                       (integer=? a-index b-index)))))))
+           ((: instr-kind 'struct-with-indexed)
+            (match first
+              ((: struct-with-payload a-struct-value a-index a-value)
+               (match second
+                 ((: struct-with-payload b-struct-value b-index b-value)
+                  (and (value-matches? a-struct-value b-struct-value mapping)
+                       (integer=? a-index b-index)
+                       (value-matches? a-value b-value mapping)))))))
+           ((: instr-kind 'patch-closure)
+            (match first
+              ((: patch-closure-payload a-closure a-capture-index a-value)
+               (match second
+                 ((: patch-closure-payload b-closure b-capture-index b-value)
+                  (and (value-matches? a-closure b-closure mapping)
+                       (integer=? a-capture-index b-capture-index)
+                       (value-matches? a-value b-value mapping)))))))
+           ((: instr-kind 'phi)
+            (match first
+              ((: phi-payload a-incomings)
+               (match second
+                 ((: phi-payload b-incomings) (incomings-match? a-incomings b-incomings mapping)))))))))
+
+      (term-payload-matches?
+       (lambda (kind first second mapping)
+         (match kind
+           ((: term-kind 'jump)
+            (match first
+              ((: jump-payload a-target)
+               (match second
+                 ((: jump-payload b-target) (integer=? a-target b-target))))))
+           ((: term-kind 'branch)
+            (match first
+              ((: branch-payload a-cond a-true a-false)
+               (match second
+                 ((: branch-payload b-cond b-true b-false)
+                  (and (value-matches? a-cond b-cond mapping)
+                       (integer=? a-true b-true)
+                       (integer=? a-false b-false)))))))
+           ((: term-kind 'switch-integer)
+            (match first
+              ((: switch-integer-payload a-value a-min a-targets a-default)
+               (match second
+                 ((: switch-integer-payload b-value b-min b-targets b-default)
+                  (and (value-matches? a-value b-value mapping)
+                       (integer=? a-min b-min)
+                       (integers-match? a-targets b-targets)
+                       (optional-integer-matches? a-default b-default)))))))
+           ((: term-kind 'switch-enum)
+            (match first
+              ((: switch-enum-payload a-value a-targets a-default)
+               (match second
+                 ((: switch-enum-payload b-value b-targets b-default)
+                  (and (value-matches? a-value b-value mapping)
+                       (integers-match? a-targets b-targets)
+                       (optional-integer-matches? a-default b-default)))))))
+           ((: term-kind 'return)
+            (match first
+              ((: return-payload a-value)
+               (match second
+                 ((: return-payload b-value) (value-matches? a-value b-value mapping))))))
+           ((: term-kind 'tail-call)
+            (match first
+              ((: tail-call-payload a-func a-args)
+               (match second
+                 ((: tail-call-payload b-func b-args)
+                  (and (value-matches? a-func b-func mapping)
+                       (values-match? a-args b-args mapping)))))))
+           ((: term-kind 'tail-apply)
+            (match first
+              ((: tail-apply-payload a-func a-arg-list)
+               (match second
+                 ((: tail-apply-payload b-func b-arg-list)
+                  (and (value-matches? a-func b-func mapping)
+                       (value-matches? a-arg-list b-arg-list mapping)))))))
+           ((: term-kind 'self-loop)
+            (match first
+              ((: self-loop-payload a-args a-param-vals a-target a-rotated)
+               (match second
+                 ((: self-loop-payload b-args b-param-vals b-target b-rotated)
+                  (and (values-match? a-args b-args mapping)
+                       (optional-values-match? a-param-vals b-param-vals mapping)
+                       (optional-integer-matches? a-target b-target)
+                       (boolean=? a-rotated b-rotated)))))))
+           ((: term-kind 'raise)
+            (match first
+              ((: raise-payload a-message)
+               (match second
+                 ((: raise-payload b-message) (value-matches? a-message b-message mapping)))))))))
+
+      ;; ---------------------------------------------------------------- blocks
+      ;; (list matched mapping) after comparing one instruction pair.  The
+      ;; result ids are matched after the operands and recorded in the mapping,
+      ;; so a later instruction can refer to a value defined earlier in the block.
+      (instr-matches?
+       (lambda (first second mapping)
+         (match first
+           ((: instr first-kind first-result first-payload)
+            (match second
+              ((: instr second-kind second-result second-payload)
+               (if (enum=? first-kind second-kind)
+                   (if (instr-payload-matches? first-kind first-payload second-payload mapping)
+                       (if (boolean=? (none? first-result) (none? second-result))
+                           (if (none? second-result)
+                               (list #t mapping)
+                               (list #t (dict-with mapping (val-id second-result) (val-id first-result))))
+                           (list #f mapping))
+                       (list #f mapping))
+                   (list #f mapping))))))))
+
+      (term-matches?
+       (lambda (first second mapping)
+         (if (or (none? first)
+                 (none? second))
+             (and (none? first)
+                  (none? second))
+             (match first
+               ((: term first-kind first-payload)
+                (match second
+                  ((: term second-kind second-payload)
+                   (if (enum=? first-kind second-kind)
+                       (term-payload-matches? first-kind first-payload second-payload mapping)
+                       #f))))))))
+
+      (blocks-equivalent?
+       (lambda (first second)
+         (let ((first-instrs (block-instrs first))
+               (second-instrs (block-instrs second)))
+           (if (integer=? (list-length first-instrs) (list-length second-instrs))
+               (let ((stepped
+                      (fold-list
+                        (lambda (st i)
+                          (if (list-nth st 0)
+                              (let ((r
+                                     (instr-matches?
+                                       (list-nth first-instrs i)
+                                       (list-nth second-instrs i)
+                                       (list-nth st 1))))
+                                (list (list-nth r 0) (list-nth r 1)))
+                              st))
+                        (list #t (dict))
+                        (range 0 (list-length first-instrs)))))
+                 (if (list-nth stepped 0)
+                     (term-matches? (block-terminator first) (block-terminator second) (list-nth stepped 1))
+                     #f))
+               #f))))
+
+      ;; An exit block: it has a terminator with no successors, and no closure
+      ;; construction.
+      (exit-block?
+       (lambda (blk)
+         (let ((tm (block-terminator blk)))
+           (if (none? tm)
+               #f
+               (if (list-null? (successors-of tm))
+                   (boolean-not (any-list? make-closure-instr? (block-instrs blk)))
+                   #f)))))
+
+      ;; How many times the block reads each value it defines.
+      (internal-reference-counts
+       (lambda (blk)
+         (let ((defined
+                (list->set
+                  (filter-list
+                    (lambda (rid)
+                      (boolean-not (none? rid)))
+                    (map-list instr-result-id (block-instrs blk))))))
+           (let ((counts
+                  (fold-list
+                    (lambda (c ins)
+                      (fold-list
+                        (lambda (c2 vid)
+                          (dict-with c2 vid (integer+ (dict-get c2 vid 0) 1)))
+                        c
+                        (value-ids-in-instr ins)))
+                    (dict)
+                    (block-instrs blk))))
+             (let ((tm (block-terminator blk)))
+               (let ((counts2
+                      (if (none? tm)
+                          counts
+                          (fold-list
+                            (lambda (c vid)
+                              (dict-with c vid (integer+ (dict-get c vid 0) 1)))
+                            counts
+                            (value-ids-in-term tm)))))
+                 (fold-list
+                   (lambda (acc vid)
+                     (let ((n (dict-get counts2 vid #none)))
+                       (if (none? n)
+                           acc
+                           (dict-with acc vid n))))
+                   (dict)
+                   (set->list defined))))))))
+
+      ;; True when one terminator has edges to both blocks.
+      (share-a-terminator?
+       (lambda (fn first-id second-id)
+         (any-list?
+           (lambda (blk)
+             (let ((s (successors-of (block-terminator blk))))
+               (and (list-member? s first-id)
+                    (list-member? s second-id))))
+           (function-blocks fn))))
+
+      ;; Drop the loser and point its predecessors at the keeper: only the block
+      ;; ids the predecessors' terminators name change.
+      (retarget
+       (lambda (fn keeper-id loser-id)
+         (let ((redirect (dict loser-id keeper-id)))
+           (function-with-blocks
+             fn
+             (fold-list
+               (lambda (acc blk)
+                 (let ((bid (block-id blk)))
+                   (if (integer=? bid loser-id)
+                       acc
+                       (let ((tm (block-terminator blk)))
+                         (if (if (none? tm)
+                                 #f
+                                 (list-member? (successors-of tm) loser-id))
+                             (list-append acc (block-with-terminator blk (remap-term tm redirect)))
+                             (list-append acc blk))))))
+               (list)
+               (function-blocks fn))))))
+
+      ;; The first eligible keeper of `loser` in `candidates`, or #none.
+      (keeper-for
+       (lambda (fn candidates loser)
+         (let ((loser-id (block-id loser)))
+           (find-list
+             (lambda (keeper)
+               (let ((keeper-id (block-id keeper)))
+                 (if (integer<? keeper-id loser-id)
+                     (if (share-a-terminator? fn keeper-id loser-id)
+                         #f
+                         (blocks-equivalent? keeper loser))
+                     #f)))
+             candidates))))
+
+      ;; One merge round: the first (keeper loser) pair that merges, or #none.
+      (merge-one
+       (lambda (fn)
+         (let ((counts (value-reference-counts fn))
+               (candidates (filter-list exit-block? (list-rest (function-blocks fn)))))
+           (let ((loser
+                  (find-list
+                    (lambda (candidate)
+                      (let ((internal (internal-reference-counts candidate)))
+                        (let ((externally-referenced
+                               (any-list?
+                                 (lambda (vid)
+                                   (integer!=? (dict-get counts vid 0) (dict-get internal vid 0)))
+                                 (dict-keys internal))))
+                          (if externally-referenced
+                              #f
+                              (boolean-not (none? (keeper-for fn candidates candidate)))))))
+                    candidates)))
+             (if (none? loser)
+                 #none
+                 (retarget fn (block-id (keeper-for fn candidates loser)) (block-id loser)))))))
+
+      (merge-exit-blocks
+       (lambda (fn)
+         (let ((loop
+                (lambda (cur changed)
+                  (let ((merged (merge-one cur)))
+                    (if (none? merged)
+                        (list changed cur)
+                        (loop merged #t))))))
+           (loop fn #f)))))
+
+  (export merge-exit-blocks))

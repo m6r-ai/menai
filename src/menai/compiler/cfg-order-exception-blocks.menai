@@ -1,0 +1,92 @@
+; cfg-order-exception-blocks — put the raise-terminated blocks last in the block list.
+;
+; order-exception-blocks : function -> (list changed function)
+;
+; The production translation of MenaiCFGOrderExceptionBlocks._optimize_function.
+; A block whose terminator is a raise is an exception path: it is taken only
+; when the program is about to abort, so leaving it interleaved with the
+; normal-path blocks puts cold instructions in the middle of the hot region.
+; The pass stably partitions the function's block list into
+;
+;   [entry] ++ [other normal blocks in order] ++ [raise blocks in order]
+;
+; so the relative order within each group is unchanged.  The entry block is
+; pinned first and is never an exception block, even when it is itself
+; terminated by a raise.
+;
+; The block list order is the intent the backend honours (MenaiVCodeBuilder
+; emits raise-terminated blocks last); it is not the emitted layout itself.  A
+; function with no raise block, or whose raise blocks already sit at the end,
+; is returned unchanged.
+;
+; Two passes follow this one (merge-exit-blocks and enum-switch-fold): neither
+; introduces a raise-terminated block and both keep the order of the blocks
+; they retain, so the partition still holds when the CFG reaches the backend.
+
+(let ((kk (import "cfg-kind"))
+      (term-kind (:: kk term-kind))
+
+      (cn (import "cfg-node"))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (t-raise (term-kind 'raise))
+
+      (block-id
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) id))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (raise-terminated?
+       (lambda (blk)
+         (let ((tm (block-terminator blk)))
+           (if (none? tm)
+               #f
+               (match tm
+                 ((: term kind payload) (enum=? kind t-raise)))))))
+
+      ;; (list normal-blocks raise-blocks), both in the list's own order.
+      (partition
+       (lambda (blocks)
+         (fold-list
+           (lambda (st blk)
+             (if (raise-terminated? blk)
+                 (list (list-nth st 0) (list-append (list-nth st 1) blk))
+                 (list (list-append (list-nth st 0) blk) (list-nth st 1))))
+           (list (list) (list))
+           blocks)))
+
+      (order-exception-blocks
+       (lambda (fn)
+         (let ((blocks (function-blocks fn)))
+           (let ((entry (list-first blocks))
+                 (rest (list-rest blocks)))
+             (let ((groups (partition rest)))
+               (if (list-null? (list-nth groups 1))
+                   (list #f fn)
+                   (let ((reordered (list-concat (list entry) (list-nth groups 0) (list-nth groups 1))))
+                     (if (all-list?
+                           (lambda (i)
+                             (integer=? (block-id (list-nth reordered i)) (block-id (list-nth blocks i))))
+                           (range 0 (list-length blocks)))
+                         (list #f fn)
+                         (list #t (function-with-blocks fn reordered)))))))))))
+
+  (export order-exception-blocks))

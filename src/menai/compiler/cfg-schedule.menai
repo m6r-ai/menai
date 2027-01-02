@@ -1,0 +1,438 @@
+; cfg-schedule — schedule each block's instructions into their latest legal order.
+;
+; schedule : function -> (list changed function)
+;
+; The production translation of MenaiCFGSchedule._optimize_function.  A value's
+; live range is the span between its definition and its last use, so a
+; definition emitted early and consumed late occupies a slot for the whole span.
+; This pass reorders each block so every definition sits as late as its
+; dependents allow: the block is built front to back and each step emits the
+; ready instruction on the longest remaining dependency chain, so each chain
+; ends adjacent to the instruction that consumes it.  That is the shape the
+; slot allocator coalesces a loop-carried update into (the definition lands
+; immediately before the back-edge copy group).
+;
+; The order is a pure function of the instruction set, never of the order it
+; arrived in: equally deep candidates are broken by a key derived from the
+; instruction itself (its SSA result id, or its first operand in a separate key
+; space for an instruction that defines no result), and the key is unique
+; within a block.  The pass is therefore a projection and the pass manager's
+; fixed point stops after one no-change call.  The emitted order is a
+; topological sort: an instruction is eligible only once every operand it reads
+; is available.
+;
+; Instructions are identified by their index in the reorderable run, because a
+; Menai struct has no identity to key a map on while the Python keys its depth
+; map by id(instr).  Two structurally equal instructions in one block are two
+; entities there and are two indices here; the choice removes the first
+; structurally equal slot from `remaining`, as the Python's list.remove does.
+;
+; Pinned instructions: a phi stays at the top of its block (its arms are
+; copies in the predecessors), a param and a free-var definition establish the
+; entry block's slots, and they form a prefix.  A block holding a patch-closure
+; is left in its original order entire: a $letrec group must be patched before
+; any closure in it is called.
+;
+; The terminator is the last reader in the block, so a value it consumes is on
+; a chain extending one instruction past the end of the block, and a definition
+; feeding the back edge is the last thing emitted.  A value the back edge
+; transfers into a loop parameter waits additionally for every read of that
+; parameter, so a coalesced definition cannot write the parameter's slot ahead
+; of a read; the wait is dropped when it would leave nothing to place, which
+; costs the coalescing and never correctness.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+      (term-kind (:: kk term-kind))
+
+      (cleanup (import "cfg-cleanup"))
+      (value-ids-in-instr (:: cleanup value-ids-in-instr))
+      (value-ids-in-term (:: cleanup value-ids-in-term))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (self-loop-payload (:: cn self-loop-payload))
+      (instr (:: cn instr))
+      (term (:: cn term))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-param (instr-kind 'param))
+      (k-freevar (instr-kind 'freevar))
+      (k-patch-closure (instr-kind 'patch-closure))
+      (k-phi (instr-kind 'phi))
+      (t-self-loop (term-kind 'self-loop))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (val-ids
+       (lambda (vs)
+         (map-list val-id vs)))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (block-with-instrs
+       (lambda (blk instrs)
+         (match blk
+           ((: block id label old-instrs tm) (block id label instrs tm)))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-is-variadic
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) is-variadic))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (instr-result-id
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (none? result)
+                #none
+                (val-id result))))))
+
+      (pinned-instr?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload)
+            (or (enum=? kind k-phi)
+                (enum=? kind k-param)
+                (enum=? kind k-freevar))))))
+
+      (patch-closure-instr?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (enum=? kind k-patch-closure)))))
+
+      (param-instr?
+       (lambda (ins)
+         (match ins
+           ((: instr kind result payload) (enum=? kind k-param)))))
+
+      ;; The parameter registers of the entry block, in order.  A variadic
+      ;; function's trailing arguments are packed into the rest parameter, so
+      ;; only its fixed prefix maps one argument per register.
+      (self-loop-param-ids
+       (lambda (fn)
+         (let ((ids
+                (fold-list
+                  (lambda (acc ins)
+                    (if (param-instr? ins)
+                        (list-append acc (instr-result-id ins))
+                        acc))
+                  (list)
+                  (block-instrs (list-first (function-blocks fn))))))
+           (if (function-is-variadic fn)
+               (if (list-null? ids)
+                   ids
+                   (list-slice ids 0 (integer- (list-length ids) 1)))
+               ids))))
+
+      (terminator-reads
+       (lambda (blk)
+         (let ((tm (block-terminator blk)))
+           (if (none? tm)
+               (set)
+               (list->set (value-ids-in-term tm))))))
+
+      ;; {transferred value id: loop parameter id} for the block's back edge.
+      ;; A self-loop names its destinations in param-vals when it is a loop's
+      ;; back edge, and otherwise copies into the function's own parameters.
+      (transfers
+       (lambda (blk loop-params)
+         (let ((tm (block-terminator blk)))
+           (if (none? tm)
+               (dict)
+               (match tm
+                 ((: term kind payload)
+                  (if (enum=? kind t-self-loop)
+                      (match payload
+                        ((: self-loop-payload args param-vals target rotated)
+                         (let ((destinations
+                                (if (none? param-vals)
+                                    loop-params
+                                    (val-ids param-vals))))
+                           (let ((arg-count (list-length args)))
+                             (fold-list
+                               (lambda (d i)
+                                 (if (integer<? i arg-count)
+                                     (dict-with d (val-id (list-nth args i)) (list-nth destinations i))
+                                     d))
+                               (dict)
+                               (range 0 (list-length destinations)))))))
+                      (dict))))))))
+
+      (pinned-prefix-length
+       (lambda (instrs)
+         (let ((loop
+                (lambda (rest count)
+                  (if (list-null? rest)
+                      count
+                      (if (pinned-instr? (list-first rest))
+                          (loop (list-rest rest) (integer+ count 1))
+                          count)))))
+           (loop instrs 0))))
+
+      (any-patch-closure?
+       (lambda (instrs)
+         (any-list? patch-closure-instr? instrs)))
+
+      ;; The length of the longest dependency chain from each slot of the run,
+      ;; keyed by the slot's index.  A result the terminator reads has depth one
+      ;; below it, so a chain ending at the back edge is the deepest.
+      (chain-depths
+       (lambda (instrs terminator-reads)
+         (let ((n (list-length instrs)))
+           (let ((by-result
+                  (fold-list
+                    (lambda (d k)
+                      (let ((rid (instr-result-id (list-nth instrs k))))
+                        (if (none? rid)
+                            d
+                            (dict-with d rid k))))
+                    (dict)
+                    (range 0 n))))
+             (let ((readers
+                    (fold-list
+                      (lambda (rd k)
+                        (fold-list
+                          (lambda (rd2 oid)
+                            (let ((definer (dict-get by-result oid #none)))
+                              (if (if (none? definer)
+                                      #f
+                                      (integer!=? definer k))
+                                  (dict-with rd2 definer (list-append (dict-get rd2 definer (list)) k))
+                                  rd2)))
+                          rd
+                          (value-ids-in-instr (list-nth instrs k))))
+                      (dict)
+                      (range 0 n))))
+               (let ((loop
+                      (lambda (k depth)
+                        (if (integer<? k 0)
+                            depth
+                            (let ((below
+                                   (fold-list
+                                     (lambda (b r)
+                                       (let ((d (dict-get depth r 0)))
+                                         (if (integer<? b d)
+                                             d
+                                             b)))
+                                     0
+                                     (dict-get readers k (list)))))
+                              (let ((rid (instr-result-id (list-nth instrs k))))
+                                (let ((below2
+                                       (if (if (none? rid)
+                                               #f
+                                               (set-member? terminator-reads rid))
+                                           (if (integer<? below 1)
+                                               1
+                                               below)
+                                           below)))
+                                  (loop (integer- k 1) (dict-with depth k (integer+ 1 below2))))))))))
+                 (loop (integer- n 1) (dict))))))))
+
+      (operands-available?
+       (lambda (ins available defined-in-run)
+         (all-list?
+           (lambda (oid)
+             (if (set-member? defined-in-run oid)
+                 (set-member? available oid)
+                 #t))
+           (value-ids-in-instr ins))))
+
+      ;; A transferred value waits until every other reader of the parameter it
+      ;; is transferred into has been placed; its own read of the parameter does
+      ;; not block it.
+      (transfers-satisfied?
+       (lambda (k instrs remaining transfers)
+         (if (integer=? (dict-length transfers) 0)
+             #t
+             (let ((rid (instr-result-id (list-nth instrs k))))
+               (let ((pid
+                      (if (none? rid)
+                          #none
+                          (dict-get transfers rid #none))))
+                 (if (none? pid)
+                     #t
+                     (boolean-not
+                       (any-list?
+                         (lambda (j)
+                           (if (integer=? j k)
+                               #f
+                               (list-member? (value-ids-in-instr (list-nth instrs j)) pid)))
+                         remaining))))))))
+
+      ;; (depth, key space, negated key): larger wins.  The key depends only on
+      ;; the instruction, and is unique within the block.
+      (slot-key
+       (lambda (instrs depth k)
+         (let ((ins (list-nth instrs k)))
+           (let ((rid (instr-result-id ins)))
+             (if (none? rid)
+                 (let ((ops (value-ids-in-instr ins)))
+                   (list
+                     (dict-get depth k 0)
+                     1
+                     (if (list-null? ops)
+                         0
+                         (integer-neg (list-first ops)))))
+                 (list (dict-get depth k 0) 0 (integer-neg rid)))))))
+
+      (key-better?
+       (lambda (a b)
+         (let ((a0 (list-nth a 0))
+               (b0 (list-nth b 0)))
+           (if (integer=? a0 b0)
+               (let ((a1 (list-nth a 1))
+                     (b1 (list-nth b 1)))
+                 (if (integer=? a1 b1)
+                     (integer>? (list-nth a 2) (list-nth b 2))
+                     (integer>? a1 b1)))
+               (integer>? a0 b0)))))
+
+      ;; The first maximal slot of a non-empty candidate list, as Python's max.
+      (best-slot
+       (lambda (instrs depth candidates)
+         (let ((first (list-first candidates)))
+           (let ((loop
+                  (lambda (rest best best-key)
+                    (if (list-null? rest)
+                        best
+                        (let ((k (list-first rest)))
+                          (let ((key (slot-key instrs depth k)))
+                            (if (key-better? key best-key)
+                                (loop (list-rest rest) k key)
+                                (loop (list-rest rest) best best-key))))))))
+             (loop (list-rest candidates) first (slot-key instrs depth first))))))
+
+      ;; Drop the first slot of `remaining` whose instruction is structurally
+      ;; equal to `target`, as the Python's list.remove(chosen) does.
+      (remove-first-equal-slot
+       (lambda (instrs target remaining)
+         (let ((stepped
+                (fold-list
+                  (lambda (st k)
+                    (let ((found (list-nth st 0))
+                          (acc (list-nth st 1)))
+                      (if (if found
+                              #f
+                              (struct=? (list-nth instrs k) target))
+                          (list #t acc)
+                          (list found (list-append acc k)))))
+                  (list #f (list))
+                  remaining)))
+           (list-nth stepped 1))))
+
+      ;; The slots of `instrs` in the order the run places them.
+      (schedule-run
+       (lambda (instrs terminator-reads transfers)
+         (let ((n (list-length instrs)))
+           (if (integer<? n 2)
+               (range 0 n)
+               (let ((defined-in-run
+                      (list->set
+                        (filter-list
+                          (lambda (rid)
+                            (boolean-not (none? rid)))
+                          (map-list instr-result-id instrs)))))
+                 (let ((depth (chain-depths instrs terminator-reads)))
+                   (let ((loop
+                          (lambda (remaining available placed)
+                            (if (list-null? remaining)
+                                placed
+                                (let ((reorderable
+                                       (filter-list
+                                         (lambda (k)
+                                           (operands-available? (list-nth instrs k) available defined-in-run))
+                                         remaining)))
+                                  (let ((waited
+                                         (filter-list
+                                           (lambda (k)
+                                             (transfers-satisfied? k instrs remaining transfers))
+                                           reorderable)))
+                                    (let ((ready
+                                           (if (list-null? waited)
+                                               reorderable
+                                               waited)))
+                                      (let ((candidates
+                                             (if (list-null? ready)
+                                                 remaining
+                                                 ready)))
+                                        (let ((chosen (best-slot instrs depth candidates)))
+                                          (let ((remaining2
+                                                 (remove-first-equal-slot instrs (list-nth instrs chosen) remaining)))
+                                            (let ((rid (instr-result-id (list-nth instrs chosen))))
+                                              (loop
+                                                remaining2
+                                                (if (none? rid)
+                                                    available
+                                                    (set-with available rid))
+                                                (list-append placed chosen)))))))))))))
+                     (loop (range 0 n) (set) (list)))))))))
+
+      (schedule-block
+       (lambda (blk loop-params)
+         (let ((instrs (block-instrs blk)))
+           (let ((n (list-length instrs)))
+             (if (integer<? n 2)
+                 (list #f blk)
+                 (if (any-patch-closure? instrs)
+                     (list #f blk)
+                     (let ((pinned (pinned-prefix-length instrs)))
+                       (let ((run (list-slice instrs pinned n)))
+                         (let ((order (schedule-run run (terminator-reads blk) (transfers blk loop-params))))
+                           (if (all-list?
+                                 (lambda (i)
+                                   (integer=? (list-nth order i) i))
+                                 (range 0 (list-length order)))
+                               (list #f blk)
+                               (list
+                                 #t
+                                 (block-with-instrs
+                                   blk
+                                   (list-concat
+                                     (list-slice instrs 0 pinned)
+                                     (map-list
+                                       (lambda (k)
+                                         (list-nth run k))
+                                       order))))))))))))))
+
+      (schedule
+       (lambda (fn)
+         (let ((loop-params (self-loop-param-ids fn)))
+           (let ((stepped
+                  (fold-list
+                    (lambda (st blk)
+                      (let ((r (schedule-block blk loop-params)))
+                        (list
+                          (or (list-nth st 0)
+                              (list-nth r 0))
+                          (list-append (list-nth st 1) (list-nth r 1)))))
+                    (list #f (list))
+                    (function-blocks fn))))
+             (if (boolean-not (list-nth stepped 0))
+                 (list #f fn)
+                 (list #t (function-with-blocks fn (list-nth stepped 1)))))))))
+
+  (export schedule))

@@ -1,0 +1,310 @@
+; cfg-dead-captures — remove the captures a closure's body never reads.
+;
+; dead-captures : function -> (list changed function)
+;
+; The production translation of MenaiCFGDeadCaptures._optimize_function.  For
+; each make-closure instruction in the function the child body is scanned for
+; freevar instructions whose result no instruction or terminator of the child
+; reads; those captures are dropped from the child's entry block and its
+; free-vars list, the surviving freevar indices are renumbered, and the
+; make-closure's own captures and the matching patch-closure instructions in the
+; parent are filtered and renumbered to match.  When no sibling capture
+; survives, needs-patching becomes false, and the bytecode builder can emit a
+; pre-built function instead of a closure.
+;
+; A capture is often the only reader of the value that filled it, so a function
+; that changed is swept by cfg-cleanup's prune-dead afterwards.
+;
+; The scan covers every block of the child, not only the reachable ones: this
+; pass runs after every pass that rewrites instruction operands, and only the
+; passes that retarget edges or remove whole blocks follow it.
+;
+; The dead-capture and renumbering maps are function-scoped: a make-closure and
+; its patch-closures may live in different blocks, so what is learned from a
+; closure in one block is still needed when its patches are filtered in a later
+; one.
+
+(let ((kk (import "cfg-kind"))
+      (instr-kind (:: kk instr-kind))
+
+      (cleanup (import "cfg-cleanup"))
+      (value-ids-in-instr (:: cleanup value-ids-in-instr))
+      (value-ids-in-term (:: cleanup value-ids-in-term))
+      (prune-dead (:: cleanup prune-dead))
+
+      (cn (import "cfg-node"))
+      (cfg-value (:: cn cfg-value))
+      (closure-payload (:: cn closure-payload))
+      (freevar-payload (:: cn freevar-payload))
+      (patch-closure-payload (:: cn patch-closure-payload))
+      (instr (:: cn instr))
+      (block (:: cn block))
+      (function (:: cn function))
+
+      (k-freevar (instr-kind 'freevar))
+      (k-make-closure (instr-kind 'make-closure))
+      (k-patch-closure (instr-kind 'patch-closure))
+
+      (val-id
+       (lambda (v)
+         (match v
+           ((: cfg-value id hint) id))))
+
+      (block-instrs
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) instrs))))
+
+      (block-terminator
+       (lambda (blk)
+         (match blk
+           ((: block id label instrs terminator) terminator))))
+
+      (block-with-instrs
+       (lambda (blk instrs)
+         (match blk
+           ((: block id label old-instrs tm) (block id label instrs tm)))))
+
+      (function-blocks
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) blocks))))
+
+      (function-free-vars
+       (lambda (fn)
+         (match fn
+           ((: function blocks params free-vars is-variadic binding-name source-line source-file) free-vars))))
+
+      (function-with-blocks
+       (lambda (fn blocks)
+         (match fn
+           ((: function old params free-vars is-variadic binding-name source-line source-file)
+            (function blocks params free-vars is-variadic binding-name source-line source-file)))))
+
+      (function-with-free-vars
+       (lambda (fn free-vars)
+         (match fn
+           ((: function blocks params old free-vars-is-variadic binding-name source-line source-file)
+            (function blocks params free-vars free-vars-is-variadic binding-name source-line source-file)))))
+
+      ;; The new index of a surviving capture, or a named fault if the map has
+      ;; no entry for it (a malformed CFG, as the Python's KeyError would be).
+      (surviving-index
+       (lambda (old-to-new index)
+         (let ((new-index (dict-get old-to-new index #none)))
+           (if (none? new-index)
+               (error "cfg-dead-captures: capture index is not in the surviving map")
+               new-index))))
+
+      ;; The value ids any instruction or terminator of the function reads.
+      (used-value-ids
+       (lambda (fn)
+         (list->set
+           (fold-list
+             (lambda (acc blk)
+               (let ((with-instrs
+                      (fold-list
+                        (lambda (a ins)
+                          (list-concat a (value-ids-in-instr ins)))
+                        acc
+                        (block-instrs blk))))
+                 (let ((tm (block-terminator blk)))
+                   (if (none? tm)
+                       with-instrs
+                       (list-concat with-instrs (value-ids-in-term tm))))))
+             (list)
+             (function-blocks fn)))))
+
+      ;; The free-var indices of the entry block whose result nothing reads.
+      (dead-capture-indices
+       (lambda (child)
+         (let ((used (used-value-ids child)))
+           (fold-list
+             (lambda (dead ins)
+               (match ins
+                 ((: instr kind result payload)
+                  (if (enum=? kind k-freevar)
+                      (match payload
+                        ((: freevar-payload index name)
+                         (if (if (none? result)
+                                 #t
+                                 (set-member? used (val-id result)))
+                             dead
+                             (set-with dead index))))
+                      dead))))
+             (set)
+             (block-instrs (list-first (function-blocks child)))))))
+
+      ;; old free-var index -> new index for every capture that survives.
+      (surviving-map
+       (lambda (free-vars dead-indices)
+         (list-nth
+           (fold-list
+             (lambda (st i)
+               (if (set-member? dead-indices i)
+                   st
+                   (list (integer+ (list-nth st 0) 1) (dict-with (list-nth st 1) i (list-nth st 0)))))
+             (list 0 (dict))
+             (range 0 (list-length free-vars)))
+           1)))
+
+      ;; The entry block's instructions with the dead free vars dropped and the
+      ;; survivors renumbered.
+      (rebuilt-entry-instrs
+       (lambda (entry-instrs dead-indices old-to-new)
+         (fold-list
+           (lambda (acc ins)
+             (match ins
+               ((: instr kind result payload)
+                (if (enum=? kind k-freevar)
+                    (match payload
+                      ((: freevar-payload index name)
+                       (if (set-member? dead-indices index)
+                           acc
+                           (list-append
+                             acc
+                             (instr kind result (freevar-payload (surviving-index old-to-new index) name))))))
+                    (list-append acc ins)))))
+           (list)
+           entry-instrs)))
+
+      (kept-free-vars
+       (lambda (free-vars dead-indices)
+         (fold-list
+           (lambda (acc i)
+             (if (set-member? dead-indices i)
+                 acc
+                 (list-append acc (list-nth free-vars i))))
+           (list)
+           (range 0 (list-length free-vars)))))
+
+      ;; (list new-make-closure changed dead-indices old-to-new).  The outer
+      ;; captures start at the old free-var count less the capture count: the
+      ;; free vars are the siblings first and the outer captures after.
+      (process-closure
+       (lambda (mc-result child captures)
+         (let ((dead-indices (dead-capture-indices child)))
+           (if (integer=? (set-length dead-indices) 0)
+               (list #none #f (set) (dict))
+               (let ((free-vars (function-free-vars child)))
+                 (let ((old-to-new (surviving-map free-vars dead-indices)))
+                   (let ((new-entry
+                          (block-with-instrs
+                            (list-first (function-blocks child))
+                            (rebuilt-entry-instrs
+                              (block-instrs (list-first (function-blocks child)))
+                              dead-indices
+                              old-to-new))))
+                     (let ((child2
+                            (function-with-blocks
+                              (function-with-free-vars child (kept-free-vars free-vars dead-indices))
+                              (list-prepend (list-slice (function-blocks child) 1) new-entry))))
+                       (let ((old-total (integer+ (list-length (function-free-vars child2)) (set-length dead-indices))))
+                         (let ((outer-start (integer- old-total (list-length captures))))
+                           (let ((new-captures
+                                  (fold-list
+                                    (lambda (acc i)
+                                      (if (set-member? dead-indices (integer+ outer-start i))
+                                          acc
+                                          (list-append acc (list-nth captures i))))
+                                    (list)
+                                    (range 0 (list-length captures)))))
+                             (let ((has-live-sibling
+                                    (any-list?
+                                      (lambda (i)
+                                        (boolean-not (set-member? dead-indices i)))
+                                      (range 0 outer-start))))
+                               (list
+                                 (instr k-make-closure mc-result (closure-payload child2 new-captures has-live-sibling))
+                                 #t
+                                 dead-indices
+                                 old-to-new)))))))))))))
+
+      ;; The state is (list changed dead-patches old-to-new-map instrs).  A
+      ;; patch-closure whose capture was dropped disappears; one whose capture
+      ;; survived is renumbered.
+      (process-patch
+       (lambda (inner ins closure capture-index value)
+         (let ((chg (list-nth inner 0))
+               (dp (list-nth inner 1))
+               (o2n (list-nth inner 2))
+               (acc (list-nth inner 3)))
+           (let ((dead (dict-get dp (val-id closure) #none)))
+             (if (none? dead)
+                 (list chg dp o2n (list-append acc ins))
+                 (if (set-member? dead capture-index)
+                     (list chg dp o2n acc)
+                     (let ((mapping (dict-get o2n (val-id closure) #none)))
+                       (list
+                         chg
+                         dp
+                         o2n
+                         (list-append
+                           acc
+                           (instr
+                             k-patch-closure
+                             #none
+                             (patch-closure-payload closure (surviving-index mapping capture-index) value)))))))))))
+
+      (process-instr
+       (lambda (inner ins)
+         (match ins
+           ((: instr kind result payload)
+            (if (enum=? kind k-make-closure)
+                (match payload
+                  ((: closure-payload child captures needs-patching)
+                   (let ((r (process-closure result child captures))
+                         (chg (list-nth inner 0))
+                         (dp (list-nth inner 1))
+                         (o2n (list-nth inner 2))
+                         (acc (list-nth inner 3)))
+                     (if (list-nth r 1)
+                         (list
+                           #t
+                           (dict-with dp (val-id result) (list-nth r 2))
+                           (dict-with o2n (val-id result) (list-nth r 3))
+                           (list-append acc (list-nth r 0)))
+                         (list chg dp o2n (list-append acc ins))))))
+                (if (enum=? kind k-patch-closure)
+                    (match payload
+                      ((: patch-closure-payload closure capture-index value)
+                       (process-patch inner ins closure capture-index value)))
+                    (list
+                      (list-nth inner 0)
+                      (list-nth inner 1)
+                      (list-nth inner 2)
+                      (list-append (list-nth inner 3) ins))))))))
+
+      ;; (list changed dead-patches old-to-new-map instrs) for one block.
+      (process-block
+       (lambda (st)
+         (fold-list process-instr (list (list-nth st 0) (list-nth st 2) (list-nth st 3) (list)) (list-nth st 1))))
+
+      (dead-captures
+       (lambda (fn)
+         (let ((stepped
+                (fold-list
+                  (lambda (st blk)
+                    (let ((r (process-block (list #f (block-instrs blk) (list-nth st 2) (list-nth st 3)))))
+                      (list
+                        (or (list-nth st 0)
+                            (list-nth r 0))
+                        (list-append (list-nth st 1) (list-nth r 3))
+                        (list-nth r 1)
+                        (list-nth r 2))))
+                  (list #f (list) (dict) (dict))
+                  (function-blocks fn))))
+           ;; The fold carries each block's rebuilt instruction list at index 1
+           ;; (process-block returns it at index 3); rebuild each block from it.
+           (let ((rebuilt
+                  (fold-list
+                    (lambda (acc pair)
+                      (list-append acc (block-with-instrs (list-nth pair 0) (list-nth pair 1))))
+                    (list)
+                    (list-zip (function-blocks fn) (list-nth stepped 1)))))
+             (if (boolean-not (list-nth stepped 0))
+                 (list #f fn)
+                 (let ((pruned (prune-dead (function-with-blocks fn rebuilt))))
+                   (list #t (list-nth pruned 1)))))))))
+
+  (export dead-captures))
