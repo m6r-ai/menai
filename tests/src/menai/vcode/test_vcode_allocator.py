@@ -17,6 +17,7 @@ captures itself.
 
 from menai.vcode.menai_vcode import (
     MenaiVCodeBuiltin,
+    MenaiVCodeCall,
     MenaiVCodeFunction,
     MenaiVCodeJump,
     MenaiVCodeJumpIfTrue,
@@ -235,3 +236,73 @@ class TestJoinWithTwoPhiResults:
 
         assert slot_map.slot_of(_reg(2, "then-left")) != slot_map.slot_of(_reg(3, "then-right"))
         assert slot_map.slot_of(_reg(4, "else-left")) != slot_map.slot_of(_reg(5, "else-right"))
+
+
+def _call_argument_register_reused_as_condition(reused: bool):
+    """
+    Build a VCode function whose call argument register is also a branch condition:
+
+      entry:  r0 = param 0 ('n')
+              r1 = LOAD_CONST 1
+              r3 = LOAD_CONST <callee>
+              r2 = call r3 [r1]        ; r1 is staged as the call's argument
+              r1 = LOAD_CONST 2        ; a second definition of r1 (when `reused`)
+              JUMP_IF_TRUE r1, done    ; r1 is read as a branch condition
+              return r2
+      done:   return r0
+
+    When `reused` is true the condition register r1 has two definitions; when it
+    is false the second load writes r4, so r1 has one definition and its last
+    use is the call.
+    """
+    n = _reg(0, "n")
+    argument = _reg(1, "argument")
+    result = _reg(2, "result")
+    callee = _reg(3, "callee")
+    second = argument if reused else _reg(4, "second")
+    condition = argument if reused else second
+
+    instrs = (
+        MenaiVCodeLoadConst(dst=argument, value=MenaiInteger(value=1)),
+        MenaiVCodeLoadConst(dst=callee, value=MenaiInteger(value=0)),
+        MenaiVCodeCall(
+            dst=result,
+            func=MenaiVCodeOperand.of_reg(callee),
+            args=(MenaiVCodeOperand.of_reg(argument),),
+        ),
+        MenaiVCodeLoadConst(dst=second, value=MenaiInteger(value=2)),
+        MenaiVCodeJumpIfTrue(cond=condition, label="done"),
+        MenaiVCodeReturn(value=MenaiVCodeOperand.of_reg(result)),
+        MenaiVCodeLabel(name="done"),
+        MenaiVCodeReturn(value=MenaiVCodeOperand.of_reg(n)),
+    )
+    return MenaiVCodeFunction(instrs=instrs, params=("n",), param_reg_ids=(0,))
+
+
+class TestCallArgumentRegisterStaging:
+    """Only a single-definition register may be staged in the outgoing zone."""
+
+    def test_a_redefined_argument_keeps_a_local_slot(self):
+        """
+        A register defined twice keeps one slot for both definitions.
+
+        The slot must be in the local region, because the second definition is
+        read as a branch condition and the outgoing zone is clobbered by the
+        call and is outside the range a condition register may name.
+        """
+        func = _call_argument_register_reused_as_condition(reused=True)
+        slot_map = allocate_slots(func)
+
+        assert slot_map.slot_of(_reg(1, "argument")) < slot_map.local_count
+
+    def test_a_single_definition_argument_is_staged_in_the_outgoing_zone(self):
+        """
+        A register with one definition whose last use is the call is staged.
+
+        This is the coalescing the guard must leave alone: the argument is
+        written straight into its outgoing slot, so no COPY is emitted.
+        """
+        func = _call_argument_register_reused_as_condition(reused=False)
+        slot_map = allocate_slots(func)
+
+        assert slot_map.slot_of(_reg(1, "argument")) >= slot_map.local_count
